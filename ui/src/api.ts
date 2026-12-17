@@ -1,0 +1,324 @@
+// Jembatan ke backend Rust (perintah Tauri). Semua aksi UI lewat sini.
+import { invoke } from "@tauri-apps/api/core";
+
+export type SslMode = "disabled" | "preferred" | "required" | "verify_ca" | "verify_identity";
+
+export type SshConfig = {
+  host: string;
+  port: number;
+  user: string;
+  private_key_path: string;
+  remote_host: string;
+  remote_port: number;
+  local_port: number;
+};
+
+export type ConnectionConfig = {
+  id: string;
+  name: string;
+  host: string;
+  port: number;
+  user: string;
+  default_database: string;
+  ssl_mode: SslMode;
+  ssl_ca_path: string | null;
+  read_only: boolean;
+  ssh: SshConfig | null;
+  connect_timeout_secs: number;
+};
+
+export type ServerInfo = {
+  version: string;
+  flavor: "my_sql" | "maria_db";
+  comment: string;
+  lower_case_table_names: number;
+  charset: string;
+  effective_host: string;
+  effective_port: number;
+};
+
+export type DatabaseInfo = {
+  name: string;
+  charset: string;
+  collation: string;
+  table_count: number;
+  size_mb: number;
+};
+
+export type ObjectInfo = {
+  name: string;
+  kind: "table" | "view" | "procedure" | "function" | "trigger" | "event";
+  engine: string | null;
+  row_estimate: number | null;
+  size_mb: number | null;
+  comment: string;
+};
+
+export type DatabaseObjects = {
+  tables: ObjectInfo[];
+  views: ObjectInfo[];
+  procedures: ObjectInfo[];
+  functions: ObjectInfo[];
+  triggers: ObjectInfo[];
+  events: ObjectInfo[];
+};
+
+export type ColumnInfo = {
+  name: string;
+  data_type: string;
+  column_type: string;
+  nullable: boolean;
+  default: string | null;
+  extra: string;
+  key: string;
+  charset: string | null;
+  collation: string | null;
+  comment: string;
+  position: number;
+};
+
+export type IndexInfo = { name: string; unique: boolean; columns: string[]; index_type: string };
+export type ForeignKeyInfo = {
+  name: string;
+  columns: string[];
+  ref_table: string;
+  ref_columns: string[];
+  on_update: string;
+  on_delete: string;
+};
+
+export type ResultSet = {
+  columns: { name: string; type_name: string; nullable: boolean; table: string; org_table: string }[];
+  rows: import("./lib").Cell[][];
+  rows_affected: number;
+  last_insert_id: number;
+  elapsed_ms: number;
+  truncated: boolean;
+  sql: string;
+  database: string;
+};
+
+export type RowEdit = {
+  database: string;
+  table: string;
+  kind: "insert" | "update" | "delete";
+  key: [string, import("./lib").Cell][];
+  values: [string, import("./lib").Cell][];
+};
+
+export type TableDesign = {
+  database: string;
+  name: string;
+  columns: {
+    name: string;
+    data_type: string;
+    nullable: boolean;
+    default: string | null;
+    auto_increment: boolean;
+    comment: string;
+    charset: string | null;
+    collation: string | null;
+  }[];
+  indexes: { name: string; columns: string[]; kind: "primary" | "unique" | "index" | "full_text" }[];
+  foreign_keys: {
+    name: string;
+    columns: string[];
+    ref_table: string;
+    ref_columns: string[];
+    on_update: string;
+    on_delete: string;
+  }[];
+  engine: string;
+  charset: string;
+  comment: string;
+};
+
+export type ExportOptions = {
+  format: "csv" | "json" | "sql_insert";
+  database: string;
+  table: string;
+  sql: string;
+  csv_header: boolean;
+  batch_rows: number;
+};
+
+export type DumpOptions = {
+  database: string;
+  tables: string[];
+  include_create: boolean;
+  include_data: boolean;
+  include_triggers: boolean;
+  row_batch: number;
+};
+
+export type QuerySpec = {
+  database: string;
+  table: string;
+  columns: string[];
+  distinct: boolean;
+  filters: { column: string; op: string; value: string; value2: string; raw: boolean }[];
+  joins: { table: string; left_column: string; right_column: string; kind: "inner" | "left" }[];
+  order: { column: string; descending: boolean }[];
+  limit: number | null;
+  offset: number | null;
+};
+
+export type BackupJob = {
+  id: string;
+  name: string;
+  connection_id: string;
+  connection_name: string;
+  database: string;
+  output_dir: string;
+  every_minutes: number;
+  enabled: boolean;
+  include_data: boolean;
+  last_run: string | null;
+  last_result: string | null;
+};
+
+export type SchemaDiff = {
+  source_db: string;
+  target_db: string;
+  tables: {
+    table: string;
+    only_in_source: boolean;
+    only_in_target: boolean;
+    column_changes: string[];
+    index_changes: string[];
+    fk_changes: string[];
+  }[];
+};
+
+export type DataDiff = {
+  table: string;
+  key_columns: string[];
+  only_in_source: string[];
+  only_in_target: string[];
+  different: string[];
+  rows_compared: number;
+  truncated: boolean;
+  script: string;
+};
+
+/** True bila aplikasi dijalankan di dalam Tauri (bukan sekadar vite dev). */
+export function inTauri(): boolean {
+  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
+async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+  if (!inTauri()) {
+    throw new Error(
+      "Backend SQLsan tidak tersambung. Jalankan aplikasi desktop (tauri dev / installer), bukan halaman browser biasa.",
+    );
+  }
+  return (await invoke(cmd, args ?? {})) as T;
+}
+
+export const api = {
+  // koneksi
+  listConnections: () => call<ConnectionConfig[]>("app_list_connections"),
+  saveConnection: (cfg: ConnectionConfig, password: string | null) =>
+    call<string>("app_save_connection", { cfg, password }),
+  deleteConnection: (id: string) => call<void>("app_delete_connection", { id }),
+  testConnection: (cfg: ConnectionConfig, password: string | null) =>
+    call<ServerInfo>("app_test_connection", { cfg, password }),
+  connect: (id: string) =>
+    call<{ server: ServerInfo; databases: DatabaseInfo[] }>("app_connect", { id }),
+  disconnect: () => call<void>("app_disconnect"),
+  sessionInfo: () => call<{ server: ServerInfo; connection: ConnectionConfig } | null>("app_session_info"),
+
+  // metadata
+  listDatabases: () => call<DatabaseInfo[]>("db_list_databases"),
+  loadObjects: (db: string) => call<DatabaseObjects>("db_load_objects", { db }),
+  columns: (db: string, table: string) => call<ColumnInfo[]>("db_columns", { db, table }),
+  indexes: (db: string, table: string) => call<IndexInfo[]>("db_indexes", { db, table }),
+  foreignKeys: (db: string, table: string) => call<ForeignKeyInfo[]>("db_foreign_keys", { db, table }),
+  createStatement: (db: string, table: string) => call<string>("db_create_statement", { db, table }),
+  objectSource: (db: string, name: string, kind: string) =>
+    call<string>("db_object_source", { db, name, kind }),
+  keyColumns: (db: string, table: string) => call<string[]>("db_key_columns", { db, table }),
+  erd: (db: string) =>
+    call<{ tables: { name: string; columns: string[] }[]; fks: { table: string; ref_table: string; columns: string[] }[] }>(
+      "db_erd",
+      { db },
+    ),
+
+  // query
+  runQuery: (sql: string, page: number, pageSize: number, maxRows: number, confirmed: boolean) =>
+    call<ResultSet>("db_run_query", { sql, page, pageSize, maxRows, confirmed }),
+  runScript: (script: string, confirmed: boolean) =>
+    call<ResultSet[]>("db_run_script", { script, confirmed }),
+  cancelQuery: () => call<void>("db_cancel_query"),
+
+  // edit baris
+  previewEdit: (edit: RowEdit) => call<string>("db_preview_edit", { edit }),
+  applyEdit: (edit: RowEdit) => call<number>("db_apply_edit", { edit }),
+  applyBatch: (edits: RowEdit[]) => call<string[]>("db_apply_batch", { edits }),
+
+  // ekspor
+  exportQuery: (path: string, opts: ExportOptions) =>
+    call<{ rows: number; bytes: number; elapsed_ms: number }>("db_export", { path, opts }),
+
+  // desain tabel
+  loadDesign: (db: string, table: string) => call<TableDesign>("db_load_design", { db, table }),
+  createTable: (design: TableDesign) => call<string>("db_create_table", { design }),
+  alterTable: (current: TableDesign, desired: TableDesign) =>
+    call<string[]>("db_alter_table", { current, desired }),
+
+  // backup / restore / impor
+  dump: (path: string, opts: DumpOptions) =>
+    call<{ tables: number; rows: number; bytes: number; elapsed_ms: number }>("db_dump", { path, opts }),
+  restore: (path: string) =>
+    call<{ statements: number; elapsed_ms: number }>("db_restore", { path }),
+  importCsv: (path: string, database: string, table: string, hasHeader: boolean) =>
+    call<{ rows: number; elapsed_ms: number }>("db_import_csv", { path, database, table, hasHeader }),
+
+  // admin
+  listUsers: () => call<{ user: string; host: string; plugin: string }[]>("db_list_users"),
+  grants: (user: string, host: string) => call<string[]>("db_grants", { user, host }),
+  processList: () =>
+    call<
+      { id: number; user: string; host: string; db: string; command: string; time_secs: number; state: string; info: string }[]
+    >("db_process_list"),
+  killProcess: (id: number) => call<void>("db_kill_process", { id }),
+  variables: (global: boolean) => call<{ name: string; value: string }[]>("db_variables", { global }),
+  setVariable: (name: string, value: string, global: boolean) =>
+    call<string>("db_set_variable", { name, value, global }),
+  adminSql: (sql: string, confirmed: boolean) => call<void>("db_admin_sql", { sql, confirmed }),
+
+  // explain
+  explain: (sql: string) => call<{ kind: string; body: string }>("db_explain", { sql }),
+  analyze: (sql: string) => call<{ kind: string; body: string }>("db_analyze", { sql }),
+  profile: (sql: string, maxRows: number) =>
+    call<{ result: ResultSet; timing: { first_row_ms: number; total_ms: number; rows: number } }>(
+      "db_profile",
+      { sql, maxRows },
+    ),
+
+  // query builder
+  buildQuery: (spec: QuerySpec) => call<string>("db_build_query", { spec }),
+
+  // sinkronisasi
+  compareSchema: (sourceDb: string, targetDb: string, targetConnectionId: string | null) =>
+    call<SchemaDiff>("db_compare_schema", { sourceDb, targetDb, targetConnectionId }),
+  schemaSyncScript: (sourceDb: string, targetDb: string, targetConnectionId: string | null) =>
+    call<string>("db_schema_sync_script", { sourceDb, targetDb, targetConnectionId }),
+  compareData: (
+    table: string,
+    sourceDb: string,
+    targetDb: string,
+    targetConnectionId: string | null,
+    limit: number,
+  ) => call<DataDiff>("db_compare_data", { table, sourceDb, targetDb, targetConnectionId, limit }),
+  applySyncScript: (script: string, targetConnectionId: string | null) =>
+    call<number>("db_apply_sync_script", { script, targetConnectionId }),
+
+  // backup terjadwal
+  listJobs: () => call<BackupJob[]>("app_list_backup_jobs"),
+  saveJob: (job: BackupJob) => call<void>("app_save_backup_job", { job }),
+  deleteJob: (id: string) => call<void>("app_delete_backup_job", { id }),
+  runJobNow: (id: string) => call<string>("app_run_backup_job", { id }),
+  appInfo: () =>
+    call<{ version: string; os: string; data_dir: string; config_path: string }>("app_info"),
+};
