@@ -1,0 +1,103 @@
+//! EXPLAIN dan pengukuran waktu query.
+
+use std::time::Instant;
+
+use serde::{Deserialize, Serialize};
+
+use crate::error::DbResult;
+use crate::session::Session;
+use crate::sqltext::trim_trailing_semicolon;
+use crate::value::ResultSet;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ExplainResult {
+    pub kind: String,
+    pub body: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct QueryTiming {
+    pub first_row_ms: u64,
+    pub total_ms: u64,
+    pub rows: u64,
+}
+
+/// Rencana eksekusi dalam JSON (didukung MySQL 8 dan MariaDB 10.x).
+pub async fn explain(session: &Session, sql: &str) -> DbResult<ExplainResult> {
+    let body = trim_trailing_semicolon(sql);
+    let rs = session
+        .fetch_admin(&format!("EXPLAIN FORMAT=JSON {}", body), 50)
+        .await?;
+    let text = rs
+        .rows
+        .iter()
+        .map(|r| r.first().map(|c| c.to_display()).unwrap_or_default())
+        .collect::<Vec<_>>()
+        .join("\n");
+    Ok(ExplainResult {
+        kind: "json".into(),
+        body: text,
+    })
+}
+
+/// EXPLAIN ANALYZE: MySQL 8.0.18+ mengembalikan teks, MariaDB memakai
+/// `ANALYZE FORMAT=JSON`.
+pub async fn analyze(session: &Session, sql: &str) -> DbResult<ExplainResult> {
+    let body = trim_trailing_semicolon(sql);
+    if session.is_mariadb() {
+        let rs = session
+            .fetch_admin(&format!("ANALYZE FORMAT=JSON {}", body), 50)
+            .await?;
+        Ok(ExplainResult {
+            kind: "json".into(),
+            body: rs
+                .rows
+                .iter()
+                .map(|r| r.first().map(|c| c.to_display()).unwrap_or_default())
+                .collect::<Vec<_>>()
+                .join("\n"),
+        })
+    } else {
+        let rs = session
+            .fetch_admin(&format!("EXPLAIN ANALYZE {}", body), 500)
+            .await?;
+        Ok(ExplainResult {
+            kind: "text".into(),
+            body: rs
+                .rows
+                .iter()
+                .map(|r| r.first().map(|c| c.to_display()).unwrap_or_default())
+                .collect::<Vec<_>>()
+                .join("\n"),
+        })
+    }
+}
+
+/// Jalankan query sambil mengukur waktu baris pertama dan total.
+pub async fn profile(
+    session: &Session,
+    sql: &str,
+    max_rows: u32,
+) -> DbResult<(ResultSet, QueryTiming)> {
+    let start = Instant::now();
+    let mut first: Option<u64> = None;
+    let mut timing = QueryTiming::default();
+    let rs = crate::query::run(
+        session,
+        sql,
+        &crate::query::QueryOptions {
+            page: 1,
+            page_size: 0,
+            max_rows,
+        },
+        true,
+    )
+    .await?;
+    if !rs.rows.is_empty() {
+        first = Some(start.elapsed().as_millis() as u64);
+    }
+    timing.first_row_ms = first.unwrap_or(rs.elapsed_ms);
+    timing.total_ms = start.elapsed().as_millis() as u64;
+    timing.rows = rs.rows.len() as u64;
+    Ok((rs, timing))
+}

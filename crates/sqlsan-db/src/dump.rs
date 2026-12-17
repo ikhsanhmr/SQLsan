@@ -1,0 +1,574 @@
+//! Backup (SQL dump), restore, dan impor CSV dengan progres.
+
+use std::io::{BufRead, Write};
+use std::time::Instant;
+
+use serde::{Deserialize, Serialize};
+
+use crate::error::{DbError, DbResult};
+use crate::introspect;
+use crate::session::Session;
+use crate::sqltext::{qualify, quote_ident, quote_string};
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct DumpOptions {
+    pub database: String,
+    /// Kosong berarti semua tabel dan view.
+    pub tables: Vec<String>,
+    pub include_create: bool,
+    pub include_data: bool,
+    pub include_triggers: bool,
+    /// Baris per pernyataan INSERT.
+    pub row_batch: usize,
+}
+
+impl DumpOptions {
+    pub fn new(database: &str) -> Self {
+        DumpOptions {
+            database: database.to_string(),
+            tables: Vec::new(),
+            include_create: true,
+            include_data: true,
+            include_triggers: true,
+            row_batch: 200,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct DumpStats {
+    pub tables: u64,
+    pub rows: u64,
+    pub bytes: u64,
+    pub elapsed_ms: u64,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct RestoreStats {
+    pub statements: u64,
+    pub elapsed_ms: u64,
+}
+
+const OBJ_BEGIN: &str = "-- SQLSAN-OBJECT-BEGIN";
+const OBJ_END: &str = "-- SQLSAN-OBJECT-END";
+
+pub async fn dump<W: Write>(
+    session: &Session,
+    opts: &DumpOptions,
+    writer: &mut W,
+    progress: &mut dyn FnMut(&str, u64, u64),
+) -> DbResult<DumpStats> {
+    let start = Instant::now();
+    let mut stats = DumpStats::default();
+    let objects = introspect::load_objects(session, &opts.database).await?;
+    let mut targets: Vec<(String, bool)> = Vec::new();
+    for t in &objects.tables {
+        if opts.tables.is_empty() || opts.tables.contains(&t.name) {
+            targets.push((t.name.clone(), false));
+        }
+    }
+    for v in &objects.views {
+        if opts.tables.is_empty() || opts.tables.contains(&v.name) {
+            targets.push((v.name.clone(), true));
+        }
+    }
+    let total = targets.len() as u64;
+
+    writeln!(
+        writer,
+        "-- SQLsan dump\n-- Database: {}\n-- Server: {} {}\n-- Waktu: {}\n-- Catatan: procedure/function/event tidak disertakan di versi 0.1\nSET NAMES utf8mb4;\nUSE {};\nSET FOREIGN_KEY_CHECKS=0;\n",
+        opts.database,
+        session.info().flavor_label(),
+        session.info().version,
+        chrono::Local::now().format("%Y-%m-%d %H:%M:%S"),
+        quote_ident(&opts.database)
+    )?;
+
+    for (i, (name, is_view)) in targets.iter().enumerate() {
+        progress(&format!("Menyiapkan {}", name), i as u64, total);
+        let ddl = introspect::create_statement(session, &opts.database, name).await?;
+        if opts.include_create {
+            if !is_view {
+                writeln!(
+                    writer,
+                    "\nDROP TABLE IF EXISTS {};",
+                    qualify(&opts.database, name)
+                )?;
+            } else {
+                writeln!(
+                    writer,
+                    "\nDROP VIEW IF EXISTS {};",
+                    qualify(&opts.database, name)
+                )?;
+            }
+            writeln!(writer, "{};", ddl.trim_end_matches(';'))?;
+            stats.tables += 1;
+        }
+        if opts.include_data && !is_view {
+            let sql = format!("SELECT * FROM {}", qualify(&opts.database, name));
+            let mut cols: Vec<String> = Vec::new();
+            let mut batch: Vec<String> = Vec::new();
+            let batch_size = opts.row_batch.max(1);
+            let mut io_err: Option<std::io::Error> = None;
+            let rows = crate::query::run_stream(session, &sql, |c, row| {
+                if cols.is_empty() {
+                    cols = c.iter().map(|x| x.name.clone()).collect();
+                }
+                let vals = row
+                    .iter()
+                    .map(|cell| cell.to_sql_literal())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                batch.push(format!("({})", vals));
+                stats.rows += 1;
+                if batch.len() >= batch_size {
+                    let stmt = format!(
+                        "INSERT INTO {} ({}) VALUES\n{};\n",
+                        qualify(&opts.database, name),
+                        cols.iter()
+                            .map(|c| quote_ident(c))
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                        batch.join(",\n")
+                    );
+                    batch.clear();
+                    if let Err(e) = writer.write_all(stmt.as_bytes()) {
+                        io_err = Some(e);
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
+            })
+            .await;
+            if let Some(e) = io_err {
+                return Err(DbError::Io(e));
+            }
+            rows?;
+            if !batch.is_empty() {
+                let stmt = format!(
+                    "INSERT INTO {} ({}) VALUES\n{};\n",
+                    qualify(&opts.database, name),
+                    cols.iter()
+                        .map(|c| quote_ident(c))
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                    batch.join(",\n")
+                );
+                writer.write_all(stmt.as_bytes())?;
+            }
+        }
+    }
+
+    if opts.include_triggers {
+        for trg in &objects.triggers {
+            let ddl = introspect::object_source(
+                session,
+                &opts.database,
+                &trg.name,
+                introspect::ObjectKind::Trigger,
+            )
+            .await?;
+            writeln!(writer, "\n{}", OBJ_BEGIN)?;
+            writeln!(writer, "DROP TRIGGER IF EXISTS {};", quote_ident(&trg.name))?;
+            writeln!(writer, "{}", OBJ_END)?;
+            writeln!(writer, "{}", OBJ_BEGIN)?;
+            writeln!(writer, "{}", ddl.trim_end_matches(';').trim_end())?;
+            writeln!(writer, "{}", OBJ_END)?;
+        }
+    }
+
+    writeln!(writer, "\nSET FOREIGN_KEY_CHECKS=1;")?;
+    writer.flush()?;
+    stats.elapsed_ms = start.elapsed().as_millis() as u64;
+    progress("Selesai", total, total);
+    Ok(stats)
+}
+
+/// Pemecah script menjadi statement, mendukung `DELIMITER` seperti mysqldump.
+pub struct StatementSplitter {
+    buf: String,
+    delim: String,
+}
+
+impl Default for StatementSplitter {
+    fn default() -> Self {
+        StatementSplitter {
+            buf: String::new(),
+            delim: ";".to_string(),
+        }
+    }
+}
+
+impl StatementSplitter {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn delimiter(&self) -> &str {
+        &self.delim
+    }
+
+    pub fn push(&mut self, chunk: &str) -> Vec<String> {
+        self.buf.push_str(chunk);
+        let mut out = Vec::new();
+        while let Some((stmt, consumed)) = self.take_one() {
+            self.buf = self.buf[consumed..].to_string();
+            let t = stmt.trim().to_string();
+            if !t.is_empty() && !only_comments(&t) {
+                out.push(t);
+            }
+        }
+        out
+    }
+
+    pub fn finish(&mut self) -> Vec<String> {
+        let rest = self.buf.trim().to_string();
+        self.buf.clear();
+        if rest.is_empty() || only_comments(&rest) {
+            Vec::new()
+        } else {
+            vec![rest.trim_end_matches(&self.delim.clone()).trim().to_string()]
+        }
+    }
+
+    /// Ambil satu statement lengkap dari buffer. `DELIMITER x` di awal baris
+    /// mengubah delimiter dan tidak dihitung sebagai statement.
+    fn take_one(&mut self) -> Option<(String, usize)> {
+        let buf = self.buf.clone();
+        let chars: Vec<(usize, char)> = buf.char_indices().collect();
+        let dchars: Vec<char> = self.delim.chars().collect();
+        let mut state = 0u8;
+        let mut at_line_start = true;
+        let mut i = 0usize;
+        while i < chars.len() {
+            let (bidx, c) = chars[i];
+            if state == 0 {
+                if at_line_start && !c.is_whitespace() {
+                    let line_end = buf[bidx..].find('\n').map(|p| bidx + p).unwrap_or(buf.len());
+                    let line = buf[bidx..line_end].trim().to_string();
+                    if line.to_uppercase().starts_with("DELIMITER ") && buf[..bidx].trim().is_empty() {
+                        let nd = line[10..].trim().to_string();
+                        if !nd.is_empty() {
+                            self.delim = nd;
+                            return Some((String::new(), (line_end + 1).min(buf.len())));
+                        }
+                    }
+                    at_line_start = false;
+                }
+                match c {
+                    '\n' => at_line_start = true,
+                    '\'' => state = 1,
+                    '"' => state = 2,
+                    '`' => state = 3,
+                    '#' => state = 4,
+                    '-' if i + 1 < chars.len() && chars[i + 1].1 == '-' => state = 4,
+                    '/' if i + 1 < chars.len() && chars[i + 1].1 == '*' => {
+                        state = 5;
+                        i += 1;
+                    }
+                    _ => {
+                        if c == dchars[0] {
+                            let mut ok = true;
+                            for (k, dc) in dchars.iter().enumerate() {
+                                if i + k >= chars.len() || chars[i + k].1 != *dc {
+                                    ok = false;
+                                    break;
+                                }
+                            }
+                            if ok {
+                                let last = &chars[i + dchars.len() - 1];
+                                let end = last.0 + last.1.len_utf8();
+                                return Some((buf[..bidx].to_string(), end));
+                            }
+                        }
+                    }
+                }
+            } else if state == 1 {
+                if c == '\\' {
+                    i += 1;
+                } else if c == '\'' {
+                    state = 0;
+                }
+            } else if state == 2 {
+                if c == '\\' {
+                    i += 1;
+                } else if c == '"' {
+                    state = 0;
+                }
+            } else if state == 3 {
+                if c == '`' {
+                    state = 0;
+                }
+            } else if state == 4 {
+                if c == '\n' {
+                    state = 0;
+                    at_line_start = true;
+                }
+            } else if state == 5 {
+                if c == '*' && i + 1 < chars.len() && chars[i + 1].1 == '/' {
+                    state = 0;
+                    i += 1;
+                }
+            }
+            i += 1;
+        }
+        None
+    }
+}
+
+fn only_comments(s: &str) -> bool {
+    s.lines().all(|l| {
+        let l = l.trim();
+        l.is_empty() || l.starts_with("--") || l.starts_with('#')
+    })
+}
+
+/// Jalankan script restore dari reader, dengan progres. Mendukung blok objek
+/// ber-marker (trigger) dan `DELIMITER` dari mysqldump.
+pub async fn restore<R: BufRead>(
+    session: &Session,
+    reader: &mut R,
+    progress: &mut dyn FnMut(u64, u64),
+) -> DbResult<RestoreStats> {
+    let start = Instant::now();
+    let mut stats = RestoreStats::default();
+    let mut conn = session.admin_conn().await?;
+    let mut sp = StatementSplitter::new();
+    let mut in_object = false;
+    let mut obj_buf = String::new();
+    for line in reader.lines() {
+        let line = line?;
+        let t = line.trim();
+        if t.starts_with(OBJ_BEGIN) {
+            in_object = true;
+            obj_buf.clear();
+            continue;
+        }
+        if t.starts_with(OBJ_END) {
+            in_object = false;
+            let stmt = obj_buf.trim().trim_end_matches(';').trim().to_string();
+            if !stmt.is_empty() {
+                sqlx::raw_sql(&stmt)
+                    .execute(&mut *conn)
+                    .await
+                    .map_err(|e| DbError::Msg(format!("restore gagal pada: {} -> {}", head(&stmt), e)))?;
+                stats.statements += 1;
+                progress(stats.statements, stats.statements);
+            }
+            obj_buf.clear();
+            continue;
+        }
+        if in_object {
+            obj_buf.push_str(&line);
+            obj_buf.push('\n');
+            continue;
+        }
+        for stmt in sp.push(&format!("{}\n", line)) {
+            sqlx::raw_sql(&stmt)
+                .execute(&mut *conn)
+                .await
+                .map_err(|e| DbError::Msg(format!("restore gagal pada: {} -> {}", head(&stmt), e)))?;
+            stats.statements += 1;
+            progress(stats.statements, stats.statements);
+        }
+    }
+    for stmt in sp.finish() {
+        sqlx::raw_sql(&stmt)
+            .execute(&mut *conn)
+            .await
+            .map_err(|e| DbError::Msg(format!("restore gagal pada: {} -> {}", head(&stmt), e)))?;
+        stats.statements += 1;
+    }
+    stats.elapsed_ms = start.elapsed().as_millis() as u64;
+    Ok(stats)
+}
+
+fn head(s: &str) -> String {
+    let t = s.replace('\n', " ");
+    if t.chars().count() > 90 {
+        format!("{}...", t.chars().take(90).collect::<String>())
+    } else {
+        t
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ImportOptions {
+    pub database: String,
+    pub table: String,
+    pub has_header: bool,
+    pub batch_rows: usize,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct ImportStats {
+    pub rows: u64,
+    pub elapsed_ms: u64,
+}
+
+/// Baca CSV (mendukung tanda kutip dan baris baru di dalam field).
+pub fn parse_csv(text: &str) -> Vec<Vec<String>> {
+    let mut rows = Vec::new();
+    let mut row = Vec::new();
+    let mut field = String::new();
+    let mut in_quotes = false;
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if in_quotes {
+            if c == '"' {
+                if chars.peek() == Some(&'"') {
+                    field.push('"');
+                    chars.next();
+                } else {
+                    in_quotes = false;
+                }
+            } else {
+                field.push(c);
+            }
+        } else if c == '"' {
+            in_quotes = true;
+        } else if c == ',' {
+            row.push(std::mem::take(&mut field));
+        } else if c == '\n' {
+            row.push(std::mem::take(&mut field));
+            if !(row.len() == 1 && row[0].trim().is_empty()) {
+                rows.push(std::mem::take(&mut row));
+            } else {
+                row.clear();
+            }
+        } else if c == '\r' {
+        } else {
+            field.push(c);
+        }
+    }
+    if !field.is_empty() || !row.is_empty() {
+        row.push(field);
+        rows.push(row);
+    }
+    rows
+}
+
+pub async fn import_csv<R: BufRead>(
+    session: &Session,
+    opts: &ImportOptions,
+    reader: &mut R,
+    progress: &mut dyn FnMut(u64),
+) -> DbResult<ImportStats> {
+    crate::guard::enforce_read_only(
+        &session.cfg,
+        &format!("INSERT INTO {}", opts.table),
+    )?;
+    let start = Instant::now();
+    let mut text = String::new();
+    reader.read_to_string(&mut text)?;
+    let mut records = parse_csv(&text);
+    if records.is_empty() {
+        return Err(DbError::Msg("File CSV kosong".into()));
+    }
+    let cols: Vec<String> = if opts.has_header {
+        records.remove(0)
+    } else {
+        let cols_info = introspect::columns(session, &opts.database, &opts.table).await?;
+        cols_info.iter().map(|c| c.name.clone()).collect()
+    };
+    if records.is_empty() {
+        return Err(DbError::Msg("File CSV hanya berisi header".into()));
+    }
+    let mut conn = session.admin_conn().await?;
+    sqlx::raw_sql("START TRANSACTION").execute(&mut *conn).await?;
+    let batch = opts.batch_rows.max(1);
+    let mut stats = ImportStats::default();
+    let target = qualify(&opts.database, &opts.table);
+    let col_list = cols
+        .iter()
+        .map(|c| quote_ident(c))
+        .collect::<Vec<_>>()
+        .join(", ");
+    for group in records.chunks(batch) {
+        let mut values = Vec::new();
+        for rec in group {
+            if rec.len() != cols.len() {
+                let _ = sqlx::raw_sql("ROLLBACK").execute(&mut *conn).await;
+                return Err(DbError::Msg(format!(
+                    "jumlah kolom tidak cocok: header {} kolom, data {} kolom (baris {})",
+                    cols.len(),
+                    rec.len(),
+                    stats.rows + 1
+                )));
+            }
+            let vals = rec
+                .iter()
+                .map(|v| quote_string(v))
+                .collect::<Vec<_>>()
+                .join(", ");
+            values.push(format!("({})", vals));
+        }
+        let sql = format!("INSERT INTO {} ({}) VALUES {}", target, col_list, values.join(", "));
+        if let Err(e) = sqlx::raw_sql(&sql).execute(&mut *conn).await {
+            let _ = sqlx::raw_sql("ROLLBACK").execute(&mut *conn).await;
+            return Err(DbError::Msg(format!(
+                "impor dibatalkan (rollback) pada baris {}: {}",
+                stats.rows + 1,
+                e
+            )));
+        }
+        stats.rows += group.len() as u64;
+        progress(stats.rows);
+    }
+    sqlx::raw_sql("COMMIT").execute(&mut *conn).await?;
+    stats.elapsed_ms = start.elapsed().as_millis() as u64;
+    Ok(stats)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn splitter_handles_semicolon_in_string() {
+        let mut sp = StatementSplitter::new();
+        let mut out = sp.push("INSERT INTO t VALUES ('a;b'); SELECT 1;");
+        out.extend(sp.finish());
+        assert_eq!(out.len(), 2);
+        assert!(out[0].contains("a;b"));
+    }
+
+    #[test]
+    fn splitter_handles_delimiter_change() {
+        let mut sp = StatementSplitter::new();
+        let script = "DELIMITER ;;\nCREATE TRIGGER x BEFORE INSERT ON t FOR EACH ROW BEGIN SET @a = 1; END;;\nDELIMITER ;\nSELECT 1;\n";
+        let mut out = sp.push(script);
+        out.extend(sp.finish());
+        assert!(out.iter().any(|s| s.contains("CREATE TRIGGER") && s.contains("END")));
+        assert!(out.iter().any(|s| s.trim() == "SELECT 1"));
+    }
+
+    #[test]
+    fn splitter_keeps_partial_statement() {
+        let mut sp = StatementSplitter::new();
+        assert!(sp.push("SELECT 1").is_empty());
+        let out = sp.finish();
+        assert_eq!(out, vec!["SELECT 1".to_string()]);
+    }
+
+    #[test]
+    fn csv_parser_handles_quotes_and_newlines() {
+        let rows = parse_csv("a,b\n\"x,1\",\"baris\nbaru\"\n\"kutip \"\"q\"\"\",2\n");
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[1][0], "x,1");
+        assert_eq!(rows[1][1], "baris\nbaru");
+        assert_eq!(rows[2][0], "kutip \"q\"");
+    }
+
+    #[test]
+    fn csv_parser_skips_blank_lines() {
+        let rows = parse_csv("a,b\n\n1,2\n\n");
+        assert_eq!(rows.len(), 2);
+    }
+
+    #[test]
+    fn only_comments_detection() {
+        assert!(only_comments("-- halo\n\n"));
+        assert!(!only_comments("SELECT 1"));
+    }
+}

@@ -1,0 +1,189 @@
+//! Manajemen user, process list, dan variabel server.
+
+use serde::{Deserialize, Serialize};
+
+use crate::error::{DbError, DbResult};
+use crate::session::Session;
+use crate::sqltext::quote_string;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct UserAccount {
+    pub user: String,
+    pub host: String,
+    pub plugin: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ProcessInfo {
+    pub id: u64,
+    pub user: String,
+    pub host: String,
+    pub db: String,
+    pub command: String,
+    pub time_secs: u64,
+    pub state: String,
+    pub info: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ServerVariable {
+    pub name: String,
+    pub value: String,
+}
+
+pub async fn list_users(session: &Session) -> DbResult<Vec<UserAccount>> {
+    let rs = session
+        .fetch_admin(
+            "SELECT User AS u, Host AS h, plugin AS p FROM mysql.user ORDER BY User, Host",
+            10_000,
+        )
+        .await?;
+    Ok(rs
+        .rows
+        .iter()
+        .map(|r| UserAccount {
+            user: r[0].to_display(),
+            host: r[1].to_display(),
+            plugin: r.get(2).map(|c| c.to_display()).unwrap_or_default(),
+        })
+        .collect())
+}
+
+pub async fn grants(session: &Session, user: &str, host: &str) -> DbResult<Vec<String>> {
+    let sql = format!(
+        "SHOW GRANTS FOR {}@{}",
+        quote_string(user),
+        quote_string(host)
+    );
+    let rs = session.fetch_admin(&sql, 10_000).await?;
+    Ok(rs
+        .rows
+        .iter()
+        .map(|r| r.first().map(|c| c.to_display()).unwrap_or_default())
+        .collect())
+}
+
+/// SQL untuk membuat user. Password tidak pernah ditulis ke log.
+pub fn create_user_sql(user: &str, host: &str, password: &str, database: Option<&str>) -> String {
+    let mut s = format!(
+        "CREATE USER {}@{} IDENTIFIED BY {};",
+        quote_string(user),
+        quote_string(host),
+        quote_string(password)
+    );
+    if let Some(db) = database {
+        s.push_str(&format!(
+            "\nGRANT SELECT, INSERT, UPDATE, DELETE ON {}.* TO {}@{};",
+            crate::sqltext::quote_ident(db),
+            quote_string(user),
+            quote_string(host)
+        ));
+    }
+    s
+}
+
+pub async fn process_list(session: &Session) -> DbResult<Vec<ProcessInfo>> {
+    let rs = session.fetch_admin("SHOW FULL PROCESSLIST", 5_000).await?;
+    let mut out = Vec::new();
+    for r in &rs.rows {
+        out.push(ProcessInfo {
+            id: r[0].as_text().and_then(|s| s.parse().ok()).unwrap_or(0),
+            user: r.get(1).map(|c| c.to_display()).unwrap_or_default(),
+            host: r.get(2).map(|c| c.to_display()).unwrap_or_default(),
+            db: r.get(3).map(|c| c.to_display()).unwrap_or_default(),
+            command: r.get(4).map(|c| c.to_display()).unwrap_or_default(),
+            time_secs: r.get(5).and_then(|c| c.as_text()).and_then(|s| s.parse().ok()).unwrap_or(0),
+            state: r.get(6).map(|c| c.to_display()).unwrap_or_default(),
+            info: r.get(7).map(|c| c.to_display()).unwrap_or_default(),
+        });
+    }
+    Ok(out)
+}
+
+pub async fn kill_process(session: &Session, id: u64) -> DbResult<()> {
+    session.exec_admin(&format!("KILL {}", id)).await?;
+    Ok(())
+}
+
+pub async fn variables(session: &Session, global: bool) -> DbResult<Vec<ServerVariable>> {
+    let sql = if global {
+        "SHOW GLOBAL VARIABLES"
+    } else {
+        "SHOW SESSION VARIABLES"
+    };
+    let rs = session.fetch_admin(sql, 100_000).await?;
+    let mut out: Vec<ServerVariable> = rs
+        .rows
+        .iter()
+        .map(|r| ServerVariable {
+            name: r[0].to_display(),
+            value: r.get(1).map(|c| c.to_display()).unwrap_or_default(),
+        })
+        .collect();
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(out)
+}
+
+pub fn set_variable_sql(name: &str, value: &str, global: bool) -> DbResult<String> {
+    if !crate::sqltext::is_simple_ident(name) {
+        return Err(DbError::Msg(format!("nama variabel tidak valid: {}", name)));
+    }
+    // Variabel numerik dan ON/OFF harus dikirim tanpa tanda kutip; MySQL 8
+    // menolak string untuk variabel bertipe angka.
+    let v = value.trim();
+    let literal = if v.parse::<i64>().is_ok()
+        || v.parse::<f64>().is_ok()
+        || v.eq_ignore_ascii_case("ON")
+        || v.eq_ignore_ascii_case("OFF")
+        || v.eq_ignore_ascii_case("TRUE")
+        || v.eq_ignore_ascii_case("FALSE")
+        || v.eq_ignore_ascii_case("DEFAULT")
+    {
+        v.to_uppercase()
+    } else {
+        quote_string(v)
+    };
+    Ok(format!(
+        "SET {} {} = {};",
+        if global { "GLOBAL" } else { "SESSION" },
+        name,
+        literal
+    ))
+}
+
+pub async fn set_variable(
+    session: &Session,
+    name: &str,
+    value: &str,
+    global: bool,
+) -> DbResult<String> {
+    let sql = set_variable_sql(name, value, global)?;
+    session.exec_admin(&sql).await?;
+    Ok(sql)
+}
+
+/// Jalankan SQL admin bebas (GRANT/REVOKE/DROP USER) setelah cek read-only.
+pub async fn run_admin_sql(session: &Session, sql: &str, confirmed: bool) -> DbResult<()> {
+    crate::guard::enforce_read_only(&session.cfg, sql)?;
+    crate::guard::enforce_confirmation(sql, confirmed)?;
+    session.exec_admin(sql).await?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn create_user_sql_escapes() {
+        let s = create_user_sql("budi", "%", "pa'ss", Some("toko"));
+        assert!(s.contains("CREATE USER 'budi'@'%' IDENTIFIED BY 'pa''ss';"));
+        assert!(s.contains("GRANT SELECT, INSERT, UPDATE, DELETE ON `toko`.* TO 'budi'@'%';"));
+    }
+
+    #[test]
+    fn set_variable_rejects_bad_name() {
+        assert!(set_variable_sql("max_connections", "500", true).is_ok());
+        assert!(set_variable_sql("x; DROP TABLE t", "1", true).is_err());
+    }
+}
