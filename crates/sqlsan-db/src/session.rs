@@ -1,0 +1,238 @@
+//! Sesi koneksi: pool, info server, batalkan query, mode read-only.
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use sqlx::mysql::{MySql, MySqlConnectOptions, MySqlPoolOptions};
+use sqlx::pool::PoolConnection;
+use sqlx::{Connection, MySqlPool, Row};
+
+use crate::config::ConnectionConfig;
+use crate::error::{DbError, DbResult};
+use crate::tunnel::{start_ssh_tunnel, TunnelHandle};
+use crate::value::ResultSet;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Flavor {
+    MySql,
+    MariaDb,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ServerInfo {
+    pub version: String,
+    pub flavor: Flavor,
+    pub comment: String,
+    pub lower_case_table_names: i64,
+    pub charset: String,
+    /// Port lokal yang benar-benar dipakai (berbeda dari cfg.port bila lewat tunnel).
+    pub effective_host: String,
+    pub effective_port: u16,
+}
+
+impl ServerInfo {
+    pub fn flavor_label(&self) -> &'static str {
+        match self.flavor {
+            Flavor::MySql => "MySQL",
+            Flavor::MariaDb => "MariaDB",
+        }
+    }
+}
+
+pub struct Session {
+    pub cfg: ConnectionConfig,
+    admin: MySqlPool,
+    work: MySqlPool,
+    info: ServerInfo,
+    secret: Arc<String>,
+    current_query_id: Arc<Mutex<Option<u64>>>,
+    tunnel: Option<TunnelHandle>,
+}
+
+impl Session {
+    pub async fn connect(cfg: &ConnectionConfig, password: &str) -> DbResult<Session> {
+        cfg.validate()?;
+        let (host, port, tunnel) = match &cfg.ssh {
+            Some(ssh) => {
+                let t = start_ssh_tunnel(ssh)?;
+                let p = t.local_port;
+                ("127.0.0.1".to_string(), p, Some(t))
+            }
+            None => (cfg.host.clone(), cfg.port, None),
+        };
+        let opts = build_options(cfg, &host, port, password)?;
+        let timeout = Duration::from_secs(cfg.connect_timeout_secs.max(1));
+        let admin = MySqlPoolOptions::new()
+            .max_connections(2)
+            .acquire_timeout(timeout)
+            .connect_with(opts.clone())
+            .await?;
+        let work = MySqlPoolOptions::new()
+            .max_connections(1)
+            .acquire_timeout(timeout)
+            .connect_with(opts)
+            .await?;
+        let info = read_server_info(&admin, host, port).await?;
+        Ok(Session {
+            cfg: cfg.clone(),
+            admin,
+            work,
+            info,
+            secret: Arc::new(password.to_string()),
+            current_query_id: Arc::new(Mutex::new(None)),
+            tunnel,
+        })
+    }
+
+    pub fn info(&self) -> &ServerInfo {
+        &self.info
+    }
+
+    pub fn is_mariadb(&self) -> bool {
+        self.info.flavor == Flavor::MariaDb
+    }
+
+    pub fn tunnel_command(&self) -> Option<String> {
+        self.tunnel.as_ref().map(|t| t.command_line.clone())
+    }
+
+    pub async fn ping(&self) -> DbResult<()> {
+        sqlx::query("SELECT 1").execute(&self.admin).await?;
+        Ok(())
+    }
+
+    pub async fn admin_conn(&self) -> DbResult<PoolConnection<MySql>> {
+        Ok(self.admin.acquire().await?)
+    }
+
+    pub async fn work_conn(&self) -> DbResult<PoolConnection<MySql>> {
+        Ok(self.work.acquire().await?)
+    }
+
+    pub fn set_current_query(&self, id: Option<u64>) {
+        if let Ok(mut g) = self.current_query_id.lock() {
+            *g = id;
+        }
+    }
+
+    pub fn current_query(&self) -> Option<u64> {
+        self.current_query_id.lock().ok().and_then(|g| *g)
+    }
+
+    /// Batalkan query yang sedang berjalan di koneksi kerja (`KILL QUERY`).
+    /// MySQL/MariaDB tidak punya pembatalan di level protokol, jadi dipakai
+    /// koneksi kedua untuk membunuh query tersebut.
+    pub async fn cancel(&self) -> DbResult<()> {
+        let id = match self.current_query() {
+            Some(id) => id,
+            None => {
+                return Err(DbError::Msg(
+                    "tidak ada query yang sedang berjalan untuk dibatalkan".into(),
+                ))
+            }
+        };
+        let mut conn = self.connect_single().await?;
+        sqlx::raw_sql(&format!("KILL QUERY {}", id))
+            .execute(&mut conn)
+            .await
+            .map_err(|e| DbError::Msg(format!("gagal membatalkan query {}: {}", id, e)))?;
+        Ok(())
+    }
+
+    /// Koneksi tunggal di luar pool, dipakai untuk KILL dan query admin cepat.
+    pub async fn connect_single(&self) -> DbResult<sqlx::MySqlConnection> {
+        let host = if self.tunnel.is_some() {
+            "127.0.0.1".to_string()
+        } else {
+            self.cfg.host.clone()
+        };
+        let port = if let Some(t) = &self.tunnel {
+            t.local_port
+        } else {
+            self.cfg.port
+        };
+        let opts = build_options(&self.cfg, &host, port, &self.secret)?;
+        let conn = sqlx::mysql::MySqlConnection::connect_with(&opts).await?;
+        Ok(conn)
+    }
+
+    pub async fn use_database(&self, db: &str) -> DbResult<()> {
+        if db.is_empty() {
+            return Ok(());
+        }
+        let mut conn = self.work_conn().await?;
+        sqlx::raw_sql(&format!("USE {}", crate::sqltext::quote_ident(db)))
+            .execute(&mut *conn)
+            .await?;
+        Ok(())
+    }
+
+    /// Jalankan query administrasi pada pool admin (metadata, SHOW, dsb).
+    pub async fn fetch_admin(&self, sql: &str, max_rows: u32) -> DbResult<ResultSet> {
+        let mut conn = self.admin_conn().await?;
+        crate::query::fetch_rows(&mut conn, sql, max_rows).await
+    }
+
+    pub async fn exec_admin(&self, sql: &str) -> DbResult<u64> {
+        let mut conn = self.admin_conn().await?;
+        let res = sqlx::raw_sql(sql).execute(&mut *conn).await?;
+        Ok(res.rows_affected())
+    }
+}
+
+fn build_options(
+    cfg: &ConnectionConfig,
+    host: &str,
+    port: u16,
+    password: &str,
+) -> DbResult<MySqlConnectOptions> {
+    let mut o = MySqlConnectOptions::new()
+        .host(host)
+        .port(port)
+        .username(&cfg.user)
+        .password(password)
+        .ssl_mode(cfg.ssl_mode.to_sqlx())
+        .statement_cache_capacity(32);
+    if !cfg.default_database.is_empty() {
+        o = o.database(&cfg.default_database);
+    }
+    if let Some(ca) = &cfg.ssl_ca_path {
+        if !ca.trim().is_empty() {
+            o = o.ssl_ca(ca.clone());
+        }
+    }
+    Ok(o)
+}
+
+async fn read_server_info(
+    pool: &MySqlPool,
+    host: String,
+    port: u16,
+) -> DbResult<ServerInfo> {
+    let row = sqlx::query(
+        "SELECT VERSION() AS v, @@version_comment AS c, @@lower_case_table_names AS l, \
+         @@character_set_server AS s",
+    )
+    .fetch_one(pool)
+    .await?;
+    let version: String = row.try_get("v").unwrap_or_default();
+    let comment: String = row.try_get("c").unwrap_or_default();
+    let lctn: i64 = row.try_get("l").unwrap_or(0);
+    let charset: String = row.try_get("s").unwrap_or_default();
+    let flavor = if version.to_lowercase().contains("mariadb") {
+        Flavor::MariaDb
+    } else {
+        Flavor::MySql
+    };
+    Ok(ServerInfo {
+        version,
+        flavor,
+        comment,
+        lower_case_table_names: lctn,
+        charset,
+        effective_host: host,
+        effective_port: port,
+    })
+}

@@ -1,0 +1,306 @@
+//! Eksekusi query: paginasi, streaming, pembatalan, dan decoding baris.
+
+use std::time::Instant;
+
+use futures_util::TryStreamExt;
+use sqlx::mysql::MySqlRow;
+use sqlx::{Column, Either, Row, TypeInfo, ValueRef};
+
+use crate::error::{DbError, DbResult};
+use crate::guard;
+use crate::session::Session;
+use crate::sqltext::{first_keyword, has_top_level_keyword, quote_ident, trim_trailing_semicolon};
+use crate::value::{Cell, ColumnMeta, ResultSet};
+
+#[derive(Clone, Debug)]
+pub struct QueryOptions {
+    /// Halaman mulai dari 1. 0 berarti tanpa paginasi.
+    pub page: u32,
+    pub page_size: u32,
+    /// Batas keras jumlah baris yang disimpan di memori.
+    pub max_rows: u32,
+}
+
+impl Default for QueryOptions {
+    fn default() -> Self {
+        QueryOptions {
+            page: 1,
+            page_size: 200,
+            max_rows: 20_000,
+        }
+    }
+}
+
+/// Bungkus SELECT dengan LIMIT/OFFSET bila aman. Kembalikan (sql, dipaginasi).
+pub fn build_paged_sql(sql: &str, page: u32, page_size: u32) -> (String, bool) {
+    let body = trim_trailing_semicolon(sql);
+    let kw = first_keyword(body);
+    let select_like = matches!(kw.as_str(), "SELECT" | "WITH" | "TABLE");
+    let has_limit = has_top_level_keyword(body, "LIMIT");
+    if select_like && !has_limit && page > 0 && page_size > 0 {
+        let offset = (page.saturating_sub(1)) as u64 * page_size as u64;
+        (
+            format!(
+                "SELECT * FROM ({}) AS {} LIMIT {} OFFSET {}",
+                body,
+                quote_ident("_sqlsan_page"),
+                page_size,
+                offset
+            ),
+            true,
+        )
+    } else {
+        (body.to_string(), false)
+    }
+}
+
+pub fn columns_of(row: &MySqlRow) -> Vec<ColumnMeta> {
+    row.columns()
+        .iter()
+        .map(|c| ColumnMeta {
+            name: c.name().to_string(),
+            type_name: c.type_info().name().to_string(),
+            nullable: false,
+            table: String::new(),
+            org_table: String::new(),
+        })
+        .collect()
+}
+
+pub fn decode_row(row: &MySqlRow) -> Vec<Cell> {
+    (0..row.columns().len()).map(|i| decode_cell(row, i)).collect()
+}
+
+pub fn decode_cell(row: &MySqlRow, i: usize) -> Cell {
+    let raw = match row.try_get_raw(i) {
+        Ok(r) => r,
+        Err(_) => return Cell::Unsupported("<tidak terbaca>".into()),
+    };
+    if raw.is_null() {
+        return Cell::Null;
+    }
+    let tn = raw.type_info().name().to_uppercase();
+    let unsigned = tn.contains("UNSIGNED");
+    let base = tn.split_whitespace().next().unwrap_or("").to_string();
+    match base.as_str() {
+        "TINYINT" | "SMALLINT" | "MEDIUMINT" | "INT" | "BIGINT" | "YEAR" => {
+            if unsigned {
+                row.try_get::<u64, _>(i)
+                    .map(Cell::UInt)
+                    .unwrap_or_else(|_| text_or_bytes(row, i))
+            } else {
+                row.try_get::<i64, _>(i)
+                    .map(Cell::Int)
+                    .unwrap_or_else(|_| text_or_bytes(row, i))
+            }
+        }
+        "FLOAT" | "DOUBLE" => row
+            .try_get::<f64, _>(i)
+            .map(Cell::Float)
+            .unwrap_or_else(|_| text_or_bytes(row, i)),
+        "DATE" => row
+            .try_get::<chrono::NaiveDate, _>(i)
+            .map(|v| Cell::Text(v.format("%Y-%m-%d").to_string()))
+            .unwrap_or_else(|_| text_or_bytes(row, i)),
+        "DATETIME" | "TIMESTAMP" => row
+            .try_get::<chrono::NaiveDateTime, _>(i)
+            .map(|v| {
+                if v.and_utc().timestamp_subsec_nanos() == 0 {
+                    Cell::Text(v.format("%Y-%m-%d %H:%M:%S").to_string())
+                } else {
+                    Cell::Text(v.format("%Y-%m-%d %H:%M:%S%.f").to_string())
+                }
+            })
+            .unwrap_or_else(|_| text_or_bytes(row, i)),
+        "TIME" => row
+            .try_get::<chrono::NaiveTime, _>(i)
+            .map(|v| Cell::Text(v.format("%H:%M:%S%.f").to_string()))
+            .unwrap_or_else(|_| text_or_bytes(row, i)),
+        "BLOB" | "TINYBLOB" | "MEDIUMBLOB" | "LONGBLOB" | "BINARY" | "VARBINARY" | "BIT"
+        | "GEOMETRY" => bytes_or_text(row, i),
+        _ => text_or_bytes(row, i),
+    }
+}
+
+/// Kolom teks, DECIMAL, JSON, ENUM, SET: coba String tanpa cek tipe.
+/// MySQL/MariaDB mengirim nilai ini sebagai teks pada protokol teks.
+fn text_or_bytes(row: &MySqlRow, i: usize) -> Cell {
+    if let Ok(s) = row.try_get_unchecked::<String, _>(i) {
+        return Cell::Text(s);
+    }
+    bytes_or_text(row, i)
+}
+
+/// Kolom biner: tampilkan sebagai teks bila isinya UTF-8 yang wajar,
+/// kalau tidak tampilkan hex.
+fn bytes_or_text(row: &MySqlRow, i: usize) -> Cell {
+    match row.try_get_unchecked::<Vec<u8>, _>(i) {
+        Ok(b) => match std::str::from_utf8(&b) {
+            Ok(s) if !s.contains(char::from(0)) => Cell::Text(s.to_string()),
+            _ => Cell::Blob(hex::encode(b)),
+        },
+        Err(_) => Cell::Unsupported("<biner>".into()),
+    }
+}
+
+/// Baca hasil satu statement dari koneksi yang diberikan.
+pub async fn fetch_rows(
+    conn: &mut sqlx::MySqlConnection,
+    sql: &str,
+    max_rows: u32,
+) -> DbResult<ResultSet> {
+    let start = Instant::now();
+    let mut rs = ResultSet {
+        sql: sql.to_string(),
+        ..Default::default()
+    };
+    {
+        let mut stream = sqlx::raw_sql(sql).fetch_many(&mut *conn);
+        while let Some(item) = stream.try_next().await? {
+            match item {
+                Either::Left(res) => {
+                    rs.rows_affected += res.rows_affected();
+                    let lid = res.last_insert_id();
+                    if lid != 0 {
+                        rs.last_insert_id = lid;
+                    }
+                }
+                Either::Right(row) => {
+                    if rs.columns.is_empty() {
+                        rs.columns = columns_of(&row);
+                    }
+                    if rs.rows.len() as u32 >= max_rows {
+                        rs.truncated = true;
+                        continue;
+                    }
+                    rs.rows.push(decode_row(&row));
+                }
+            }
+        }
+    }
+    rs.elapsed_ms = start.elapsed().as_millis() as u64;
+    Ok(rs)
+}
+
+/// Jalankan satu pernyataan pengguna: cek read-only, konfirmasi, paginasi,
+/// dan pasang id koneksi supaya bisa dibatalkan.
+pub async fn run(
+    session: &Session,
+    sql: &str,
+    opts: &QueryOptions,
+    confirmed: bool,
+) -> DbResult<ResultSet> {
+    guard::enforce_read_only(&session.cfg, sql)?;
+    guard::enforce_confirmation(sql, confirmed)?;
+    let (paged_sql, _) = build_paged_sql(sql, opts.page, opts.page_size);
+    let mut conn = session.work_conn().await?;
+    let id = connection_id(&mut conn).await.ok();
+    session.set_current_query(id);
+    let result = fetch_rows(&mut conn, &paged_sql, opts.max_rows).await;
+    session.set_current_query(None);
+    let mut rs = result?;
+    rs.database = session.cfg.default_database.clone();
+    Ok(rs)
+}
+
+/// Jalankan script berisi beberapa pernyataan, berurutan.
+pub async fn run_all(
+    session: &Session,
+    script: &str,
+    opts: &QueryOptions,
+    confirmed: bool,
+) -> DbResult<Vec<ResultSet>> {
+    guard::enforce_read_only(&session.cfg, script)?;
+    guard::enforce_confirmation(script, confirmed)?;
+    let mut out = Vec::new();
+    for stmt in crate::sqltext::split_statements(script) {
+        let rs = run(session, &stmt, opts, true).await?;
+        out.push(rs);
+    }
+    Ok(out)
+}
+
+/// Streaming hasil query baris demi baris (untuk ekspor dan backup).
+/// Callback mengembalikan `false` untuk berhenti lebih awal.
+pub async fn run_stream<F>(session: &Session, sql: &str, mut on_row: F) -> DbResult<u64>
+where
+    F: FnMut(&[ColumnMeta], &[Cell]) -> DbResult<bool>,
+{
+    let mut conn = session.work_conn().await?;
+    let id = connection_id(&mut conn).await.ok();
+    session.set_current_query(id);
+    let mut count: u64 = 0;
+    let mut cols: Vec<ColumnMeta> = Vec::new();
+    {
+        let mut stream = sqlx::raw_sql(sql).fetch_many(&mut *conn);
+        loop {
+            match stream.try_next().await {
+                Ok(Some(Either::Right(row))) => {
+                    if cols.is_empty() {
+                        cols = columns_of(&row);
+                    }
+                    let cells = decode_row(&row);
+                    count += 1;
+                    if !on_row(&cols, &cells)? {
+                        break;
+                    }
+                }
+                Ok(Some(Either::Left(_))) => {}
+                Ok(None) => break,
+                Err(e) => {
+                    session.set_current_query(None);
+                    return Err(DbError::Sqlx(e));
+                }
+            }
+        }
+    }
+    session.set_current_query(None);
+    Ok(count)
+}
+
+pub async fn connection_id(conn: &mut sqlx::MySqlConnection) -> DbResult<u64> {
+    let row = sqlx::query("SELECT CONNECTION_ID() AS id")
+        .fetch_one(&mut *conn)
+        .await?;
+    let v: u64 = row.try_get("id")?;
+    Ok(v)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plain_select_is_paged() {
+        let (sql, paged) = build_paged_sql("SELECT * FROM t", 2, 100);
+        assert!(paged);
+        assert!(sql.contains("LIMIT 100 OFFSET 100"));
+    }
+
+    #[test]
+    fn select_with_limit_is_not_wrapped() {
+        let (sql, paged) = build_paged_sql("SELECT * FROM t LIMIT 5", 2, 100);
+        assert!(!paged);
+        assert_eq!(sql, "SELECT * FROM t LIMIT 5");
+    }
+
+    #[test]
+    fn update_is_not_wrapped() {
+        let (sql, paged) = build_paged_sql("UPDATE t SET a = 1 WHERE id = 2", 1, 100);
+        assert!(!paged);
+        assert_eq!(sql, "UPDATE t SET a = 1 WHERE id = 2");
+    }
+
+    #[test]
+    fn trailing_semicolon_removed_before_wrap() {
+        let (sql, paged) = build_paged_sql("SELECT 1;", 1, 10);
+        assert!(paged);
+        assert!(!sql.contains("1;"));
+    }
+
+    #[test]
+    fn cte_is_paged() {
+        let (_, paged) = build_paged_sql("WITH x AS (SELECT 1) SELECT * FROM x", 1, 10);
+        assert!(paged);
+    }
+}
