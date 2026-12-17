@@ -18,7 +18,8 @@ teruji ditandai, bukan disembunyikan.
 | Object browser (tabel, view, procedure, function, trigger, event) | lengkap | ya |
 | Editor SQL multi-tab (highlight, autocomplete, jalankan semua/seleksi) | lengkap | typecheck + build; interaksi UI belum diuji otomatis |
 | Batalkan query | lengkap (`KILL QUERY`) | ya, kedua server |
-| Riwayat query | **belum ada** | - |
+| Format SQL (rapikan kata kunci + klausa) | lengkap (sederhana) | unit test |
+| Riwayat query per koneksi | lengkap (localStorage, 200 entri) | unit test |
 | Grid hasil: sortir, filter, render virtual, paginasi | lengkap | logika grid teruji unit |
 | Edit baris + pratinjau SQL, tolak tabel tanpa primary key | lengkap | ya, kedua server |
 | Ekspor CSV / JSON / SQL | lengkap | ya, kedua server |
@@ -53,8 +54,8 @@ Diukur di mesin pengembangan (Linux, 1 vCPU, RAM 2 GB, tanpa mesin Windows):
 - `cargo test -p sqlsan-db --lib`: **53 tes lulus**.
 - `cargo test -p sqlsan-db --test integration`: **16 tes lulus** terhadap
   MySQL 8.0.46 dan MariaDB 10.6.23 (server asli, dijalankan dari paket resmi).
-- Frontend: `tsc --noEmit` bersih, `vitest` **11 tes lulus**,
-  `vite build` menghasilkan JS 445,95 kB (146,26 kB gzip) dan CSS 5,72 kB.
+- Frontend: `tsc --noEmit` bersih, `vitest` **17 tes lulus**,
+  `vite build` menghasilkan JS 448,74 kB (147,30 kB gzip) dan CSS 5,72 kB.
 
 Angka yang **harus Anda ukur sendiri di mesin Windows** (tidak bisa diukur di sini):
 

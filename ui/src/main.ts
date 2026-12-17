@@ -8,7 +8,9 @@ import { renderTree, showDdl } from "./features/browse";
 import { connectionDialog, renderConnectionList } from "./features/connections";
 import { designTableDialog } from "./features/designer";
 import { builderDialog, dataSyncDialog, erdDialog, explainDialog, scheduleDialog, syncDialog } from "./features/tools";
+import { formatSql } from "./format";
 import { ResultGrid } from "./grid";
+import { addEntry, clearHistory, listEntries } from "./history";
 import { needsConfirmation } from "./lib";
 
 type State = {
@@ -20,7 +22,15 @@ type State = {
   readOnly: boolean;
 };
 
-const state: State = { connections: [], databases: [], server: "", currentDb: "", currentTable: "", readOnly: false };
+const state: State & { connectionId: string } = {
+  connections: [],
+  databases: [],
+  server: "",
+  currentDb: "",
+  currentTable: "",
+  readOnly: false,
+  connectionId: "",
+};
 
 const app = document.getElementById("app")!;
 app.innerHTML = "";
@@ -56,6 +66,12 @@ function toolbarButton(label: string, title: string, fn: () => void | Promise<vo
 const toolbar = el("div", { class: "toolbar" }, [
   toolbarButton("Koneksi", "Tambah koneksi baru", () => connectionDialog(null, refreshConnections)),
   toolbarButton("Jalankan", "Jalankan SQL aktif (Ctrl+Enter)", () => runCurrent(true)),
+  toolbarButton("Format", "Rapikan SQL di tab aktif", () => {
+    const sql = editor.activeSql();
+    if (!sql.trim()) return toast("Editor kosong.", "err");
+    editor.setSql(formatSql(sql));
+  }),
+  toolbarButton("Riwayat", "Riwayat query koneksi ini", () => historyDialog()),
   toolbarButton("Batalkan", "Batalkan query yang berjalan", async () => {
     try {
       await api.cancelQuery();
@@ -164,6 +180,7 @@ async function connect(id: string) {
     state.databases = res.databases;
     state.server = `${res.server.version}`;
     state.readOnly = state.connections.find((c) => c.id === id)?.read_only ?? false;
+    state.connectionId = id;
     dbSelect.innerHTML = "";
     for (const d of res.databases) {
       dbSelect.append(el("option", { value: d.name, text: d.name }) as HTMLOptionElement);
@@ -211,6 +228,7 @@ async function runSql(sql: string, db?: string, table?: string) {
     setContext(targetDb, targetTable, keys);
     grid.setPage(1);
     grid.setResult(rs);
+    addEntry(state.connectionId || "tanpa-koneksi", { sql, at: Date.now(), ok: true, ms: rs.elapsed_ms });
     setStatus(`${rs.rows.length} baris · ${rs.elapsed_ms} ms${rs.truncated ? " · dipotong" : ""}`);
   } catch (e) {
     setStatus("Query gagal.");
@@ -279,6 +297,43 @@ async function exportCurrent() {
           } catch (e) {
             errorModal("Ekspor gagal", e);
           }
+        },
+      },
+    ],
+  });
+}
+
+function historyDialog() {
+  const host = el("div", { class: "rows" });
+  const entries = listEntries(state.connectionId || "tanpa-koneksi");
+  if (!entries.length) host.append(el("p", { class: "hint", text: "Belum ada riwayat untuk koneksi ini." }));
+  for (const e of entries) {
+    const r = el("div", { class: "drow" });
+    const btn = el("button", { text: new Date(e.at).toLocaleString("id-ID") });
+    btn.onclick = () => {
+      editor.setSql(e.sql);
+      toast("SQL dimasukkan ke tab aktif.");
+    };
+    r.append(
+      btn,
+      el("span", { class: "mono", text: e.sql.replace(/\s+/g, " ").slice(0, 90) }),
+      el("span", { class: "hint", text: `${e.ms} ms` }),
+    );
+    host.append(r);
+  }
+  modal({
+    title: "Riwayat query",
+    wide: true,
+    body: host,
+    buttons: [
+      { label: "Tutup" },
+      {
+        label: "Hapus riwayat",
+        onClick: async () => {
+          if (!(await confirmDialog("Hapus riwayat", "Hapus seluruh riwayat koneksi ini?", true))) return false;
+          clearHistory(state.connectionId || "tanpa-koneksi");
+          toast("Riwayat dihapus.");
+          return true;
         },
       },
     ],
