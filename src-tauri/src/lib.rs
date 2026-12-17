@@ -1,0 +1,971 @@
+//! Shell Tauri untuk SQLsan.
+//!
+//! Semua logika database ada di crate `sqlsan-db`. Berkas ini hanya:
+//! - menyimpan koneksi (tanpa password) ke berkas JSON,
+//! - menyimpan password di Windows Credential Manager,
+//! - meneruskan perintah UI ke crate database,
+//! - menjalankan penjadwal backup.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
+use sqlsan_db::config::ConnectionConfig;
+use sqlsan_db::value::ResultSet;
+use sqlsan_db::{admin, builder, ddl, dump, edit, explain, export, introspect, query, schedule, sync, Session};
+use tauri::State;
+use tokio::sync::Mutex;
+
+type CmdResult<T> = Result<T, String>;
+
+fn err<E: std::fmt::Display>(e: E) -> String {
+    e.to_string()
+}
+
+pub struct AppState {
+    session: Mutex<Option<Session>>,
+    data_dir: PathBuf,
+}
+
+impl AppState {
+    fn new() -> Self {
+        let data_dir = data_dir();
+        let _ = std::fs::create_dir_all(&data_dir);
+        AppState {
+            session: Mutex::new(None),
+            data_dir,
+        }
+    }
+
+    fn connections_path(&self) -> PathBuf {
+        self.data_dir.join("connections.json")
+    }
+
+    fn jobs_path(&self) -> PathBuf {
+        self.data_dir.join("backup-jobs.json")
+    }
+
+    fn load_connections(&self) -> Vec<ConnectionConfig> {
+        let p = self.connections_path();
+        match std::fs::read_to_string(&p) {
+            Ok(t) if !t.trim().is_empty() => serde_json::from_str(&t).unwrap_or_default(),
+            _ => Vec::new(),
+        }
+    }
+
+    fn save_connections(&self, list: &[ConnectionConfig]) -> CmdResult<()> {
+        let _ = std::fs::create_dir_all(&self.data_dir);
+        let text = serde_json::to_string_pretty(list).map_err(err)?;
+        std::fs::write(self.connections_path(), text).map_err(err)
+    }
+
+    async fn with_session<T, F, Fut>(&self, f: F) -> CmdResult<T>
+    where
+        F: FnOnce(&Session) -> Fut,
+        Fut: std::future::Future<Output = CmdResult<T>>,
+    {
+        let guard = self.session.lock().await;
+        match guard.as_ref() {
+            Some(s) => f(s).await,
+            None => Err("Belum tersambung ke server. Pilih koneksi dulu.".into()),
+        }
+    }
+
+    /// Buka koneksi kedua (dipakai fitur banding/sinkron antar server).
+    async fn other_session(&self, id: Option<String>) -> CmdResult<Option<Session>> {
+        let id = match id {
+            Some(v) if !v.trim().is_empty() => v,
+            _ => return Ok(None),
+        };
+        let cfg = self
+            .load_connections()
+            .into_iter()
+            .find(|c| c.id == id)
+            .ok_or_else(|| format!("Koneksi {} tidak ditemukan", id))?;
+        let pw = credential::get(&cfg.id)?;
+        Ok(Some(Session::connect(&cfg, &pw).await.map_err(err)?))
+    }
+}
+
+fn data_dir() -> PathBuf {
+    if let Ok(p) = std::env::var("APPDATA") {
+        return PathBuf::from(p).join("SQLsan");
+    }
+    if let Ok(h) = std::env::var("HOME") {
+        return PathBuf::from(h).join(".local/share/sqlsan");
+    }
+    PathBuf::from(".")
+}
+
+// ---------------------------------------------------------------- password
+
+#[cfg(windows)]
+mod credential {
+    const SERVICE: &str = "SQLsan";
+
+    pub fn save(id: &str, password: &str) -> Result<(), String> {
+        let entry = keyring::Entry::new(SERVICE, id).map_err(|e| e.to_string())?;
+        entry.set_password(password).map_err(|e| e.to_string())
+    }
+
+    pub fn get(id: &str) -> Result<String, String> {
+        let entry = keyring::Entry::new(SERVICE, id).map_err(|e| e.to_string())?;
+        entry.get_password().map_err(|e| e.to_string())
+    }
+
+    pub fn delete(id: &str) -> Result<(), String> {
+        let entry = keyring::Entry::new(SERVICE, id).map_err(|e| e.to_string())?;
+        let _ = entry.delete_credential();
+        Ok(())
+    }
+}
+
+#[cfg(not(windows))]
+mod credential {
+    // Di luar Windows tidak ada Credential Manager. Password hanya disimpan
+    // di memori proses selama aplikasi berjalan, dan itu dikatakan terus terang.
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+
+    static MEMORY: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
+
+    pub fn save(id: &str, password: &str) -> Result<(), String> {
+        let mut guard = MEMORY.lock().map_err(|e| e.to_string())?;
+        let map = guard.get_or_insert_with(HashMap::new);
+        map.insert(id.to_string(), password.to_string());
+        Ok(())
+    }
+
+    pub fn get(id: &str) -> Result<String, String> {
+        let guard = MEMORY.lock().map_err(|e| e.to_string())?;
+        guard
+            .as_ref()
+            .and_then(|m| m.get(id).cloned())
+            .ok_or_else(|| {
+                "Di sistem ini tidak ada Windows Credential Manager; password hanya berlaku selama aplikasi berjalan."
+                    .to_string()
+            })
+    }
+
+    pub fn delete(id: &str) -> Result<(), String> {
+        let mut guard = MEMORY.lock().map_err(|e| e.to_string())?;
+        if let Some(m) = guard.as_mut() {
+            m.remove(id);
+        }
+        Ok(())
+    }
+}
+
+fn password_for(id: &str, provided: Option<String>) -> CmdResult<String> {
+    match provided {
+        Some(p) if !p.is_empty() => Ok(p),
+        _ => credential::get(id),
+    }
+}
+
+// ---------------------------------------------------------------- tipe DTO
+
+#[derive(Serialize)]
+pub struct SessionInfoDto {
+    server: sqlsan_db::session::ServerInfo,
+    connection: ConnectionConfig,
+}
+
+#[derive(Serialize)]
+pub struct ConnectResult {
+    server: sqlsan_db::session::ServerInfo,
+    databases: Vec<introspect::DatabaseInfo>,
+}
+
+#[derive(Serialize)]
+pub struct AppInfo {
+    version: String,
+    os: String,
+    data_dir: String,
+    config_path: String,
+}
+
+#[derive(Serialize)]
+pub struct ErdDto {
+    tables: Vec<ErdTable>,
+    fks: Vec<ErdFk>,
+}
+
+#[derive(Serialize)]
+pub struct ErdTable {
+    name: String,
+    columns: Vec<String>,
+}
+
+#[derive(Serialize)]
+pub struct ErdFk {
+    table: String,
+    ref_table: String,
+    columns: Vec<String>,
+}
+
+#[derive(Serialize)]
+pub struct JobDto {
+    id: String,
+    name: String,
+    connection_id: String,
+    connection_name: String,
+    database: String,
+    output_dir: String,
+    every_minutes: u32,
+    enabled: bool,
+    include_data: bool,
+    last_run: Option<String>,
+    last_result: Option<String>,
+}
+
+impl From<schedule::BackupJob> for JobDto {
+    fn from(j: schedule::BackupJob) -> Self {
+        JobDto {
+            id: j.id,
+            name: j.name,
+            connection_id: j.connection_id,
+            connection_name: j.connection_name,
+            database: j.database,
+            output_dir: j.output_dir,
+            every_minutes: j.every_minutes,
+            enabled: j.enabled,
+            include_data: j.include_data,
+            last_run: j.last_run.map(|d| d.to_rfc3339()),
+            last_result: j.last_result,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+pub struct JobInput {
+    id: String,
+    name: String,
+    connection_id: String,
+    connection_name: String,
+    database: String,
+    output_dir: String,
+    every_minutes: u32,
+    enabled: bool,
+    include_data: bool,
+}
+
+impl JobInput {
+    fn into_job(self) -> schedule::BackupJob {
+        schedule::BackupJob {
+            id: if self.id.is_empty() {
+                format!("job-{}", chrono::Utc::now().timestamp_millis())
+            } else {
+                self.id
+            },
+            name: self.name,
+            connection_id: self.connection_id,
+            connection_name: self.connection_name,
+            database: self.database,
+            output_dir: self.output_dir,
+            every_minutes: self.every_minutes.max(5),
+            enabled: self.enabled,
+            include_data: self.include_data,
+            last_run: None,
+            last_result: None,
+        }
+    }
+}
+
+// ---------------------------------------------------------------- koneksi
+
+#[tauri::command]
+async fn app_list_connections(state: State<'_, Arc<AppState>>) -> CmdResult<Vec<ConnectionConfig>> {
+    Ok(state.load_connections())
+}
+
+#[tauri::command]
+async fn app_save_connection(
+    state: State<'_, Arc<AppState>>,
+    cfg: ConnectionConfig,
+    password: Option<String>,
+) -> CmdResult<String> {
+    let mut cfg = cfg;
+    if cfg.id.trim().is_empty() {
+        cfg.id = format!("conn-{}", chrono::Utc::now().timestamp_millis());
+    }
+    if let Some(pw) = password {
+        if !pw.is_empty() {
+            credential::save(&cfg.id, &pw)?;
+        }
+    }
+    let mut list = state.load_connections();
+    match list.iter_mut().find(|c| c.id == cfg.id) {
+        Some(existing) => *existing = cfg.clone(),
+        None => list.push(cfg.clone()),
+    }
+    state.save_connections(&list)?;
+    Ok(cfg.id)
+}
+
+#[tauri::command]
+async fn app_delete_connection(state: State<'_, Arc<AppState>>, id: String) -> CmdResult<()> {
+    let mut list = state.load_connections();
+    list.retain(|c| c.id != id);
+    state.save_connections(&list)?;
+    let _ = credential::delete(&id);
+    Ok(())
+}
+
+#[tauri::command]
+async fn app_test_connection(
+    cfg: ConnectionConfig,
+    password: Option<String>,
+) -> CmdResult<sqlsan_db::session::ServerInfo> {
+    let pw = password_for(&cfg.id, password)?;
+    let session = Session::connect(&cfg, &pw).await.map_err(err)?;
+    session.ping().await.map_err(err)?;
+    Ok(session.info().clone())
+}
+
+#[tauri::command]
+async fn app_connect(state: State<'_, Arc<AppState>>, id: String) -> CmdResult<ConnectResult> {
+    let cfg = state
+        .load_connections()
+        .into_iter()
+        .find(|c| c.id == id)
+        .ok_or_else(|| format!("Koneksi {} tidak ditemukan", id))?;
+    let pw = credential::get(&cfg.id)?;
+    let session = Session::connect(&cfg, &pw).await.map_err(err)?;
+    let databases = introspect::list_databases(&session).await.map_err(err)?;
+    let info = session.info().clone();
+    let mut guard = state.session.lock().await;
+    *guard = Some(session);
+    Ok(ConnectResult { server: info, databases })
+}
+
+#[tauri::command]
+async fn app_disconnect(state: State<'_, Arc<AppState>>) -> CmdResult<()> {
+    let mut guard = state.session.lock().await;
+    *guard = None;
+    Ok(())
+}
+
+#[tauri::command]
+async fn app_session_info(state: State<'_, Arc<AppState>>) -> CmdResult<Option<SessionInfoDto>> {
+    let guard = state.session.lock().await;
+    Ok(guard.as_ref().map(|s| SessionInfoDto {
+        server: s.info().clone(),
+        connection: s.cfg.clone(),
+    }))
+}
+
+#[tauri::command]
+async fn app_info(state: State<'_, Arc<AppState>>) -> CmdResult<AppInfo> {
+    Ok(AppInfo {
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        os: std::env::consts::OS.to_string(),
+        data_dir: state.data_dir.display().to_string(),
+        config_path: state.connections_path().display().to_string(),
+    })
+}
+
+// ---------------------------------------------------------------- metadata
+
+#[tauri::command]
+async fn db_list_databases(state: State<'_, Arc<AppState>>) -> CmdResult<Vec<introspect::DatabaseInfo>> {
+    state
+        .with_session(|s| async move { introspect::list_databases(s).await.map_err(err) })
+        .await
+}
+
+#[tauri::command]
+async fn db_load_objects(state: State<'_, Arc<AppState>>, db: String) -> CmdResult<introspect::DatabaseObjects> {
+    state
+        .with_session(|s| async move { introspect::load_objects(s, &db).await.map_err(err) })
+        .await
+}
+
+#[tauri::command]
+async fn db_columns(
+    state: State<'_, Arc<AppState>>,
+    db: String,
+    table: String,
+) -> CmdResult<Vec<introspect::ColumnInfo>> {
+    state
+        .with_session(|s| async move { introspect::columns(s, &db, &table).await.map_err(err) })
+        .await
+}
+
+#[tauri::command]
+async fn db_indexes(
+    state: State<'_, Arc<AppState>>,
+    db: String,
+    table: String,
+) -> CmdResult<Vec<introspect::IndexInfo>> {
+    state
+        .with_session(|s| async move { introspect::indexes(s, &db, &table).await.map_err(err) })
+        .await
+}
+
+#[tauri::command]
+async fn db_foreign_keys(
+    state: State<'_, Arc<AppState>>,
+    db: String,
+    table: String,
+) -> CmdResult<Vec<introspect::ForeignKeyInfo>> {
+    state
+        .with_session(|s| async move { introspect::foreign_keys(s, &db, &table).await.map_err(err) })
+        .await
+}
+
+#[tauri::command]
+async fn db_create_statement(
+    state: State<'_, Arc<AppState>>,
+    db: String,
+    table: String,
+) -> CmdResult<String> {
+    state
+        .with_session(|s| async move { introspect::create_statement(s, &db, &table).await.map_err(err) })
+        .await
+}
+
+#[tauri::command]
+async fn db_object_source(
+    state: State<'_, Arc<AppState>>,
+    db: String,
+    name: String,
+    kind: String,
+) -> CmdResult<String> {
+    let k = match kind.as_str() {
+        "procedure" => introspect::ObjectKind::Procedure,
+        "function" => introspect::ObjectKind::Function,
+        "trigger" => introspect::ObjectKind::Trigger,
+        "event" => introspect::ObjectKind::Event,
+        "view" => introspect::ObjectKind::View,
+        _ => introspect::ObjectKind::Table,
+    };
+    state
+        .with_session(|s| async move { introspect::object_source(s, &db, &name, k).await.map_err(err) })
+        .await
+}
+
+#[tauri::command]
+async fn db_key_columns(
+    state: State<'_, Arc<AppState>>,
+    db: String,
+    table: String,
+) -> CmdResult<Vec<String>> {
+    state
+        .with_session(|s| async move { introspect::key_columns(s, &db, &table).await.map_err(err) })
+        .await
+}
+
+#[tauri::command]
+async fn db_erd(state: State<'_, Arc<AppState>>, db: String) -> CmdResult<ErdDto> {
+    state
+        .with_session(|s| async move {
+            let objs = introspect::load_objects(s, &db).await.map_err(err)?;
+            let mut tables = Vec::new();
+            let mut fks = Vec::new();
+            for t in objs.tables.iter() {
+                let cols = introspect::columns(s, &db, &t.name).await.map_err(err)?;
+                tables.push(ErdTable {
+                    name: t.name.clone(),
+                    columns: cols.into_iter().map(|c| c.name).collect(),
+                });
+                for fk in introspect::foreign_keys(s, &db, &t.name).await.map_err(err)? {
+                    fks.push(ErdFk {
+                        table: t.name.clone(),
+                        ref_table: fk.ref_table,
+                        columns: fk.columns,
+                    });
+                }
+            }
+            Ok(ErdDto { tables, fks })
+        })
+        .await
+}
+
+// ---------------------------------------------------------------- query
+
+#[tauri::command]
+async fn db_run_query(
+    state: State<'_, Arc<AppState>>,
+    sql: String,
+    page: u32,
+    page_size: u32,
+    max_rows: u32,
+    confirmed: bool,
+) -> CmdResult<ResultSet> {
+    state
+        .with_session(|s| async move {
+            let opts = query::QueryOptions { page, page_size, max_rows };
+            query::run(s, &sql, &opts, confirmed).await.map_err(err)
+        })
+        .await
+}
+
+#[tauri::command]
+async fn db_run_script(
+    state: State<'_, Arc<AppState>>,
+    script: String,
+    confirmed: bool,
+) -> CmdResult<Vec<ResultSet>> {
+    state
+        .with_session(|s| async move {
+            query::run_all(s, &script, &query::QueryOptions::default(), confirmed)
+                .await
+                .map_err(err)
+        })
+        .await
+}
+
+#[tauri::command]
+async fn db_cancel_query(state: State<'_, Arc<AppState>>) -> CmdResult<()> {
+    state
+        .with_session(|s| async move { s.cancel().await.map_err(err) })
+        .await
+}
+
+// ---------------------------------------------------------------- edit baris
+
+#[tauri::command]
+async fn db_preview_edit(row_edit: edit::RowEdit) -> CmdResult<String> {
+    edit::preview_sql(&row_edit).map_err(err)
+}
+
+#[tauri::command]
+async fn db_apply_edit(state: State<'_, Arc<AppState>>, edit: edit::RowEdit) -> CmdResult<u64> {
+    state
+        .with_session(|s| async move { sqlsan_db::edit::apply(s, &edit).await.map_err(err) })
+        .await
+}
+
+#[tauri::command]
+async fn db_apply_batch(
+    state: State<'_, Arc<AppState>>,
+    edits: Vec<edit::RowEdit>,
+) -> CmdResult<Vec<String>> {
+    state
+        .with_session(|s| async move { sqlsan_db::edit::apply_batch(s, &edits).await.map_err(err) })
+        .await
+}
+
+// ---------------------------------------------------------------- ekspor
+
+#[tauri::command]
+async fn db_export(
+    state: State<'_, Arc<AppState>>,
+    path: String,
+    opts: export::ExportOptions,
+) -> CmdResult<export::ExportStats> {
+    state
+        .with_session(|s| async move {
+            use std::io::Write;
+            let mut file = std::io::BufWriter::new(std::fs::File::create(&path).map_err(err)?);
+            let stats = export::export(s, &opts, &mut file, &mut |_| {}).await.map_err(err)?;
+            file.flush().map_err(err)?;
+            Ok(stats)
+        })
+        .await
+}
+
+// ---------------------------------------------------------------- desain tabel
+
+#[tauri::command]
+async fn db_load_design(
+    state: State<'_, Arc<AppState>>,
+    db: String,
+    table: String,
+) -> CmdResult<ddl::TableDesign> {
+    state
+        .with_session(|s| async move { ddl::load_design(s, &db, &table).await.map_err(err) })
+        .await
+}
+
+#[tauri::command]
+async fn db_create_table(state: State<'_, Arc<AppState>>, design: ddl::TableDesign) -> CmdResult<String> {
+    state
+        .with_session(|s| async move { ddl::create_table(s, &design).await.map_err(err) })
+        .await
+}
+
+#[tauri::command]
+async fn db_alter_table(
+    state: State<'_, Arc<AppState>>,
+    current: ddl::TableDesign,
+    desired: ddl::TableDesign,
+) -> CmdResult<Vec<String>> {
+    state
+        .with_session(|s| async move { ddl::apply_alter(s, &current, &desired).await.map_err(err) })
+        .await
+}
+
+// ---------------------------------------------------------------- backup
+
+#[tauri::command]
+async fn db_dump(
+    state: State<'_, Arc<AppState>>,
+    path: String,
+    opts: dump::DumpOptions,
+) -> CmdResult<dump::DumpStats> {
+    state
+        .with_session(|s| async move {
+            use std::io::Write;
+            let mut file = std::io::BufWriter::new(std::fs::File::create(&path).map_err(err)?);
+            let stats = dump::dump(s, &opts, &mut file, &mut |_, _, _| {}).await.map_err(err)?;
+            file.flush().map_err(err)?;
+            Ok(stats)
+        })
+        .await
+}
+
+#[tauri::command]
+async fn db_restore(state: State<'_, Arc<AppState>>, path: String) -> CmdResult<dump::RestoreStats> {
+    state
+        .with_session(|s| async move {
+            let file = std::fs::File::open(&path).map_err(err)?;
+            let mut reader = std::io::BufReader::new(file);
+            dump::restore(s, &mut reader, &mut |_, _| {}).await.map_err(err)
+        })
+        .await
+}
+
+#[tauri::command]
+async fn db_import_csv(
+    state: State<'_, Arc<AppState>>,
+    path: String,
+    database: String,
+    table: String,
+    has_header: bool,
+) -> CmdResult<dump::ImportStats> {
+    state
+        .with_session(|s| async move {
+            let file = std::fs::File::open(&path).map_err(err)?;
+            let mut reader = std::io::BufReader::new(file);
+            let opts = dump::ImportOptions {
+                database,
+                table,
+                has_header,
+                batch_rows: 200,
+            };
+            dump::import_csv(s, &opts, &mut reader, &mut |_| {}).await.map_err(err)
+        })
+        .await
+}
+
+// ---------------------------------------------------------------- admin
+
+#[tauri::command]
+async fn db_list_users(state: State<'_, Arc<AppState>>) -> CmdResult<Vec<admin::UserAccount>> {
+    state
+        .with_session(|s| async move { admin::list_users(s).await.map_err(err) })
+        .await
+}
+
+#[tauri::command]
+async fn db_grants(state: State<'_, Arc<AppState>>, user: String, host: String) -> CmdResult<Vec<String>> {
+    state
+        .with_session(|s| async move { admin::grants(s, &user, &host).await.map_err(err) })
+        .await
+}
+
+#[tauri::command]
+async fn db_process_list(state: State<'_, Arc<AppState>>) -> CmdResult<Vec<admin::ProcessInfo>> {
+    state
+        .with_session(|s| async move { admin::process_list(s).await.map_err(err) })
+        .await
+}
+
+#[tauri::command]
+async fn db_kill_process(state: State<'_, Arc<AppState>>, id: u64) -> CmdResult<()> {
+    state
+        .with_session(|s| async move { admin::kill_process(s, id).await.map_err(err) })
+        .await
+}
+
+#[tauri::command]
+async fn db_variables(
+    state: State<'_, Arc<AppState>>,
+    global: bool,
+) -> CmdResult<Vec<admin::ServerVariable>> {
+    state
+        .with_session(|s| async move { admin::variables(s, global).await.map_err(err) })
+        .await
+}
+
+#[tauri::command]
+async fn db_set_variable(
+    state: State<'_, Arc<AppState>>,
+    name: String,
+    value: String,
+    global: bool,
+) -> CmdResult<String> {
+    state
+        .with_session(|s| async move { admin::set_variable(s, &name, &value, global).await.map_err(err) })
+        .await
+}
+
+#[tauri::command]
+async fn db_admin_sql(state: State<'_, Arc<AppState>>, sql: String, confirmed: bool) -> CmdResult<()> {
+    state
+        .with_session(|s| async move { admin::run_admin_sql(s, &sql, confirmed).await.map_err(err) })
+        .await
+}
+
+// ---------------------------------------------------------------- explain
+
+#[tauri::command]
+async fn db_explain(state: State<'_, Arc<AppState>>, sql: String) -> CmdResult<explain::ExplainResult> {
+    state
+        .with_session(|s| async move { explain::explain(s, &sql).await.map_err(err) })
+        .await
+}
+
+#[tauri::command]
+async fn db_analyze(state: State<'_, Arc<AppState>>, sql: String) -> CmdResult<explain::ExplainResult> {
+    state
+        .with_session(|s| async move { explain::analyze(s, &sql).await.map_err(err) })
+        .await
+}
+
+#[derive(Serialize)]
+pub struct ProfileDto {
+    result: ResultSet,
+    timing: explain::QueryTiming,
+}
+
+#[tauri::command]
+async fn db_profile(
+    state: State<'_, Arc<AppState>>,
+    sql: String,
+    max_rows: u32,
+) -> CmdResult<ProfileDto> {
+    state
+        .with_session(|s| async move {
+            let (result, timing) = explain::profile(s, &sql, max_rows).await.map_err(err)?;
+            Ok(ProfileDto { result, timing })
+        })
+        .await
+}
+
+#[tauri::command]
+async fn db_build_query(spec: builder::QuerySpec) -> CmdResult<String> {
+    builder::build(&spec).map_err(err)
+}
+
+// ---------------------------------------------------------------- sinkronisasi
+
+#[tauri::command]
+async fn db_compare_schema(
+    state: State<'_, Arc<AppState>>,
+    source_db: String,
+    target_db: String,
+    target_connection_id: Option<String>,
+) -> CmdResult<sync::SchemaDiff> {
+    let other = state.other_session(target_connection_id).await?;
+    state
+        .with_session(|s| async move {
+            let dst = other.as_ref().unwrap_or(s);
+            sync::compare_schema(s, &source_db, dst, &target_db).await.map_err(err)
+        })
+        .await
+}
+
+#[tauri::command]
+async fn db_schema_sync_script(
+    state: State<'_, Arc<AppState>>,
+    source_db: String,
+    target_db: String,
+    target_connection_id: Option<String>,
+) -> CmdResult<String> {
+    let other = state.other_session(target_connection_id).await?;
+    state
+        .with_session(|s| async move {
+            let dst = other.as_ref().unwrap_or(s);
+            let diff = sync::compare_schema(s, &source_db, dst, &target_db).await.map_err(err)?;
+            sync::schema_sync_script(s, dst, &diff).await.map_err(err)
+        })
+        .await
+}
+
+#[tauri::command]
+async fn db_compare_data(
+    state: State<'_, Arc<AppState>>,
+    table: String,
+    source_db: String,
+    target_db: String,
+    target_connection_id: Option<String>,
+    limit: u32,
+) -> CmdResult<sync::DataDiff> {
+    let other = state.other_session(target_connection_id).await?;
+    state
+        .with_session(|s| async move {
+            let dst = other.as_ref().unwrap_or(s);
+            sync::compare_data(s, &source_db, dst, &target_db, &table, limit)
+                .await
+                .map_err(err)
+        })
+        .await
+}
+
+#[tauri::command]
+async fn db_apply_sync_script(
+    state: State<'_, Arc<AppState>>,
+    script: String,
+    target_connection_id: Option<String>,
+) -> CmdResult<u64> {
+    let other = state.other_session(target_connection_id).await?;
+    state
+        .with_session(|s| async move {
+            let dst = other.as_ref().unwrap_or(s);
+            sync::apply_script(dst, &script).await.map_err(err)
+        })
+        .await
+}
+
+// ---------------------------------------------------------------- backup terjadwal
+
+#[tauri::command]
+async fn app_list_backup_jobs(state: State<'_, Arc<AppState>>) -> CmdResult<Vec<JobDto>> {
+    let store = schedule::JobStore::load(&state.jobs_path()).map_err(err)?;
+    Ok(store.jobs.into_iter().map(JobDto::from).collect())
+}
+
+#[tauri::command]
+async fn app_save_backup_job(state: State<'_, Arc<AppState>>, job: JobInput) -> CmdResult<()> {
+    let path = state.jobs_path();
+    let mut store = schedule::JobStore::load(&path).map_err(err)?;
+    let mut new_job = job.into_job();
+    if let Some(old) = store.jobs.iter().find(|j| j.id == new_job.id) {
+        new_job.last_run = old.last_run;
+        new_job.last_result = old.last_result.clone();
+    }
+    store.upsert(new_job);
+    store.save(&path).map_err(err)
+}
+
+#[tauri::command]
+async fn app_delete_backup_job(state: State<'_, Arc<AppState>>, id: String) -> CmdResult<()> {
+    let path = state.jobs_path();
+    let mut store = schedule::JobStore::load(&path).map_err(err)?;
+    store.remove(&id);
+    store.save(&path).map_err(err)
+}
+
+async fn run_job(state: &AppState, id: &str) -> CmdResult<String> {
+    let path = state.jobs_path();
+    let mut store = schedule::JobStore::load(&path).map_err(err)?;
+    let job = store
+        .jobs
+        .iter()
+        .find(|j| j.id == id)
+        .cloned()
+        .ok_or_else(|| format!("Jadwal {} tidak ditemukan", id))?;
+    let cfg = state
+        .load_connections()
+        .into_iter()
+        .find(|c| c.id == job.connection_id)
+        .ok_or_else(|| "Koneksi untuk jadwal ini tidak ada".to_string())?;
+    let pw = credential::get(&cfg.id)?;
+    let session = Session::connect(&cfg, &pw).await.map_err(err)?;
+    let file_path = schedule::unique_path(&job.output_dir, &job.file_name(chrono::Utc::now())).map_err(err)?;
+    let mut opts = dump::DumpOptions::new(&job.database);
+    opts.include_data = job.include_data;
+    let mut file = std::io::BufWriter::new(std::fs::File::create(&file_path).map_err(err)?);
+    let result = dump::dump(&session, &opts, &mut file, &mut |_, _, _| {}).await;
+    use std::io::Write;
+    let _ = file.flush();
+    let (msg, status) = match result {
+        Ok(st) => (
+            format!("ok: {} baris -> {}", st.rows, file_path.display()),
+            "ok".to_string(),
+        ),
+        Err(e) => (format!("gagal: {}", e), "gagal".to_string()),
+    };
+    if let Some(j) = store.jobs.iter_mut().find(|j| j.id == id) {
+        schedule::record_run(j, chrono::Utc::now(), &status);
+    }
+    store.save(&path).map_err(err)?;
+    Ok(msg)
+}
+
+#[tauri::command]
+async fn app_run_backup_job(state: State<'_, Arc<AppState>>, id: String) -> CmdResult<String> {
+    run_job(&state, &id).await
+}
+
+// ---------------------------------------------------------------- aplikasi
+
+pub fn run() {
+    let state = Arc::new(AppState::new());
+    let scheduler_state = state.clone();
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .manage(state)
+        .setup(move |_app| {
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                    let path = scheduler_state.jobs_path();
+                    let store = match schedule::JobStore::load(&path) {
+                        Ok(s) => s,
+                        Err(_) => continue,
+                    };
+                    for job in schedule::due_jobs(&store.jobs, chrono::Utc::now()) {
+                        let _ = run_job(&scheduler_state, &job.id).await;
+                    }
+                }
+            });
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            app_list_connections,
+            app_save_connection,
+            app_delete_connection,
+            app_test_connection,
+            app_connect,
+            app_disconnect,
+            app_session_info,
+            app_info,
+            app_list_backup_jobs,
+            app_save_backup_job,
+            app_delete_backup_job,
+            app_run_backup_job,
+            db_list_databases,
+            db_load_objects,
+            db_columns,
+            db_indexes,
+            db_foreign_keys,
+            db_create_statement,
+            db_object_source,
+            db_key_columns,
+            db_erd,
+            db_run_query,
+            db_run_script,
+            db_cancel_query,
+            db_preview_edit,
+            db_apply_edit,
+            db_apply_batch,
+            db_export,
+            db_load_design,
+            db_create_table,
+            db_alter_table,
+            db_dump,
+            db_restore,
+            db_import_csv,
+            db_list_users,
+            db_grants,
+            db_process_list,
+            db_kill_process,
+            db_variables,
+            db_set_variable,
+            db_admin_sql,
+            db_explain,
+            db_analyze,
+            db_profile,
+            db_build_query,
+            db_compare_schema,
+            db_schema_sync_script,
+            db_compare_data,
+            db_apply_sync_script
+        ])
+        .run(tauri::generate_context!())
+        .expect("gagal menjalankan SQLsan");
+}
