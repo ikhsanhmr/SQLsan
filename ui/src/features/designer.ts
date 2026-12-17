@@ -11,7 +11,7 @@ function textInput(value: string, placeholder = ""): HTMLInputElement {
 }
 
 const blankColumn = (n: number): TableDesign["columns"][number] => ({
-  name: `kolom_${n}`,
+  name: `column_${n}`,
   data_type: "VARCHAR(100)",
   nullable: true,
   default: null,
@@ -111,7 +111,7 @@ export async function designTableDialog(db: string, table: string | null, onDone
       const name = textInput(ix.name);
       name.disabled = ix.kind === "primary";
       name.onchange = () => (ix.name = name.value.trim());
-      const cols = textInput(ix.columns.join(","), "kolom1,kolom2");
+      const cols = textInput(ix.columns.join(","), "col1,col2");
       cols.onchange = () =>
         (ix.columns = cols.value.split(",").map((s) => s.trim()).filter(Boolean));
       const kind = el("select") as HTMLSelectElement;

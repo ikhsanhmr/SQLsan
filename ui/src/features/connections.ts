@@ -37,8 +37,8 @@ export function connectionDialog(existing: ConnectionConfig | null, onSaved: () 
   password.placeholder = existing ? "(leave empty to keep current)" : "database password";
   const ssl = el("select") as HTMLSelectElement;
   for (const [value, label] of [
-    ["disabled", "Nonaktif"],
-    ["preferred", "Diutamakan"],
+    ["disabled", "Disabled"],
+    ["preferred", "Preferred"],
     ["required", "Required"],
     ["verify_ca", "Required + verify CA"],
     ["verify_identity", "Required + verify CA & host"],

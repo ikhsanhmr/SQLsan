@@ -353,7 +353,7 @@ function openMenu(name: string) {
       updateTitle();
     });
   } else if (name === "Edit") {
-    item("Rapikan SQL", () => editor.setSql(formatSql(editor.activeSql())));
+    item("Format SQL", () => editor.setSql(formatSql(editor.activeSql())));
     item("Query history…", () => historyDialog());
   } else if (name === "Favorites") {
     item("Query history…", () => historyDialog());
@@ -369,15 +369,15 @@ function openMenu(name: string) {
       dataSyncDialog(state.currentTable || "barang", state.currentDb, state.connections),
     );
   } else if (name === "Others") {
-    item("User & hak akses…", () => usersDialog());
+    item("Users & privileges…", () => usersDialog());
     item("Process list…", () => processListDialog());
     item("Server variables…", () => variablesDialog());
   } else if (name === "Tools") {
     item("EXPLAIN & profiler…", () => explainDialog(editor.activeSql()));
     item("Query builder…", () => builderDialog(state.databases, state.currentDb, (s) => editor.setSql(s)));
     item("Diagram ER…", () => erdDialog(state.currentDb));
-    item("Bandingkan schema…", () => syncDialog(state.databases, state.connections, state.currentDb));
-    item("Backup terjadwal…", () => scheduleDialog(state.connections, state.currentDb));
+    item("Compare schema…", () => syncDialog(state.databases, state.connections, state.currentDb));
+    item("Scheduled backups…", () => scheduleDialog(state.connections, state.currentDb));
   } else if (name === "Window") {
     item("New query tab", () => {
       editor.addTab(`Query ${editor.tabsList().length + 1}`);
@@ -638,10 +638,10 @@ async function about() {
   modal({
     title: "About SQLsan",
     body: el("div", { class: "form" }, [
-      el("p", { text: `SQLsan ${info.version} - lisensi MIT` }),
-      el("p", { class: "hint", text: `Sistem: ${info.os}` }),
+      el("p", { text: `SQLsan ${info.version} - MIT license` }),
+      el("p", { class: "hint", text: `System: ${info.os}` }),
       el("p", { class: "hint", text: `Data: ${info.data_dir}` }),
-      el("p", { class: "hint", text: `Konfigurasi: ${info.config_path}` }),
+      el("p", { class: "hint", text: `Config: ${info.config_path}` }),
       el("p", {
         class: "hint",
         text: "Layout follows the public reference in docs/ui-sqlyog-reference.md. No SQLyog branded assets are used.",

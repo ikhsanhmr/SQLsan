@@ -45,7 +45,7 @@ export async function usersDialog() {
     }
   };
   modal({
-    title: "User & hak akses",
+    title: "Users & privileges",
     wide: true,
     body: el("div", { class: "split" }, [list, grants]),
     buttons: [{ label: "Close" }, { label: "＋ New user", onClick: newUser }],
@@ -98,7 +98,7 @@ export async function processListDialog() {
 
 export async function variablesDialog() {
   const global = el("input", { type: "checkbox" }) as HTMLInputElement;
-  const search = el("input", { type: "search", placeholder: "cari variabel…" }) as HTMLInputElement;
+  const search = el("input", { type: "search", placeholder: "search variables…" }) as HTMLInputElement;
   const host = el("div", { class: "rows" });
   let all: { name: string; value: string }[] = [];
   const render = () => {
@@ -138,7 +138,7 @@ export async function variablesDialog() {
     wide: true,
     body: el("div", {}, [
       el("div", { class: "toolbar" }, [
-        el("label", { class: "check" }, [global, el("span", { text: "GLOBAL (bukan session)" })]),
+        el("label", { class: "check" }, [global, el("span", { text: "GLOBAL (not session)" })]),
         search,
       ]),
       host,

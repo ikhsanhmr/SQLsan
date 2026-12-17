@@ -66,7 +66,7 @@ export function builderDialog(databases: DatabaseInfo[], db: string, onSql: (sql
       el("div", { class: "toolbar" }, [filterCol, filterOp, filterVal]),
       el("label", { class: "check" }, [raw, el("span", { text: "Raw value (number/function)" })]),
       el("label", { class: "field" }, [el("span", { text: "Order by" }), order]),
-      el("label", { class: "check" }, [desc, el("span", { text: "Menurun" })]),
+      el("label", { class: "check" }, [desc, el("span", { text: "Descending" })]),
       el("label", { class: "field" }, [el("span", { text: "LIMIT" }), limit]),
     ]),
     buttons: [
@@ -196,7 +196,7 @@ export async function syncDialog(
   };
 
   modal({
-    title: "Bandingkan & sinkronkan schema",
+    title: "Compare & sync schema",
     wide: true,
     body: el("div", { class: "form" }, [
       el("label", { class: "field" }, [el("span", { text: "Source database" }), src]),
@@ -214,7 +214,7 @@ export async function syncDialog(
         primary: true,
         onClick: async () => {
           if (!lastScript.trim()) {
-            toast("Bandingkan dulu.", "err");
+            toast("Compare first.", "err");
             return false;
           }
           if (!(await confirmDialog("Run sync", lastScript, true))) return false;
@@ -237,7 +237,7 @@ export async function dataSyncDialog(table: string, db: string, connections: { i
   for (const c of connections) connSel.append(el("option", { value: c.id, text: c.name }) as HTMLOptionElement);
   const targetDb = el("input", { type: "text", value: db }) as HTMLInputElement;
   const out = el("pre", { class: "code" });
-  out.textContent = "Bandingkan dulu.";
+  out.textContent = "Compare first.";
   let script = "";
   let targetConn: string | null = null;
   modal({
@@ -276,7 +276,7 @@ export async function dataSyncDialog(table: string, db: string, connections: { i
         primary: true,
         onClick: async () => {
           if (!script.trim()) {
-            toast("Bandingkan dulu.", "err");
+            toast("Compare first.", "err");
             return false;
           }
           if (!(await confirmDialog("Run data sync", script, true))) return false;
@@ -392,7 +392,7 @@ export async function scheduleDialog(connections: { id: string; name: string }[]
   };
 
   modal({
-    title: "Backup terjadwal",
+    title: "Scheduled backups",
     wide: true,
     body: host,
     buttons: [{ label: "Close" }, { label: "＋ Schedule", onClick: addJob }],

@@ -22,9 +22,9 @@ export function dumpDialog(databases: DatabaseInfo[]) {
   const batch = el("input", { type: "number", value: "200" }) as HTMLInputElement;
   const body = el("div", { class: "form" }, [
     el("label", { class: "field" }, [el("span", { text: "Database" }), db]),
-    el("label", { class: "check" }, [withCreate, el("span", { text: "Sertakan struktur (CREATE)" })]),
+    el("label", { class: "check" }, [withCreate, el("span", { text: "Include structure (CREATE)" })]),
     el("label", { class: "check" }, [withData, el("span", { text: "Include data (INSERT)" })]),
-    el("label", { class: "check" }, [withTriggers, el("span", { text: "Sertakan trigger" })]),
+    el("label", { class: "check" }, [withTriggers, el("span", { text: "Include triggers" })]),
     el("label", { class: "field" }, [el("span", { text: "Rows per INSERT" }), batch]),
     el("p", {
       class: "hint",
