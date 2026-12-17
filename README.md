@@ -105,21 +105,31 @@ Angka yang **harus Anda ukur sendiri di mesin Windows** (tidak bisa diukur di si
 Prasyarat: Windows 10/11, WebView2 (sudah ada di Windows 11 dan Windows 10 terbaru),
 Rust stable, Node.js 22.
 
+`tauri.conf.json` sengaja tidak memakai `beforeDevCommand`/`beforeBuildCommand`,
+jadi frontend dibangun terpisah. Ini yang membuat build di CI tidak bergantung
+pada path relatif yang berbeda-beda antar mesin.
+
+Mode pengembangan (dua terminal):
+
 ```powershell
-# 1. frontend
+# terminal 1: server dev Vite
 cd ui
 npm install
-npm run build
+npm run dev
 
-# 2. aplikasi desktop (mode pengembangan)
-cd ..\src-tauri
-cargo run
+# terminal 2: aplikasi desktop
+cd src-tauri
+npx --yes @tauri-apps/cli@^2 dev
 ```
 
 Membuat installer:
 
 ```powershell
-cd src-tauri
+cd ui
+npm install
+npm run build
+
+cd ..\src-tauri
 npx --yes @tauri-apps/cli@^2 build
 # hasil: src-tauri\target\release\bundle\msi\*.msi dan ...\nsis\*.exe
 ```
