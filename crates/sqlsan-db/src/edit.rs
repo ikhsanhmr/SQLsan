@@ -132,7 +132,7 @@ pub async fn apply_batch(session: &Session, edits: &[RowEdit]) -> DbResult<Vec<S
     let mut conn = session.admin_conn().await?;
     sqlx::raw_sql("START TRANSACTION").execute(&mut *conn).await?;
     for s in &scripts {
-        if let Err(e) = sqlx::raw_sql(s).execute(&mut *conn).await {
+        if let Err(e) = sqlx::raw_sql(sqlx::AssertSqlSafe(s.as_str())).execute(&mut *conn).await {
             let _ = sqlx::raw_sql("ROLLBACK").execute(&mut *conn).await;
             return Err(DbError::Msg(format!("cancelled (rolled back): {}", e)));
         }

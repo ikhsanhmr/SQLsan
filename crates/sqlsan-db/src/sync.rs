@@ -260,7 +260,7 @@ pub async fn apply_script(session: &Session, script: &str) -> DbResult<u64> {
         if stmt.trim().is_empty() {
             continue;
         }
-        sqlx::raw_sql(&stmt).execute(&mut *conn).await?;
+        sqlx::raw_sql(sqlx::AssertSqlSafe(stmt.as_str())).execute(&mut *conn).await?;
         n += 1;
     }
     Ok(n)

@@ -348,7 +348,7 @@ pub async fn restore<R: BufRead>(
             in_object = false;
             let stmt = obj_buf.trim().trim_end_matches(';').trim().to_string();
             if !stmt.is_empty() {
-                sqlx::raw_sql(&stmt)
+                sqlx::raw_sql(sqlx::AssertSqlSafe(stmt.as_str()))
                     .execute(&mut *conn)
                     .await
                     .map_err(|e| DbError::Msg(format!("restore failed at: {} -> {}", head(&stmt), e)))?;
@@ -364,7 +364,7 @@ pub async fn restore<R: BufRead>(
             continue;
         }
         for stmt in sp.push(&format!("{}\n", line)) {
-            sqlx::raw_sql(&stmt)
+            sqlx::raw_sql(sqlx::AssertSqlSafe(stmt.as_str()))
                 .execute(&mut *conn)
                 .await
                 .map_err(|e| DbError::Msg(format!("restore failed at: {} -> {}", head(&stmt), e)))?;
@@ -373,7 +373,7 @@ pub async fn restore<R: BufRead>(
         }
     }
     for stmt in sp.finish() {
-        sqlx::raw_sql(&stmt)
+        sqlx::raw_sql(sqlx::AssertSqlSafe(stmt.as_str()))
             .execute(&mut *conn)
             .await
             .map_err(|e| DbError::Msg(format!("restore failed at: {} -> {}", head(&stmt), e)))?;
@@ -504,7 +504,7 @@ pub async fn import_csv<R: BufRead>(
             values.push(format!("({})", vals));
         }
         let sql = format!("INSERT INTO {} ({}) VALUES {}", target, col_list, values.join(", "));
-        if let Err(e) = sqlx::raw_sql(&sql).execute(&mut *conn).await {
+        if let Err(e) = sqlx::raw_sql(sqlx::AssertSqlSafe(sql.as_str())).execute(&mut *conn).await {
             let _ = sqlx::raw_sql("ROLLBACK").execute(&mut *conn).await;
             return Err(DbError::Msg(format!(
                 "import cancelled (rolled back) at row {}: {}",

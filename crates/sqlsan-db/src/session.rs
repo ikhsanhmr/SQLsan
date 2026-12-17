@@ -134,7 +134,7 @@ impl Session {
             }
         };
         let mut conn = self.connect_single().await?;
-        sqlx::raw_sql(&format!("KILL QUERY {}", id))
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!("KILL QUERY {}", id)))
             .execute(&mut conn)
             .await
             .map_err(|e| DbError::Msg(format!("failed to cancel query {}: {}", id, e)))?;
@@ -163,7 +163,7 @@ impl Session {
             return Ok(());
         }
         let mut conn = self.work_conn().await?;
-        sqlx::raw_sql(&format!("USE {}", crate::sqltext::quote_ident(db)))
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!("USE {}", crate::sqltext::quote_ident(db))))
             .execute(&mut *conn)
             .await?;
         Ok(())
@@ -177,7 +177,7 @@ impl Session {
 
     pub async fn exec_admin(&self, sql: &str) -> DbResult<u64> {
         let mut conn = self.admin_conn().await?;
-        let res = sqlx::raw_sql(sql).execute(&mut *conn).await?;
+        let res = sqlx::raw_sql(sqlx::AssertSqlSafe(sql)).execute(&mut *conn).await?;
         Ok(res.rows_affected())
     }
 }

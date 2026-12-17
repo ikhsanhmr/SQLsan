@@ -7,7 +7,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "mysql", "chrono", "tls-rustls-ring"] }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "mysql", "chrono", "tls-rustls-ring"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "io-util"] }
 futures-util = "0.3"
 serde = { version = "1", features = ["derive"] }

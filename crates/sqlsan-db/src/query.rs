@@ -155,7 +155,7 @@ pub async fn fetch_rows(
         ..Default::default()
     };
     {
-        let mut stream = sqlx::raw_sql(sql).fetch_many(&mut *conn);
+        let mut stream = sqlx::raw_sql(sqlx::AssertSqlSafe(sql)).fetch_many(&mut *conn);
         while let Some(item) = stream.try_next().await? {
             match item {
                 Either::Left(res) => {
@@ -232,7 +232,7 @@ where
     let mut count: u64 = 0;
     let mut cols: Vec<ColumnMeta> = Vec::new();
     {
-        let mut stream = sqlx::raw_sql(sql).fetch_many(&mut *conn);
+        let mut stream = sqlx::raw_sql(sqlx::AssertSqlSafe(sql)).fetch_many(&mut *conn);
         loop {
             match stream.try_next().await {
                 Ok(Some(Either::Right(row))) => {
