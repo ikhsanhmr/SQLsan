@@ -54,7 +54,7 @@ impl FilterOp {
             FilterOp::Gte => "greater or equal",
             FilterOp::Lt => "less than",
             FilterOp::Lte => "less or equal",
-            FilterOp::Like => "mengandung (LIKE)",
+            FilterOp::Like => "contains (LIKE)",
             FilterOp::NotLike => "does not contain",
             FilterOp::In => "one of",
             FilterOp::NotIn => "not one of",

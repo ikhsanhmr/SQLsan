@@ -31,7 +31,7 @@ impl SslMode {
 
     pub fn label(self) -> &'static str {
         match self {
-            SslMode::Disabled => "Nonaktif",
+            SslMode::Disabled => "Disabled",
             SslMode::Preferred => "Preferred (if the server supports it)",
             SslMode::Required => "Required",
             SslMode::VerifyCa => "Required + verify CA",

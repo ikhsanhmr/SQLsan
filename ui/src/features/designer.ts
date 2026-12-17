@@ -71,7 +71,7 @@ export async function designTableDialog(db: string, table: string | null, onDone
         el("span", { class: "hdr", text: "NULL" }),
         el("span", { class: "hdr", text: "Default" }),
         el("span", { class: "hdr", text: "AI" }),
-        el("span", { class: "hdr", text: "Komentar" }),
+        el("span", { class: "hdr", text: "Comment" }),
         el("span", { class: "hdr", text: "" }),
       ]),
     );

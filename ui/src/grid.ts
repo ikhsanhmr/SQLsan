@@ -179,7 +179,7 @@ export class ResultGrid {
     next.onclick = () => this.handlers.onPage(this.page + 1);
     pager.append(
       prev,
-      el("span", { text: ` hal ${this.page} ` }),
+      el("span", { text: ` page ${this.page} ` }),
       next,
       el("span", { text: "  size " }),
     );

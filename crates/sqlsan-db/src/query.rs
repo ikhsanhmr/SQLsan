@@ -139,7 +139,7 @@ fn bytes_or_text(row: &MySqlRow, i: usize) -> Cell {
             Ok(s) if !s.contains(char::from(0)) => Cell::Text(s.to_string()),
             _ => Cell::Blob(hex::encode(b)),
         },
-        Err(_) => Cell::Unsupported("<biner>".into()),
+        Err(_) => Cell::Unsupported("<binary>".into()),
     }
 }
 

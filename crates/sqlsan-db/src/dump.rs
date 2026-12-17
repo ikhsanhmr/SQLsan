@@ -85,7 +85,7 @@ pub async fn dump<W: Write>(
     )?;
 
     for (i, (name, is_view)) in targets.iter().enumerate() {
-        progress(&format!("Menyiapkan {}", name), i as u64, total);
+        progress(&format!("Preparing {}", name), i as u64, total);
         let ddl = introspect::create_statement(session, &opts.database, name).await?;
         if opts.include_create {
             if !is_view {

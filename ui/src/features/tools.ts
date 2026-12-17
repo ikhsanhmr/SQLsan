@@ -174,7 +174,7 @@ export async function syncDialog(
   let lastTargetConn: string | null = null;
 
   const doCompare = async () => {
-    out.textContent = "Membandingkan…";
+    out.textContent = "Comparing…";
     try {
       const conn = connSel.value || null;
       const diff: SchemaDiff = await api.compareSchema(src.value, targetDb.value.trim(), conn);

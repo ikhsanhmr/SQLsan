@@ -89,7 +89,7 @@ function openContextMenu(ev: MouseEvent, db: string, name: string, kind: string,
     };
     menu.append(b);
   };
-  add("Lihat DDL", () => actions.showDdl(db, name, kind));
+  add("Show DDL", () => actions.showDdl(db, name, kind));
   if (kind === "table") {
     add("Open data", () => actions.openTable(db, name));
     add("Table designer", () => actions.designTable(db, name));

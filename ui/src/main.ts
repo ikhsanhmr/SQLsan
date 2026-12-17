@@ -112,7 +112,7 @@ const toolbar = el("div", { class: "toolbar" }, [
   tbBtn(icons.stop, "Cancel running query", async () => {
     try {
       await api.cancelQuery();
-      setStatus("Permintaan pembatalan dikirim.");
+      setStatus("Cancel request sent.");
     } catch (e) {
       errorModal("Cannot cancel", e);
     }
@@ -211,7 +211,7 @@ const resultToolbar = el("div", { class: "result-toolbar" }, [
   el("span", { class: "sep" }),
   tbBtn(icons.explain, "EXPLAIN & profiler", () => explainDialog(editor.activeSql())),
   tbBtn(icons.sync, "Sync data of this table", () =>
-    dataSyncDialog(state.currentTable || "barang", state.currentDb, state.connections),
+    dataSyncDialog(state.currentTable || "products", state.currentDb, state.connections),
   ),
 ]);
 
@@ -221,7 +221,7 @@ const main = el("main", { class: "main" }, [
   el("div", { class: "split" }, [topPane, el("div", { class: "splitter" }), bottomPane]),
 ]);
 
-const statusMessage = el("div", { class: "seg grow", text: "Siap." });
+const statusMessage = el("div", { class: "seg grow", text: "Ready." });
 const statusExec = el("div", { class: "seg", text: "Exec: 0 sec" });
 const statusTotal = el("div", { class: "seg", text: "Total: 0 sec" });
 const statusRows = el("div", { class: "seg", text: "0 row(s)" });
@@ -366,7 +366,7 @@ function openMenu(name: string) {
     item("Export table…", () => void exportTable(state.currentDb, state.currentTable));
     item("Import CSV…", () => importCsvDialog(state.databases, state.currentDb, state.currentTable));
     item("Sync data of this table…", () =>
-      dataSyncDialog(state.currentTable || "barang", state.currentDb, state.connections),
+      dataSyncDialog(state.currentTable || "products", state.currentDb, state.connections),
     );
   } else if (name === "Others") {
     item("Users & privileges…", () => usersDialog());
@@ -417,7 +417,7 @@ async function refreshConnections() {
 }
 
 async function connect(id: string) {
-  setStatus("Menyambung…");
+  setStatus("Connecting…");
   try {
     const res = await api.connect(id);
     state.databases = res.databases;
@@ -600,7 +600,7 @@ function historyDialog() {
     const btn = el("button", { text: new Date(e.at).toLocaleString("id-ID") });
     btn.onclick = () => {
       editor.setSql(e.sql);
-      toast("SQL dimasukkan ke tab aktif.");
+      toast("SQL inserted into the active tab.");
     };
     r.append(
       btn,

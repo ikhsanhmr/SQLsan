@@ -203,7 +203,7 @@ pub async fn list_triggers(session: &Session, db: &str) -> DbResult<Vec<ObjectIn
             engine: None,
             row_estimate: None,
             size_mb: None,
-            comment: format!("{} pada {}", row[1].to_display(), row[2].to_display()),
+            comment: format!("{} on {}", row[1].to_display(), row[2].to_display()),
         })
         .collect())
 }

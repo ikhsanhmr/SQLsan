@@ -165,7 +165,7 @@ fn diff_table(a: &TableSchema, b: &TableSchema) -> TableDiff {
         match b.indexes.iter().find(|x| x.name == i.name) {
             None => idx.push(format!("index {} exists only in source", i.name)),
             Some(o) if idx_signature(o) != idx_signature(i) => {
-                idx.push(format!("index {} berbeda", i.name))
+                idx.push(format!("index {} differs", i.name))
             }
             _ => {}
         }
@@ -180,7 +180,7 @@ fn diff_table(a: &TableSchema, b: &TableSchema) -> TableDiff {
         match b.foreign_keys.iter().find(|x| x.name == f.name) {
             None => fks.push(format!("foreign key {} exists only in source", f.name)),
             Some(o) if fk_signature(o) != fk_signature(f) => {
-                fks.push(format!("foreign key {} berbeda", f.name))
+                fks.push(format!("foreign key {} differs", f.name))
             }
             _ => {}
         }

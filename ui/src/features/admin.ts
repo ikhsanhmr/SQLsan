@@ -35,7 +35,7 @@ export async function usersDialog() {
     if (pw === null) return;
     const q = (s: string) => s.replace(/'/g, "''");
     const sql = `CREATE USER '${q(name)}'@'${q(host)}' IDENTIFIED BY '${q(pw)}';`;
-    if (!(await confirmDialog("Konfirmasi", sql))) return;
+    if (!(await confirmDialog("Confirm", sql))) return;
     try {
       await api.adminSql(sql, true);
       toast("User dibuat.");
