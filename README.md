@@ -25,11 +25,34 @@ Cara pasang:
    lalu bandingkan dengan isi berkas `.sha256`.
 3. Jalankan installer.
 
-**Peringatan SmartScreen:** installer ini belum ditandatangani secara digital
-(belum ada sertifikat code signing), jadi Windows akan menampilkan
-"Windows protected your PC". Klik **More info**, lalu **Run anyway**.
-Kalau muncul peringatan lain yang tidak menyebut nama aplikasi ini, jangan
-dilanjutkan.
+**Peringatan SmartScreen.** Installer ini tidak ditandatangani secara digital
+(tidak ada sertifikat code signing), jadi Windows menampilkan
+"Windows protected your PC" saat pertama dijalankan. Sertifikat self-signed
+tidak menolong: Microsoft menggolongkannya sama seperti berkas tanpa tanda
+tangan.
+
+Yang bekerja adalah menghapus Mark of the Web pada berkas installer:
+
+- Cara 1: klik kanan installer, pilih **Properties**, centang **Unblock**, lalu **OK**.
+- Cara 2 (PowerShell): `Unblock-File .\SQLsan_0.1.0_x64-setup.exe`
+
+Setelah itu jalankan installer seperti biasa. Kalau installer dijalankan dari
+sesi PowerShell, pemeriksaan SmartScreen juga tidak berjalan.
+
+Versi 0.1.0 belum punya auto-updater, jadi pembaruan berarti mengunduh
+installer baru dari halaman Releases. Berkas yang baru diunduh membawa Mark of
+the Web lagi, jadi langkah Unblock di atas perlu diulang untuk berkas itu.
+(Pada aplikasi yang punya updater bawaan, pembaruan tidak membawa Mark of the
+Web sehingga peringatan tidak muncul lagi.)
+
+Kalau **Smart App Control** di Windows 11 berstatus **On**, aplikasi tanpa
+sertifikat diblokir total dan cara di atas tidak menolong. Cek di
+Settings > Windows Security > App & browser control > Smart App Control.
+
+Semua cara di atas adalah yang kamu lakukan sendiri pada berkas yang kamu
+unduh. Saya tidak bisa menjanjikan peringatan itu hilang untuk semua orang di
+semua konfigurasi Windows. Kalau muncul peringatan lain yang tidak menyebut
+nama aplikasi ini, jangan dilanjutkan.
 
 Installer butuh **WebView2**. Windows 11 sudah memuatnya; di Windows 10
 installer akan mengunduh WebView2 kalau belum ada (butuh koneksi internet

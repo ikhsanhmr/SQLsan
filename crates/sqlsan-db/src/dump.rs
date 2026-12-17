@@ -56,7 +56,7 @@ pub async fn dump<W: Write>(
     session: &Session,
     opts: &DumpOptions,
     writer: &mut W,
-    progress: &mut dyn FnMut(&str, u64, u64),
+    progress: &mut (dyn FnMut(&str, u64, u64) + Send),
 ) -> DbResult<DumpStats> {
     let start = Instant::now();
     let mut stats = DumpStats::default();
@@ -328,7 +328,7 @@ fn only_comments(s: &str) -> bool {
 pub async fn restore<R: BufRead>(
     session: &Session,
     reader: &mut R,
-    progress: &mut dyn FnMut(u64, u64),
+    progress: &mut (dyn FnMut(u64, u64) + Send),
 ) -> DbResult<RestoreStats> {
     let start = Instant::now();
     let mut stats = RestoreStats::default();
@@ -452,7 +452,7 @@ pub async fn import_csv<R: BufRead>(
     session: &Session,
     opts: &ImportOptions,
     reader: &mut R,
-    progress: &mut dyn FnMut(u64),
+    progress: &mut (dyn FnMut(u64) + Send),
 ) -> DbResult<ImportStats> {
     crate::guard::enforce_read_only(
         &session.cfg,

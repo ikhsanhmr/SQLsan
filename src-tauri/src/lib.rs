@@ -23,7 +23,7 @@ fn err<E: std::fmt::Display>(e: E) -> String {
 }
 
 pub struct AppState {
-    session: Mutex<Option<Session>>,
+    session: Mutex<Option<Arc<Session>>>,
     data_dir: PathBuf,
 }
 
@@ -59,13 +59,19 @@ impl AppState {
         std::fs::write(self.connections_path(), text).map_err(err)
     }
 
+    /// Jalankan closure dengan sesi aktif.
+    ///
+    /// Sesi dikeluarkan sebagai `Arc<Session>` (clone murah dari pool), bukan
+    /// `&Session` yang meminjam `MutexGuard`. Dengan begitu future yang
+    /// dikembalikan closure tidak meminjam apa pun dari state: tidak butuh
+    /// HRTB dan aman di-`await` di dalam perintah Tauri.
     async fn with_session<T, F, Fut>(&self, f: F) -> CmdResult<T>
     where
-        F: FnOnce(&Session) -> Fut,
+        F: FnOnce(Arc<Session>) -> Fut,
         Fut: std::future::Future<Output = CmdResult<T>>,
     {
-        let guard = self.session.lock().await;
-        match guard.as_ref() {
+        let session = self.session.lock().await.clone();
+        match session {
             Some(s) => f(s).await,
             None => Err("Not connected to a server. Choose a connection first.".into()),
         }
@@ -335,7 +341,7 @@ async fn app_connect(state: State<'_, Arc<AppState>>, id: String) -> CmdResult<C
     let databases = introspect::list_databases(&session).await.map_err(err)?;
     let info = session.info().clone();
     let mut guard = state.session.lock().await;
-    *guard = Some(session);
+    *guard = Some(Arc::new(session));
     Ok(ConnectResult { server: info, databases })
 }
 
@@ -370,14 +376,20 @@ async fn app_info(state: State<'_, Arc<AppState>>) -> CmdResult<AppInfo> {
 #[tauri::command]
 async fn db_list_databases(state: State<'_, Arc<AppState>>) -> CmdResult<Vec<introspect::DatabaseInfo>> {
     state
-        .with_session(|s| async move { introspect::list_databases(s).await.map_err(err) })
+        .with_session(|s| async move {
+            let s = s.as_ref();
+            introspect::list_databases(s).await.map_err(err)
+        })
         .await
 }
 
 #[tauri::command]
 async fn db_load_objects(state: State<'_, Arc<AppState>>, db: String) -> CmdResult<introspect::DatabaseObjects> {
     state
-        .with_session(|s| async move { introspect::load_objects(s, &db).await.map_err(err) })
+        .with_session(|s| async move {
+            let s = s.as_ref();
+            introspect::load_objects(s, &db).await.map_err(err)
+        })
         .await
 }
 
@@ -388,7 +400,10 @@ async fn db_columns(
     table: String,
 ) -> CmdResult<Vec<introspect::ColumnInfo>> {
     state
-        .with_session(|s| async move { introspect::columns(s, &db, &table).await.map_err(err) })
+        .with_session(|s| async move {
+            let s = s.as_ref();
+            introspect::columns(s, &db, &table).await.map_err(err)
+        })
         .await
 }
 
@@ -399,7 +414,10 @@ async fn db_indexes(
     table: String,
 ) -> CmdResult<Vec<introspect::IndexInfo>> {
     state
-        .with_session(|s| async move { introspect::indexes(s, &db, &table).await.map_err(err) })
+        .with_session(|s| async move {
+            let s = s.as_ref();
+            introspect::indexes(s, &db, &table).await.map_err(err)
+        })
         .await
 }
 
@@ -410,7 +428,10 @@ async fn db_foreign_keys(
     table: String,
 ) -> CmdResult<Vec<introspect::ForeignKeyInfo>> {
     state
-        .with_session(|s| async move { introspect::foreign_keys(s, &db, &table).await.map_err(err) })
+        .with_session(|s| async move {
+            let s = s.as_ref();
+            introspect::foreign_keys(s, &db, &table).await.map_err(err)
+        })
         .await
 }
 
@@ -421,7 +442,10 @@ async fn db_create_statement(
     table: String,
 ) -> CmdResult<String> {
     state
-        .with_session(|s| async move { introspect::create_statement(s, &db, &table).await.map_err(err) })
+        .with_session(|s| async move {
+            let s = s.as_ref();
+            introspect::create_statement(s, &db, &table).await.map_err(err)
+        })
         .await
 }
 
@@ -441,7 +465,10 @@ async fn db_object_source(
         _ => introspect::ObjectKind::Table,
     };
     state
-        .with_session(|s| async move { introspect::object_source(s, &db, &name, k).await.map_err(err) })
+        .with_session(|s| async move {
+            let s = s.as_ref();
+            introspect::object_source(s, &db, &name, k).await.map_err(err)
+        })
         .await
 }
 
@@ -452,7 +479,10 @@ async fn db_key_columns(
     table: String,
 ) -> CmdResult<Vec<String>> {
     state
-        .with_session(|s| async move { introspect::key_columns(s, &db, &table).await.map_err(err) })
+        .with_session(|s| async move {
+            let s = s.as_ref();
+            introspect::key_columns(s, &db, &table).await.map_err(err)
+        })
         .await
 }
 
@@ -460,6 +490,7 @@ async fn db_key_columns(
 async fn db_erd(state: State<'_, Arc<AppState>>, db: String) -> CmdResult<ErdDto> {
     state
         .with_session(|s| async move {
+            let s = s.as_ref();
             let objs = introspect::load_objects(s, &db).await.map_err(err)?;
             let mut tables = Vec::new();
             let mut fks = Vec::new();
@@ -495,6 +526,7 @@ async fn db_run_query(
 ) -> CmdResult<ResultSet> {
     state
         .with_session(|s| async move {
+            let s = s.as_ref();
             let opts = query::QueryOptions { page, page_size, max_rows };
             query::run(s, &sql, &opts, confirmed).await.map_err(err)
         })
@@ -509,6 +541,7 @@ async fn db_run_script(
 ) -> CmdResult<Vec<ResultSet>> {
     state
         .with_session(|s| async move {
+            let s = s.as_ref();
             query::run_all(s, &script, &query::QueryOptions::default(), confirmed)
                 .await
                 .map_err(err)
@@ -519,7 +552,10 @@ async fn db_run_script(
 #[tauri::command]
 async fn db_cancel_query(state: State<'_, Arc<AppState>>) -> CmdResult<()> {
     state
-        .with_session(|s| async move { s.cancel().await.map_err(err) })
+        .with_session(|s| async move {
+            let s = s.as_ref();
+            s.cancel().await.map_err(err)
+        })
         .await
 }
 
@@ -533,7 +569,10 @@ async fn db_preview_edit(row_edit: edit::RowEdit) -> CmdResult<String> {
 #[tauri::command]
 async fn db_apply_edit(state: State<'_, Arc<AppState>>, edit: edit::RowEdit) -> CmdResult<u64> {
     state
-        .with_session(|s| async move { sqlsan_db::edit::apply(s, &edit).await.map_err(err) })
+        .with_session(|s| async move {
+            let s = s.as_ref();
+            sqlsan_db::edit::apply(s, &edit).await.map_err(err)
+        })
         .await
 }
 
@@ -543,7 +582,10 @@ async fn db_apply_batch(
     edits: Vec<edit::RowEdit>,
 ) -> CmdResult<Vec<String>> {
     state
-        .with_session(|s| async move { sqlsan_db::edit::apply_batch(s, &edits).await.map_err(err) })
+        .with_session(|s| async move {
+            let s = s.as_ref();
+            sqlsan_db::edit::apply_batch(s, &edits).await.map_err(err)
+        })
         .await
 }
 
@@ -557,6 +599,7 @@ async fn db_export(
 ) -> CmdResult<export::ExportStats> {
     state
         .with_session(|s| async move {
+            let s = s.as_ref();
             use std::io::Write;
             let mut file = std::io::BufWriter::new(std::fs::File::create(&path).map_err(err)?);
             let stats = export::export(s, &opts, &mut file, &mut |_| {}).await.map_err(err)?;
@@ -575,14 +618,20 @@ async fn db_load_design(
     table: String,
 ) -> CmdResult<ddl::TableDesign> {
     state
-        .with_session(|s| async move { ddl::load_design(s, &db, &table).await.map_err(err) })
+        .with_session(|s| async move {
+            let s = s.as_ref();
+            ddl::load_design(s, &db, &table).await.map_err(err)
+        })
         .await
 }
 
 #[tauri::command]
 async fn db_create_table(state: State<'_, Arc<AppState>>, design: ddl::TableDesign) -> CmdResult<String> {
     state
-        .with_session(|s| async move { ddl::create_table(s, &design).await.map_err(err) })
+        .with_session(|s| async move {
+            let s = s.as_ref();
+            ddl::create_table(s, &design).await.map_err(err)
+        })
         .await
 }
 
@@ -593,7 +642,10 @@ async fn db_alter_table(
     desired: ddl::TableDesign,
 ) -> CmdResult<Vec<String>> {
     state
-        .with_session(|s| async move { ddl::apply_alter(s, &current, &desired).await.map_err(err) })
+        .with_session(|s| async move {
+            let s = s.as_ref();
+            ddl::apply_alter(s, &current, &desired).await.map_err(err)
+        })
         .await
 }
 
@@ -607,6 +659,7 @@ async fn db_dump(
 ) -> CmdResult<dump::DumpStats> {
     state
         .with_session(|s| async move {
+            let s = s.as_ref();
             use std::io::Write;
             let mut file = std::io::BufWriter::new(std::fs::File::create(&path).map_err(err)?);
             let stats = dump::dump(s, &opts, &mut file, &mut |_, _, _| {}).await.map_err(err)?;
@@ -620,6 +673,7 @@ async fn db_dump(
 async fn db_restore(state: State<'_, Arc<AppState>>, path: String) -> CmdResult<dump::RestoreStats> {
     state
         .with_session(|s| async move {
+            let s = s.as_ref();
             let file = std::fs::File::open(&path).map_err(err)?;
             let mut reader = std::io::BufReader::new(file);
             dump::restore(s, &mut reader, &mut |_, _| {}).await.map_err(err)
@@ -637,6 +691,7 @@ async fn db_import_csv(
 ) -> CmdResult<dump::ImportStats> {
     state
         .with_session(|s| async move {
+            let s = s.as_ref();
             let file = std::fs::File::open(&path).map_err(err)?;
             let mut reader = std::io::BufReader::new(file);
             let opts = dump::ImportOptions {
@@ -655,28 +710,40 @@ async fn db_import_csv(
 #[tauri::command]
 async fn db_list_users(state: State<'_, Arc<AppState>>) -> CmdResult<Vec<admin::UserAccount>> {
     state
-        .with_session(|s| async move { admin::list_users(s).await.map_err(err) })
+        .with_session(|s| async move {
+            let s = s.as_ref();
+            admin::list_users(s).await.map_err(err)
+        })
         .await
 }
 
 #[tauri::command]
 async fn db_grants(state: State<'_, Arc<AppState>>, user: String, host: String) -> CmdResult<Vec<String>> {
     state
-        .with_session(|s| async move { admin::grants(s, &user, &host).await.map_err(err) })
+        .with_session(|s| async move {
+            let s = s.as_ref();
+            admin::grants(s, &user, &host).await.map_err(err)
+        })
         .await
 }
 
 #[tauri::command]
 async fn db_process_list(state: State<'_, Arc<AppState>>) -> CmdResult<Vec<admin::ProcessInfo>> {
     state
-        .with_session(|s| async move { admin::process_list(s).await.map_err(err) })
+        .with_session(|s| async move {
+            let s = s.as_ref();
+            admin::process_list(s).await.map_err(err)
+        })
         .await
 }
 
 #[tauri::command]
 async fn db_kill_process(state: State<'_, Arc<AppState>>, id: u64) -> CmdResult<()> {
     state
-        .with_session(|s| async move { admin::kill_process(s, id).await.map_err(err) })
+        .with_session(|s| async move {
+            let s = s.as_ref();
+            admin::kill_process(s, id).await.map_err(err)
+        })
         .await
 }
 
@@ -686,7 +753,10 @@ async fn db_variables(
     global: bool,
 ) -> CmdResult<Vec<admin::ServerVariable>> {
     state
-        .with_session(|s| async move { admin::variables(s, global).await.map_err(err) })
+        .with_session(|s| async move {
+            let s = s.as_ref();
+            admin::variables(s, global).await.map_err(err)
+        })
         .await
 }
 
@@ -698,14 +768,20 @@ async fn db_set_variable(
     global: bool,
 ) -> CmdResult<String> {
     state
-        .with_session(|s| async move { admin::set_variable(s, &name, &value, global).await.map_err(err) })
+        .with_session(|s| async move {
+            let s = s.as_ref();
+            admin::set_variable(s, &name, &value, global).await.map_err(err)
+        })
         .await
 }
 
 #[tauri::command]
 async fn db_admin_sql(state: State<'_, Arc<AppState>>, sql: String, confirmed: bool) -> CmdResult<()> {
     state
-        .with_session(|s| async move { admin::run_admin_sql(s, &sql, confirmed).await.map_err(err) })
+        .with_session(|s| async move {
+            let s = s.as_ref();
+            admin::run_admin_sql(s, &sql, confirmed).await.map_err(err)
+        })
         .await
 }
 
@@ -714,14 +790,20 @@ async fn db_admin_sql(state: State<'_, Arc<AppState>>, sql: String, confirmed: b
 #[tauri::command]
 async fn db_explain(state: State<'_, Arc<AppState>>, sql: String) -> CmdResult<explain::ExplainResult> {
     state
-        .with_session(|s| async move { explain::explain(s, &sql).await.map_err(err) })
+        .with_session(|s| async move {
+            let s = s.as_ref();
+            explain::explain(s, &sql).await.map_err(err)
+        })
         .await
 }
 
 #[tauri::command]
 async fn db_analyze(state: State<'_, Arc<AppState>>, sql: String) -> CmdResult<explain::ExplainResult> {
     state
-        .with_session(|s| async move { explain::analyze(s, &sql).await.map_err(err) })
+        .with_session(|s| async move {
+            let s = s.as_ref();
+            explain::analyze(s, &sql).await.map_err(err)
+        })
         .await
 }
 
@@ -739,6 +821,7 @@ async fn db_profile(
 ) -> CmdResult<ProfileDto> {
     state
         .with_session(|s| async move {
+            let s = s.as_ref();
             let (result, timing) = explain::profile(s, &sql, max_rows).await.map_err(err)?;
             Ok(ProfileDto { result, timing })
         })
@@ -762,6 +845,7 @@ async fn db_compare_schema(
     let other = state.other_session(target_connection_id).await?;
     state
         .with_session(|s| async move {
+            let s = s.as_ref();
             let dst = other.as_ref().unwrap_or(s);
             sync::compare_schema(s, &source_db, dst, &target_db).await.map_err(err)
         })
@@ -778,6 +862,7 @@ async fn db_schema_sync_script(
     let other = state.other_session(target_connection_id).await?;
     state
         .with_session(|s| async move {
+            let s = s.as_ref();
             let dst = other.as_ref().unwrap_or(s);
             let diff = sync::compare_schema(s, &source_db, dst, &target_db).await.map_err(err)?;
             sync::schema_sync_script(s, dst, &diff).await.map_err(err)
@@ -797,6 +882,7 @@ async fn db_compare_data(
     let other = state.other_session(target_connection_id).await?;
     state
         .with_session(|s| async move {
+            let s = s.as_ref();
             let dst = other.as_ref().unwrap_or(s);
             sync::compare_data(s, &source_db, dst, &target_db, &table, limit)
                 .await
@@ -814,6 +900,7 @@ async fn db_apply_sync_script(
     let other = state.other_session(target_connection_id).await?;
     state
         .with_session(|s| async move {
+            let s = s.as_ref();
             let dst = other.as_ref().unwrap_or(s);
             sync::apply_script(dst, &script).await.map_err(err)
         })

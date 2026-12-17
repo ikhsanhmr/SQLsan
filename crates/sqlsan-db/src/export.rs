@@ -91,7 +91,7 @@ pub async fn export<W: Write>(
     session: &Session,
     opts: &ExportOptions,
     writer: &mut W,
-    progress: &mut dyn FnMut(u64),
+    progress: &mut (dyn FnMut(u64) + Send),
 ) -> DbResult<ExportStats> {
     let start = Instant::now();
     let mut stats = ExportStats::default();
