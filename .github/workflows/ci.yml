@@ -1,0 +1,98 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  ui:
+    name: Frontend (tipe + unit test + build)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - run: npm ci
+        working-directory: ui
+      - run: npm run typecheck
+        working-directory: ui
+      - run: npm test
+        working-directory: ui
+      - run: npm run build
+        working-directory: ui
+
+  db-tests:
+    name: Tes database (MySQL 8 + MariaDB 10.11)
+    runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: rootpw
+        ports: ["3306:3306"]
+        options: >-
+          --health-cmd="mysqladmin ping -h127.0.0.1 -uroot -prootpw"
+          --health-interval=10s --health-timeout=5s --health-retries=12
+      mariadb:
+        image: mariadb:10.11
+        env:
+          MARIADB_ROOT_PASSWORD: rootpw
+        ports: ["3307:3306"]
+        options: >-
+          --health-cmd="mariadb-admin ping -h127.0.0.1 -uroot -prootpw"
+          --health-interval=10s --health-timeout=5s --health-retries=12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Siapkan user tes MySQL
+        run: mysql -h127.0.0.1 -P3306 -uroot -prootpw -e "CREATE USER 'sqlsan'@'%' IDENTIFIED BY 'sqlsan_pw'; GRANT ALL PRIVILEGES ON *.* TO 'sqlsan'@'%'; FLUSH PRIVILEGES;"
+      - name: Siapkan user tes MariaDB
+        run: mariadb -h127.0.0.1 -P3307 -uroot -prootpw -e "CREATE USER 'sqlsan'@'%' IDENTIFIED BY 'sqlsan_pw'; GRANT ALL PRIVILEGES ON *.* TO 'sqlsan'@'%'; FLUSH PRIVILEGES;"
+      - name: Unit test
+        run: cargo test -p sqlsan-db --lib
+      - name: Tes integrasi ke server sungguhan
+        env:
+          SQLSAN_TEST_MYSQL: "127.0.0.1:3306:sqlsan:sqlsan_pw"
+          SQLSAN_TEST_MARIADB: "127.0.0.1:3307:sqlsan:sqlsan_pw"
+        run: cargo test -p sqlsan-db --test integration -- --test-threads=1
+
+  installer:
+    name: Installer Windows (MSI + NSIS)
+    runs-on: windows-latest
+    needs: [ui]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - run: npm ci
+        working-directory: ui
+      - run: npm run build
+        working-directory: ui
+      - name: Build installer
+        run: npx --yes @tauri-apps/cli@^2 build
+        working-directory: src-tauri
+      - name: Catat ukuran installer
+        shell: pwsh
+        run: |
+          Get-ChildItem src-tauri/target/release/bundle -Recurse -Include *.msi,*.exe |
+            Select-Object FullName, @{n="MB";e={[math]::Round($_.Length/1MB,2)}} |
+            Format-Table -AutoSize | Out-String | Write-Host
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sqlsan-installer-windows
+          path: |
+            src-tauri/target/release/bundle/msi/*.msi
+            src-tauri/target/release/bundle/nsis/*.exe
+          if-no-files-found: error
