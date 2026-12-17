@@ -1,0 +1,156 @@
+# SQLsan
+
+GUI client MySQL/MariaDB gratis dan open source (MIT) untuk Windows 10/11 64-bit.
+Alur kerjanya terinspirasi SQLyog, tetapi ditulis dari nol: Rust + Tauri 2,
+CodeMirror 6, driver `sqlx`. Tidak ada kode, ikon, logo, atau nama SQLyog yang dipakai.
+
+## Status fitur (jujur, apa adanya)
+
+Kolom "Teruji di mesin pengembangan" hanya berisi hal yang benar-benar dijalankan
+dan lulus pada server MySQL 8.0.46 dan MariaDB 10.6.23 sungguhan. Yang belum
+teruji ditandai, bukan disembunyikan.
+
+| Fitur | Status kode | Teruji di mesin pengembangan |
+| --- | --- | --- |
+| Manajer koneksi (simpan, tes, edit, hapus) | lengkap | inti koneksi teruji; penyimpanan password **belum** (butuh Windows) |
+| SSL (mode + CA) | lengkap | belum (server tes tanpa TLS) |
+| SSH tunnel | lengkap (klien `ssh` bawaan, private key) | **belum** (tidak ada server SSH di sini) |
+| Object browser (tabel, view, procedure, function, trigger, event) | lengkap | ya |
+| Editor SQL multi-tab (highlight, autocomplete, jalankan semua/seleksi) | lengkap | typecheck + build; interaksi UI belum diuji otomatis |
+| Batalkan query | lengkap (`KILL QUERY`) | ya, kedua server |
+| Riwayat query | **belum ada** | - |
+| Grid hasil: sortir, filter, render virtual, paginasi | lengkap | logika grid teruji unit |
+| Edit baris + pratinjau SQL, tolak tabel tanpa primary key | lengkap | ya, kedua server |
+| Ekspor CSV / JSON / SQL | lengkap | ya, kedua server |
+| Desain tabel visual (kolom, index, FK, pratinjau ALTER) | lengkap | ya, kedua server |
+| Backup (SQL dump) + restore | lengkap | ya (dump → database dihapus → restore → isi sama) |
+| Impor CSV | lengkap | ya |
+| Manajemen user + hak akses | lengkap | ya (daftar user + grants) |
+| Process list + KILL | lengkap | ya |
+| Variabel server (lihat/ubah) | lengkap | ya |
+| EXPLAIN + EXPLAIN ANALYZE | lengkap | ya (MariaDB pakai `ANALYZE FORMAT=JSON`) |
+| Profiler waktu (baris pertama, total) | lengkap | ya |
+| Query builder visual | lengkap | ya (SQL hasilnya dijalankan ke server) |
+| Diagram ER | lengkap (tata letak grid sederhana) | data ER diuji, gambar SVG belum |
+| Bandingkan + sinkronkan schema | lengkap | ya (selisih dibuat, script diterapkan, selisih jadi nol) |
+| Bandingkan + sinkronkan data | lengkap | ya (INSERT/UPDATE/DELETE, FK dipenuhi) |
+| Backup terjadwal | lengkap (penjadwal di aplikasi) | logika jadwal teruji unit; eksekusi terjadwal belum diuji di Windows |
+| Installer Windows | konfigurasi siap, dibangun di CI | **belum** dibangun/diukur di sini |
+
+Batasan versi 0.1:
+
+- Dump memuat struktur tabel, data, view, dan trigger. **Procedure, function, dan
+  event belum ikut di dump** (bisa dilihat DDL-nya lewat object browser).
+- SSH tunnel hanya mendukung autentikasi private key. Password SSH tidak didukung
+  karena klien `ssh` akan meminta input di terminal yang tidak ada di aplikasi GUI.
+- Diagram ER memakai tata letak grid sederhana, bukan tata letak otomatis yang rapi.
+- Satu jendela = satu koneksi aktif.
+
+## Angka yang benar-benar diukur
+
+Diukur di mesin pengembangan (Linux, 1 vCPU, RAM 2 GB, tanpa mesin Windows):
+
+- `cargo test -p sqlsan-db --lib`: **53 tes lulus**.
+- `cargo test -p sqlsan-db --test integration`: **16 tes lulus** terhadap
+  MySQL 8.0.46 dan MariaDB 10.6.23 (server asli, dijalankan dari paket resmi).
+- Frontend: `tsc --noEmit` bersih, `vitest` **11 tes lulus**,
+  `vite build` menghasilkan JS 445,95 kB (146,26 kB gzip) dan CSS 5,72 kB.
+
+Angka yang **harus Anda ukur sendiri di mesin Windows** (tidak bisa diukur di sini):
+
+1. **Ukuran installer** MSI dan NSIS. CI mencetak ukurannya di log dan
+   menyimpannya sebagai artifact.
+2. **Pemakaian RAM** saat idle, saat membuka tabel 100 ribu baris, dan saat
+   menjalankan query besar. Pakai Task Manager → Details → kolom Working set.
+3. Waktu start aplikasi.
+
+## Menjalankan
+
+Prasyarat: Windows 10/11, WebView2 (sudah ada di Windows 11 dan Windows 10 terbaru),
+Rust stable, Node.js 22.
+
+```powershell
+# 1. frontend
+cd ui
+npm install
+npm run build
+
+# 2. aplikasi desktop (mode pengembangan)
+cd ..\src-tauri
+cargo run
+```
+
+Membuat installer:
+
+```powershell
+cd src-tauri
+npx --yes @tauri-apps/cli@^2 build
+# hasil: src-tauri\target\release\bundle\msi\*.msi dan ...\nsis\*.exe
+```
+
+## Mengetes
+
+Tes unit (tanpa server):
+
+```bash
+cargo test -p sqlsan-db --lib
+```
+
+Tes integrasi ke server sungguhan (butuh MySQL/MariaDB yang bisa diakses):
+
+```bash
+export SQLSAN_TEST_MYSQL="127.0.0.1:3306:user:password"
+export SQLSAN_TEST_MARIADB="127.0.0.1:3307:user:password"
+cargo test -p sqlsan-db --test integration -- --test-threads=1
+```
+
+Tes frontend:
+
+```bash
+cd ui
+npm run typecheck
+npm test
+```
+
+Tes integrasi membuat database sendiri bernama `sqlsan_it_<tag>_<pid>` dan
+menghapusnya lagi setelah selesai. Tes yang servernya tidak diset akan dilewati
+dengan pesan jelas, bukan gagal diam-diam.
+
+## Keamanan data
+
+- `DROP`, `TRUNCATE`, serta `DELETE`/`UPDATE` tanpa `WHERE` selalu meminta konfirmasi
+  lebih dulu. Aturannya ada di `crates/sqlsan-db/src/guard.rs` dan diuji.
+- Mode read-only per koneksi menolak semua pernyataan selain SELECT/SHOW/EXPLAIN.
+- Edit baris hanya aktif bila tabel punya primary key atau unique key `NOT NULL`.
+- Sinkronisasi schema dan data selalu menampilkan script lebih dulu; tidak ada
+  yang dijalankan otomatis.
+- Password koneksi disimpan di Windows Credential Manager, bukan di berkas
+  konfigurasi. Berkas `%APPDATA%\SQLsan\connections.json` hanya berisi host, user,
+  dan pengaturan lain tanpa password.
+
+## Struktur repo
+
+```
+crates/sqlsan-db/     seluruh logika database (diuji tanpa UI)
+  src/session.rs      koneksi, info server, batalkan query
+  src/introspect.rs   database, tabel, kolom, index, foreign key, DDL
+  src/query.rs        paginasi, streaming, decoding nilai
+  src/guard.rs        aturan konfirmasi dan read-only
+  src/edit.rs         edit baris + pratinjau SQL
+  src/export.rs       CSV / JSON / SQL
+  src/ddl.rs          desain tabel (CREATE/ALTER)
+  src/dump.rs         backup, restore, impor CSV
+  src/admin.rs        user, process list, variabel
+  src/explain.rs      EXPLAIN dan pengukuran waktu
+  src/sync.rs         banding + sinkron schema & data
+  src/builder.rs      query builder
+  src/schedule.rs     jadwal backup
+  tests/integration.rs tes ke server sungguhan
+src-tauri/            shell Tauri: perintah, Credential Manager, penjadwal
+ui/                   frontend TypeScript + CodeMirror 6
+.github/workflows/    CI: tes database, tes frontend, build installer Windows
+```
+
+## Lisensi
+
+MIT.

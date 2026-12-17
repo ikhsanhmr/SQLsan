@@ -1,0 +1,337 @@
+//! Utilitas teks SQL: pemisah statement, pembuangan komentar/literal,
+//! dan pengutipan identifier/nilai.
+
+#[derive(Clone, Copy, PartialEq)]
+enum St {
+    Normal,
+    Single,
+    Double,
+    Backtick,
+    Line,
+    Block,
+}
+
+/// Ganti isi literal string dan komentar dengan spasi, panjang tetap.
+/// Identifier backtick dipertahankan karena bukan literal.
+pub fn strip_literals(sql: &str) -> String {
+    let b: Vec<char> = sql.chars().collect();
+    let mut out = String::with_capacity(sql.len());
+    let mut st = St::Normal;
+    let mut i = 0usize;
+    while i < b.len() {
+        let c = b[i];
+        match st {
+            St::Normal => {
+                if c == '\'' {
+                    st = St::Single;
+                    out.push('\'');
+                } else if c == '"' {
+                    st = St::Double;
+                    out.push('"');
+                } else if c == '`' {
+                    st = St::Backtick;
+                    out.push('`');
+                } else if c == '#' {
+                    st = St::Line;
+                    out.push(' ');
+                } else if c == '-' && i + 1 < b.len() && b[i + 1] == '-' {
+                    st = St::Line;
+                    out.push(' ');
+                } else if c == '/' && i + 1 < b.len() && b[i + 1] == '*' {
+                    st = St::Block;
+                    out.push(' ');
+                    out.push(' ');
+                    i += 1;
+                } else {
+                    out.push(c);
+                }
+            }
+            St::Single => {
+                if c == '\\' && i + 1 < b.len() {
+                    out.push(' ');
+                    out.push(' ');
+                    i += 1;
+                } else if c == '\'' {
+                    if i + 1 < b.len() && b[i + 1] == '\'' {
+                        out.push(' ');
+                        out.push(' ');
+                        i += 1;
+                    } else {
+                        st = St::Normal;
+                        out.push('\'');
+                    }
+                } else {
+                    out.push(' ');
+                }
+            }
+            St::Double => {
+                if c == '\\' && i + 1 < b.len() {
+                    out.push(' ');
+                    out.push(' ');
+                    i += 1;
+                } else if c == '"' {
+                    if i + 1 < b.len() && b[i + 1] == '"' {
+                        out.push(' ');
+                        out.push(' ');
+                        i += 1;
+                    } else {
+                        st = St::Normal;
+                        out.push('"');
+                    }
+                } else {
+                    out.push(' ');
+                }
+            }
+            St::Backtick => {
+                out.push(c);
+                if c == '`' {
+                    if i + 1 < b.len() && b[i + 1] == '`' {
+                        out.push(' ');
+                        i += 1;
+                    } else {
+                        st = St::Normal;
+                    }
+                }
+            }
+            St::Line => {
+                if c == '\n' {
+                    st = St::Normal;
+                    out.push('\n');
+                } else {
+                    out.push(' ');
+                }
+            }
+            St::Block => {
+                if c == '*' && i + 1 < b.len() && b[i + 1] == '/' {
+                    st = St::Normal;
+                    out.push(' ');
+                    out.push(' ');
+                    i += 1;
+                } else {
+                    out.push(' ');
+                }
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+/// Pecah script menjadi statement, sadar string/komentar/delimiter.
+pub fn split_statements(sql: &str) -> Vec<String> {
+    let b: Vec<char> = sql.chars().collect();
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut st = St::Normal;
+    let mut i = 0usize;
+    while i < b.len() {
+        let c = b[i];
+        match st {
+            St::Normal => {
+                if c == '\'' {
+                    st = St::Single;
+                    cur.push(c);
+                } else if c == '"' {
+                    st = St::Double;
+                    cur.push(c);
+                } else if c == '`' {
+                    st = St::Backtick;
+                    cur.push(c);
+                } else if c == '#' {
+                    st = St::Line;
+                } else if c == '-' && i + 1 < b.len() && b[i + 1] == '-' {
+                    st = St::Line;
+                    cur.push(' ');
+                    i += 1;
+                } else if c == '/' && i + 1 < b.len() && b[i + 1] == '*' {
+                    st = St::Block;
+                    i += 1;
+                } else if c == ';' {
+                    let t = cur.trim();
+                    if !t.is_empty() {
+                        out.push(t.to_string());
+                    }
+                    cur.clear();
+                } else {
+                    cur.push(c);
+                }
+            }
+            St::Single => {
+                cur.push(c);
+                if c == '\\' && i + 1 < b.len() {
+                    cur.push(b[i + 1]);
+                    i += 1;
+                } else if c == '\'' {
+                    if i + 1 < b.len() && b[i + 1] == '\'' {
+                        cur.push('\'');
+                        i += 1;
+                    } else {
+                        st = St::Normal;
+                    }
+                }
+            }
+            St::Double => {
+                cur.push(c);
+                if c == '\\' && i + 1 < b.len() {
+                    cur.push(b[i + 1]);
+                    i += 1;
+                } else if c == '"' {
+                    st = St::Normal;
+                }
+            }
+            St::Backtick => {
+                cur.push(c);
+                if c == '`' {
+                    st = St::Normal;
+                }
+            }
+            St::Line => {
+                if c == '\n' {
+                    st = St::Normal;
+                    cur.push('\n');
+                }
+            }
+            St::Block => {
+                if c == '*' && i + 1 < b.len() && b[i + 1] == '/' {
+                    st = St::Normal;
+                    i += 1;
+                }
+            }
+        }
+        i += 1;
+    }
+    let t = cur.trim();
+    if !t.is_empty() {
+        out.push(t.to_string());
+    }
+    out
+}
+
+/// Kata pertama statement dalam huruf besar, setelah komentar dibuang.
+pub fn first_keyword(sql: &str) -> String {
+    let s = strip_literals(sql);
+    s.split_whitespace()
+        .next()
+        .unwrap_or("")
+        .trim_matches(|c: char| !c.is_alphanumeric() && c != '_')
+        .to_uppercase()
+}
+
+/// Cari kata kunci pada level atas (di luar tanda kurung).
+pub fn has_top_level_keyword(sql: &str, kw: &str) -> bool {
+    let s = strip_literals(sql).to_uppercase();
+    let kw = kw.to_uppercase();
+    let bytes: Vec<char> = s.chars().collect();
+    let mut depth = 0i32;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let c = bytes[i];
+        if c == '(' {
+            depth += 1;
+        } else if c == ')' {
+            depth -= 1;
+        } else if depth == 0 && (c.is_alphabetic() || c == '_') {
+            let start = i;
+            while i < bytes.len() && (bytes[i].is_alphanumeric() || bytes[i] == '_') {
+                i += 1;
+            }
+            let word: String = bytes[start..i].iter().collect();
+            if word == kw {
+                return true;
+            }
+            continue;
+        }
+        i += 1;
+    }
+    false
+}
+
+pub fn trim_trailing_semicolon(sql: &str) -> &str {
+    sql.trim().trim_end_matches(';').trim_end()
+}
+
+/// Kutip identifier MySQL: `nama` dengan backtick ganda.
+pub fn quote_ident(name: &str) -> String {
+    format!("`{}`", name.replace('`', "``"))
+}
+
+/// Identifier yang aman dipakai tanpa backtick (untuk validasi input builder).
+pub fn is_simple_ident(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$')
+        && !name.chars().next().unwrap().is_ascii_digit()
+}
+
+/// Kutip nilai string MySQL.
+pub fn quote_string(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('\'');
+    for c in s.chars() {
+        match c {
+            '\'' => out.push_str("''"),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\0' => out.push_str("\\0"),
+            _ => out.push(c),
+        }
+    }
+    out.push('\'');
+    out
+}
+
+pub fn qualify(db: &str, table: &str) -> String {
+    if db.is_empty() {
+        quote_ident(table)
+    } else {
+        format!("{}.{}", quote_ident(db), quote_ident(table))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn split_ignores_semicolon_in_string() {
+        let s = "INSERT INTO t VALUES ('a;b'); SELECT 1;";
+        let parts = split_statements(s);
+        assert_eq!(parts.len(), 2);
+        assert!(parts[0].contains("a;b"));
+    }
+
+    #[test]
+    fn split_ignores_semicolon_in_comment() {
+        let s = "-- a; b\nSELECT 1;\n/* x; y */ SELECT 2;";
+        let parts = split_statements(s);
+        assert_eq!(parts.len(), 2);
+    }
+
+    #[test]
+    fn strip_keeps_backtick_ident() {
+        let s = "SELECT `weird;name` FROM t WHERE a = 'x;y'";
+        let st = strip_literals(s);
+        assert!(st.contains("`weird;name`"));
+        assert!(!st.contains("x;y"));
+    }
+
+    #[test]
+    fn top_level_keyword_skips_subquery() {
+        let s = "DELETE FROM t WHERE id IN (SELECT id FROM u)";
+        assert!(has_top_level_keyword(s, "WHERE"));
+        let s2 = "DELETE FROM t";
+        assert!(!has_top_level_keyword(s2, "WHERE"));
+    }
+
+    #[test]
+    fn quote_helpers() {
+        assert_eq!(quote_ident("a`b"), "`a``b`");
+        assert_eq!(quote_string("it's"), "'it''s'");
+        assert!(is_simple_ident("kolom_1"));
+        assert!(!is_simple_ident("1kolom"));
+        assert!(!is_simple_ident("a b"));
+    }
+}
