@@ -62,6 +62,35 @@ Installer ini dibuat otomatis oleh GitHub Actions (`.github/workflows/release.ym
 setiap kali tag `v*` didorong. Selama belum ada rilis di halaman Releases,
 artinya build Windows belum pernah selesai dan installer belum tersedia.
 
+## Pembaruan aplikasi (tombol Check for updates)
+
+Toolbar punya tombol **Check for updates**. Alurnya: cek manifest, tampilkan
+versi baru, unduh installer dengan progres, pasang, lalu aplikasi restart
+sendiri. Kalau sudah versi terbaru, muncul pesan singkat.
+
+Manifest yang dibaca:
+`https://github.com/ikhsanhmr/SQLsan/releases/latest/download/latest.json`
+
+Manifest itu dibuat otomatis oleh `.github/workflows/release.yml` dan diunggah
+bersama installer di setiap rilis, berikut berkas `.sig` (tanda tangan minisign)
+dan `latest.json`.
+
+Penandatanganan:
+
+- Public key ada di `src-tauri/tauri.conf.json` (`plugins.updater.pubkey`).
+- Private key **tidak** ada di repo. Workflow membacanya dari secret
+  `TAURI_SIGNING_PRIVATE_KEY` (dan `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` kalau
+  kuncinya diberi sandi). Tanpa secret itu, workflow sengaja gagal sebelum build.
+
+**Penting soal repo privat:** selama repo GitHub masih privat, alamat
+`releases/latest/download/latest.json` tidak bisa diakses tanpa kredensial.
+Akibatnya tombol Check for updates akan gagal (biasanya 404) dan tidak ada
+pembaruan yang bisa dipasang. Aplikasi tidak menyimpan token GitHub, jadi repo
+privat dan pembaruan otomatis tidak bisa dipakai bersamaan. Kalau repo dijadikan
+publik, semua yang dibutuhkan sudah siap: manifest, tanda tangan, dan endpoint.
+Selama masih privat, pembaruan dilakukan dengan mengunduh installer baru dari
+halaman Releases.
+
 ## Status fitur (jujur, apa adanya)
 
 Kolom "Teruji di mesin pengembangan" hanya berisi hal yang benar-benar dijalankan

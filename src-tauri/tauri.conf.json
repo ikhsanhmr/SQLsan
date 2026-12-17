@@ -17,14 +17,39 @@
         "minHeight": 560
       }
     ],
-    "security": { "csp": null }
+    "security": {
+      "csp": null
+    }
   },
   "bundle": {
     "active": true,
-    "targets": ["msi", "nsis"],
-    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/icon.ico"],
-    "windows": { "webviewInstallMode": { "type": "downloadBootstrapper" } },
+    "targets": [
+      "msi",
+      "nsis"
+    ],
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/icon.ico"
+    ],
+    "windows": {
+      "webviewInstallMode": {
+        "type": "downloadBootstrapper"
+      }
+    },
     "shortDescription": "Klien MySQL/MariaDB",
-    "longDescription": "SQLsan adalah GUI client MySQL/MariaDB gratis dan open source (MIT) untuk Windows 10/11."
+    "longDescription": "SQLsan adalah GUI client MySQL/MariaDB gratis dan open source (MIT) untuk Windows 10/11.",
+    "createUpdaterArtifacts": true
+  },
+  "plugins": {
+    "updater": {
+      "endpoints": [
+        "https://github.com/ikhsanhmr/SQLsan/releases/latest/download/latest.json"
+      ],
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEQyNjE4RjAyOUE4QkQ5QUMKUldTczJZdWFBbzloMHJZS05VcXk3d2FsL20vVXFPZjRjS3dGSEtDcjhtMmtJRHBjREdCM2RtdmQK",
+      "windows": {
+        "installMode": "passive"
+      }
+    }
   }
 }

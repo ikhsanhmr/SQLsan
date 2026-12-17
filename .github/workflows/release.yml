@@ -68,9 +68,18 @@ jobs:
         working-directory: ui
         run: npm run build
 
-      - name: Build installer (NSIS + MSI, x86_64-pc-windows-msvc)
+      - name: Build installer + artefak updater (NSIS + MSI, x86_64-pc-windows-msvc)
         working-directory: src-tauri
-        run: npx --yes @tauri-apps/cli@^2 build --target x86_64-pc-windows-msvc
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          if (-not $env:TAURI_SIGNING_PRIVATE_KEY) {
+            Write-Error "Secret TAURI_SIGNING_PRIVATE_KEY belum diisi. Tanpa itu artefak updater tidak bisa ditandatangani."
+            exit 1
+          }
+          npx --yes @tauri-apps/cli@^2 build --target x86_64-pc-windows-msvc
+        shell: pwsh
 
       - name: Siapkan aset rilis dengan nama stabil + checksum
         shell: pwsh
@@ -95,6 +104,32 @@ jobs:
             "$hash  $f" | Out-File -FilePath "dist-release/$f.sha256" -Encoding ascii
             $lines += "- ``$f`` ($size MB) - SHA256 ``$hash``"
             Write-Host "$f  $size MB  $hash"
+          }
+
+          # artefak updater: signature .sig + latest.json
+          $sig = Get-ChildItem "$bundle/nsis/*.exe.sig" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $sig) { Write-Error "Signature updater tidak ditemukan di $bundle/nsis (cek TAURI_SIGNING_PRIVATE_KEY)"; exit 1 }
+          Copy-Item $sig.FullName "dist-release/$exeName.sig"
+
+          $latestSrc = Get-ChildItem "src-tauri/target/x86_64-pc-windows-msvc/release/bundle" -Recurse -Filter latest.json -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($latestSrc) {
+            Copy-Item $latestSrc.FullName "dist-release/latest.json"
+            Write-Host "latest.json dari build: $($latestSrc.FullName)"
+          } else {
+            $sigText = (Get-Content $sig.FullName -Raw).Trim()
+            $latest = [ordered]@{
+              version  = $env:VERSI
+              notes    = "SQLsan $env:VERSI"
+              pub_date = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+              platforms = [ordered]@{
+                "windows-x86_64" = [ordered]@{
+                  signature = $sigText
+                  url       = "https://github.com/ikhsanhmr/SQLsan/releases/download/$env:TAG/$exeName"
+                }
+              }
+            }
+            $latest | ConvertTo-Json -Depth 6 | Out-File -FilePath "dist-release/latest.json" -Encoding utf8
+            Write-Host "latest.json dibuat manual dari .sig"
           }
 
           $notes = @(
@@ -124,5 +159,7 @@ jobs:
           files: |
             dist-release/SQLsan_${{ env.VERSI }}_x64-setup.exe
             dist-release/SQLsan_${{ env.VERSI }}_x64-setup.exe.sha256
+            dist-release/SQLsan_${{ env.VERSI }}_x64-setup.exe.sig
             dist-release/SQLsan_${{ env.VERSI }}_x64.msi
             dist-release/SQLsan_${{ env.VERSI }}_x64.msi.sha256
+            dist-release/latest.json

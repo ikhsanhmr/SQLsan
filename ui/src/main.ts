@@ -6,6 +6,7 @@ import { api, inTauri, type ConnectionConfig, type DatabaseInfo } from "./api";
 import { confirmDialog, el, errorModal, modal, toast } from "./dialogs";
 import { SqlEditor } from "./editor";
 import { processListDialog, usersDialog, variablesDialog } from "./features/admin";
+import { updateDialog } from "./features/updater";
 import { dumpDialog, importCsvDialog, restoreDialog } from "./features/backup";
 import { renderTree, showDdl } from "./features/browse";
 import { connectionDialog, renderConnectionList } from "./features/connections";
@@ -72,6 +73,7 @@ const icons = {
   erd: icon('<rect x="1.5" y="2" width="6" height="4"/><rect x="8.5" y="9" width="6" height="4"/><path d="M4.5 6v5h4"/>'),
   sync: icon('<path d="M3 6a5 5 0 019-1M13 10a5 5 0 01-9 1"/><path d="M12 3v2.5H9.5M4 13v-2.5h2.5"/>'),
   clock: icon('<circle cx="8" cy="8" r="5.5"/><path d="M8 5v3.5l2.5 1.5"/>'),
+  update: icon('<circle cx="8" cy="8" r="5.5"/><path d="M8 5v5M5.8 8.2 8 10.4l2.2-2.2"/>'),
   about: icon('<circle cx="8" cy="8" r="5.5"/><path d="M8 7v4M8 5.2v.6"/>'),
   refresh: icon('<path d="M13 8a5 5 0 11-1.8-3.8"/><path d="M13 2.5V6h-3.5"/>'),
 };
@@ -153,6 +155,10 @@ const toolbar = el("div", { class: "toolbar" }, [
   el("span", { class: "sep" }),
   dbCombo,
   tbBtn(icons.refresh, "Reload database list", () => void refreshDatabases()),
+  tbBtn(icons.update, "Check for updates", () => {
+    if (!inTauri()) return toast("Updates are available in the desktop app only.", "err");
+    void updateDialog();
+  }),
   tbBtn(icons.about, "About SQLsan", () => about()),
 ]);
 
