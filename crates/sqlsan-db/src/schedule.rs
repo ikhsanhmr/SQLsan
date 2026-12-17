@@ -1,0 +1,238 @@
+//! Backup terjadwal: model job, penyimpanan JSON, dan perhitungan jadwal.
+
+use std::path::{Path, PathBuf};
+
+use chrono::{DateTime, Duration, Utc};
+use serde::{Deserialize, Serialize};
+
+use crate::error::{DbError, DbResult};
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct BackupJob {
+    pub id: String,
+    pub name: String,
+    /// Id koneksi tersimpan (bukan password).
+    pub connection_id: String,
+    #[serde(default)]
+    pub connection_name: String,
+    pub database: String,
+    pub output_dir: String,
+    /// Interval dalam menit. Minimal 5.
+    pub every_minutes: u32,
+    pub enabled: bool,
+    pub include_data: bool,
+    pub last_run: Option<DateTime<Utc>>,
+    pub last_result: Option<String>,
+}
+
+impl BackupJob {
+    pub fn new(name: &str, connection_id: &str, database: &str, output_dir: &str) -> Self {
+        BackupJob {
+            id: format!("job-{}", Utc::now().timestamp_millis()),
+            name: name.to_string(),
+            connection_id: connection_id.to_string(),
+            connection_name: String::new(),
+            database: database.to_string(),
+            output_dir: output_dir.to_string(),
+            every_minutes: 1_440,
+            enabled: true,
+            include_data: true,
+            last_run: None,
+            last_result: None,
+        }
+    }
+
+    pub fn interval(&self) -> Duration {
+        Duration::minutes(self.every_minutes.max(5) as i64)
+    }
+
+    pub fn file_name(&self, at: DateTime<Utc>) -> String {
+        format!(
+            "{}-{}.sql",
+            sanitize(&self.name),
+            at.format("%Y%m%d-%H%M%S")
+        )
+    }
+}
+
+fn sanitize(s: &str) -> String {
+    s.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+pub fn next_run(job: &BackupJob, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    if !job.enabled {
+        return None;
+    }
+    Some(match job.last_run {
+        None => now,
+        Some(last) => last + job.interval(),
+    })
+}
+
+pub fn due_jobs(jobs: &[BackupJob], now: DateTime<Utc>) -> Vec<BackupJob> {
+    jobs.iter()
+        .filter(|j| match next_run(j, now) {
+            Some(t) => t <= now,
+            None => false,
+        })
+        .cloned()
+        .collect()
+}
+
+pub fn record_run(job: &mut BackupJob, at: DateTime<Utc>, result: &str) {
+    job.last_run = Some(at);
+    job.last_result = Some(result.to_string());
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct JobStore {
+    pub jobs: Vec<BackupJob>,
+}
+
+impl JobStore {
+    pub fn path_default() -> PathBuf {
+        let mut p = data_dir();
+        p.push("sqlsan");
+        p.push("backup-jobs.json");
+        p
+    }
+
+    pub fn load(path: &Path) -> DbResult<JobStore> {
+        if !path.exists() {
+            return Ok(JobStore::default());
+        }
+        let text = std::fs::read_to_string(path)?;
+        if text.trim().is_empty() {
+            return Ok(JobStore::default());
+        }
+        Ok(serde_json::from_str(&text)?)
+    }
+
+    pub fn save(&self, path: &Path) -> DbResult<()> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(path, serde_json::to_string_pretty(self)?)?;
+        Ok(())
+    }
+
+    pub fn upsert(&mut self, job: BackupJob) {
+        match self.jobs.iter_mut().find(|j| j.id == job.id) {
+            Some(existing) => *existing = job,
+            None => self.jobs.push(job),
+        }
+    }
+
+    pub fn remove(&mut self, id: &str) -> bool {
+        let before = self.jobs.len();
+        self.jobs.retain(|j| j.id != id);
+        self.jobs.len() != before
+    }
+}
+
+fn data_dir() -> PathBuf {
+    if let Ok(p) = std::env::var("APPDATA") {
+        return PathBuf::from(p);
+    }
+    if let Ok(p) = std::env::var("XDG_DATA_HOME") {
+        return PathBuf::from(p);
+    }
+    if let Ok(h) = std::env::var("HOME") {
+        return PathBuf::from(h).join(".local/share");
+    }
+    PathBuf::from(".")
+}
+
+/// Nama file backup unik; tambahkan sufiks bila sudah ada.
+pub fn unique_path(dir: &str, name: &str) -> DbResult<PathBuf> {
+    if dir.trim().is_empty() {
+        return Err(DbError::Msg("Folder backup belum dipilih".into()));
+    }
+    let base = PathBuf::from(dir);
+    std::fs::create_dir_all(&base)?;
+    let mut p = base.join(name);
+    let mut i = 1;
+    while p.exists() {
+        let stem = Path::new(name)
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| "backup".into());
+        p = base.join(format!("{}-{}.sql", stem, i));
+        i += 1;
+    }
+    Ok(p)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn job() -> BackupJob {
+        let mut j = BackupJob::new("harian toko", "conn-1", "toko", "/tmp/backup");
+        j.every_minutes = 60;
+        j
+    }
+
+    #[test]
+    fn never_run_is_due_now() {
+        let now = Utc::now();
+        let j = job();
+        assert_eq!(next_run(&j, now), Some(now));
+        assert_eq!(due_jobs(&[j], now).len(), 1);
+    }
+
+    #[test]
+    fn not_due_before_interval() {
+        let now = Utc::now();
+        let mut j = job();
+        record_run(&mut j, now - Duration::minutes(30), "ok");
+        assert!(due_jobs(&[j.clone()], now).is_empty());
+        record_run(&mut j, now - Duration::minutes(61), "ok");
+        assert_eq!(due_jobs(&[j], now).len(), 1);
+    }
+
+    #[test]
+    fn disabled_is_never_due() {
+        let mut j = job();
+        j.enabled = false;
+        assert!(next_run(&j, Utc::now()).is_none());
+        assert!(due_jobs(&[j], Utc::now()).is_empty());
+    }
+
+    #[test]
+    fn store_roundtrip_and_upsert() {
+        let dir = std::env::temp_dir().join(format!("sqlsan-test-{}", std::process::id()));
+        let path = dir.join("jobs.json");
+        let mut store = JobStore::default();
+        let j = job();
+        store.upsert(j.clone());
+        store.save(&path).unwrap();
+        let mut loaded = JobStore::load(&path).unwrap();
+        assert_eq!(loaded.jobs.len(), 1);
+        assert_eq!(loaded.jobs[0].name, "harian toko");
+        let mut j2 = j.clone();
+        j2.every_minutes = 30;
+        loaded.upsert(j2);
+        assert_eq!(loaded.jobs.len(), 1);
+        assert_eq!(loaded.jobs[0].every_minutes, 30);
+        assert!(loaded.remove(&j.id));
+        assert!(!loaded.remove(&j.id));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn file_name_is_sanitized() {
+        let j = job();
+        let n = j.file_name(Utc::now());
+        assert!(n.ends_with(".sql"));
+        assert!(!n.contains(' '));
+    }
+}

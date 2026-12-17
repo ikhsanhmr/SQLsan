@@ -1,0 +1,466 @@
+//! Bandingkan dan sinkronkan schema serta data antar dua server.
+//! Semua sinkronisasi menghasilkan script dulu; tidak ada eksekusi otomatis.
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::ddl;
+use crate::error::{DbError, DbResult};
+use crate::introspect::{self, ColumnInfo, ForeignKeyInfo, IndexInfo};
+use crate::session::Session;
+use crate::sqltext::{qualify, quote_ident};
+use crate::value::Cell;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct TableSchema {
+    pub name: String,
+    pub create_sql: String,
+    pub columns: Vec<ColumnInfo>,
+    pub indexes: Vec<IndexInfo>,
+    pub foreign_keys: Vec<ForeignKeyInfo>,
+}
+
+pub async fn table_schema(session: &Session, db: &str, table: &str) -> DbResult<TableSchema> {
+    Ok(TableSchema {
+        name: table.to_string(),
+        create_sql: introspect::create_statement(session, db, table).await?,
+        columns: introspect::columns(session, db, table).await?,
+        indexes: introspect::indexes(session, db, table).await?,
+        foreign_keys: introspect::foreign_keys(session, db, table).await?,
+    })
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct TableDiff {
+    pub table: String,
+    pub only_in_source: bool,
+    pub only_in_target: bool,
+    pub column_changes: Vec<String>,
+    pub index_changes: Vec<String>,
+    pub fk_changes: Vec<String>,
+}
+
+impl TableDiff {
+    pub fn has_changes(&self) -> bool {
+        self.only_in_source
+            || self.only_in_target
+            || !self.column_changes.is_empty()
+            || !self.index_changes.is_empty()
+            || !self.fk_changes.is_empty()
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SchemaDiff {
+    pub source_db: String,
+    pub target_db: String,
+    pub tables: Vec<TableDiff>,
+}
+
+impl SchemaDiff {
+    pub fn changed_tables(&self) -> Vec<&TableDiff> {
+        self.tables.iter().filter(|t| t.has_changes()).collect()
+    }
+}
+
+pub async fn compare_schema(
+    src: &Session,
+    src_db: &str,
+    dst: &Session,
+    dst_db: &str,
+) -> DbResult<SchemaDiff> {
+    let a = introspect::list_tables(src, src_db).await?;
+    let b = introspect::list_tables(dst, dst_db).await?;
+    let mut out = Vec::new();
+    for t in &a {
+        if t.kind != introspect::ObjectKind::Table {
+            continue;
+        }
+        if !b.iter().any(|x| x.name == t.name) {
+            out.push(TableDiff {
+                table: t.name.clone(),
+                only_in_source: true,
+                only_in_target: false,
+                column_changes: Vec::new(),
+                index_changes: Vec::new(),
+                fk_changes: Vec::new(),
+            });
+        } else {
+            let sa = table_schema(src, src_db, &t.name).await?;
+            let sb = table_schema(dst, dst_db, &t.name).await?;
+            out.push(diff_table(&sa, &sb));
+        }
+    }
+    for t in &b {
+        if t.kind != introspect::ObjectKind::Table {
+            continue;
+        }
+        if !a.iter().any(|x| x.name == t.name) {
+            out.push(TableDiff {
+                table: t.name.clone(),
+                only_in_source: false,
+                only_in_target: true,
+                column_changes: Vec::new(),
+                index_changes: Vec::new(),
+                fk_changes: Vec::new(),
+            });
+        }
+    }
+    Ok(SchemaDiff {
+        source_db: src_db.to_string(),
+        target_db: dst_db.to_string(),
+        tables: out,
+    })
+}
+
+fn col_signature(c: &ColumnInfo) -> String {
+    format!(
+        "{}|{}|{}|{}|{}|{}",
+        c.name,
+        c.column_type.to_lowercase(),
+        c.nullable,
+        c.default.clone().unwrap_or_else(|| "<tanpa default>".into()),
+        c.extra,
+        c.comment
+    )
+}
+
+fn idx_signature(i: &IndexInfo) -> String {
+    format!("{}|{}|{}|{}", i.name, i.unique, i.columns.join(","), i.index_type)
+}
+
+fn fk_signature(f: &ForeignKeyInfo) -> String {
+    format!(
+        "{}|{}|{}|{}|{}|{}",
+        f.name,
+        f.columns.join(","),
+        f.ref_table,
+        f.ref_columns.join(","),
+        f.on_update,
+        f.on_delete
+    )
+}
+
+fn diff_table(a: &TableSchema, b: &TableSchema) -> TableDiff {
+    let mut cols = Vec::new();
+    for c in &a.columns {
+        match b.columns.iter().find(|x| x.name == c.name) {
+            None => cols.push(format!("kolom {} hanya ada di sumber", c.name)),
+            Some(o) if col_signature(o) != col_signature(c) => cols.push(format!(
+                "kolom {} berbeda: sumber [{}], target [{}]",
+                c.name,
+                col_signature(c),
+                col_signature(o)
+            )),
+            _ => {}
+        }
+    }
+    for c in &b.columns {
+        if !a.columns.iter().any(|x| x.name == c.name) {
+            cols.push(format!("kolom {} hanya ada di target", c.name));
+        }
+    }
+    let mut idx = Vec::new();
+    for i in &a.indexes {
+        match b.indexes.iter().find(|x| x.name == i.name) {
+            None => idx.push(format!("index {} hanya ada di sumber", i.name)),
+            Some(o) if idx_signature(o) != idx_signature(i) => {
+                idx.push(format!("index {} berbeda", i.name))
+            }
+            _ => {}
+        }
+    }
+    for i in &b.indexes {
+        if !a.indexes.iter().any(|x| x.name == i.name) {
+            idx.push(format!("index {} hanya ada di target", i.name));
+        }
+    }
+    let mut fks = Vec::new();
+    for f in &a.foreign_keys {
+        match b.foreign_keys.iter().find(|x| x.name == f.name) {
+            None => fks.push(format!("foreign key {} hanya ada di sumber", f.name)),
+            Some(o) if fk_signature(o) != fk_signature(f) => {
+                fks.push(format!("foreign key {} berbeda", f.name))
+            }
+            _ => {}
+        }
+    }
+    for f in &b.foreign_keys {
+        if !a.foreign_keys.iter().any(|x| x.name == f.name) {
+            fks.push(format!("foreign key {} hanya ada di target", f.name));
+        }
+    }
+    TableDiff {
+        table: a.name.clone(),
+        only_in_source: false,
+        only_in_target: false,
+        column_changes: cols,
+        index_changes: idx,
+        fk_changes: fks,
+    }
+}
+
+/// Script sinkronisasi schema: target disesuaikan ke sumber.
+pub async fn schema_sync_script(
+    src: &Session,
+    dst: &Session,
+    diff: &SchemaDiff,
+) -> DbResult<String> {
+    let mut lines: Vec<String> = Vec::new();
+    lines.push("-- Script sinkronisasi schema SQLsan".into());
+    lines.push("-- Ditampilkan dulu; tidak dijalankan otomatis.".into());
+    lines.push("SET FOREIGN_KEY_CHECKS=0;".into());
+    for t in diff.changed_tables() {
+        if t.only_in_source {
+            let ddl_sql = introspect::create_statement(src, &diff.source_db, &t.table).await?;
+            let renamed = rename_table_in_ddl(&ddl_sql, &t.table, &diff.target_db);
+            lines.push(format!("\n-- tabel {} belum ada di target", t.table));
+            lines.push(format!("{};", renamed.trim_end_matches(';')));
+        } else if t.only_in_target {
+            lines.push(format!(
+                "\n-- tabel {} tidak ada di sumber; DROP ini menghapus data target",
+                t.table
+            ));
+            lines.push(format!("DROP TABLE {};", qualify(&diff.target_db, &t.table)));
+        } else {
+            let desired = match ddl::load_design(src, &diff.source_db, &t.table).await {
+                Ok(d) => d,
+                Err(_) => continue,
+            };
+            let cur = match ddl::load_design(dst, &diff.target_db, &t.table).await {
+                Ok(d) => d,
+                Err(_) => continue,
+            };
+            let mut want = desired.clone();
+            want.database = diff.target_db.clone();
+            let stmts = ddl::alter_statements(&cur, &want)?;
+            if !stmts.is_empty() {
+                lines.push(format!("\n-- tabel {}: perbedaan kolom/index/fk", t.table));
+                lines.extend(stmts);
+            }
+        }
+    }
+    lines.push("\nSET FOREIGN_KEY_CHECKS=1;".into());
+    Ok(lines.join("\n"))
+}
+
+fn rename_table_in_ddl(ddl_sql: &str, table: &str, target_db: &str) -> String {
+    let from = format!("CREATE TABLE `{}`", table);
+    let to = format!("CREATE TABLE {}", qualify(target_db, table));
+    ddl_sql.replace(&from, &to)
+}
+
+/// Jalankan script sinkronisasi pada target.
+pub async fn apply_script(session: &Session, script: &str) -> DbResult<u64> {
+    crate::guard::enforce_read_only(&session.cfg, script)?;
+    crate::guard::enforce_confirmation(script, true)?;
+    let mut n = 0;
+    let mut conn = session.admin_conn().await?;
+    for stmt in crate::sqltext::split_statements(script) {
+        if stmt.trim().is_empty() {
+            continue;
+        }
+        sqlx::raw_sql(&stmt).execute(&mut *conn).await?;
+        n += 1;
+    }
+    Ok(n)
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct DataDiff {
+    pub table: String,
+    pub key_columns: Vec<String>,
+    pub only_in_source: Vec<String>,
+    pub only_in_target: Vec<String>,
+    pub different: Vec<String>,
+    pub rows_compared: u64,
+    pub truncated: bool,
+    pub script: String,
+}
+
+fn row_key(row: &[Cell], key_idx: &[usize]) -> String {
+    key_idx
+        .iter()
+        .map(|i| row.get(*i).map(|c| c.to_sql_literal()).unwrap_or_default())
+        .collect::<Vec<_>>()
+        .join("\u{1f}")
+}
+
+fn row_hash(row: &[Cell]) -> String {
+    let mut h = Sha256::new();
+    for c in row {
+        h.update(c.to_sql_literal().as_bytes());
+        h.update([0x1f]);
+    }
+    hex::encode(&h.finalize()[..16])
+}
+
+pub async fn compare_data(
+    src: &Session,
+    src_db: &str,
+    dst: &Session,
+    dst_db: &str,
+    table: &str,
+    limit: u32,
+) -> DbResult<DataDiff> {
+    let keys = introspect::key_columns(src, src_db, table).await?;
+    if keys.is_empty() {
+        return Err(DbError::Denied(format!(
+            "tabel {} tidak punya primary/unique key, sinkronisasi data dilewati",
+            table
+        )));
+    }
+    let cols = introspect::columns(src, src_db, table).await?;
+    let col_names: Vec<String> = cols.iter().map(|c| c.name.clone()).collect();
+    let key_idx: Vec<usize> = keys
+        .iter()
+        .filter_map(|k| col_names.iter().position(|c| c == k))
+        .collect();
+    let order = keys
+        .iter()
+        .map(|k| quote_ident(k))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let opts = crate::query::QueryOptions {
+        page: 0,
+        page_size: 0,
+        max_rows: limit + 1,
+    };
+    let a = crate::query::run(
+        src,
+        &format!("SELECT * FROM {} ORDER BY {}", qualify(src_db, table), order),
+        &opts,
+        true,
+    )
+    .await?;
+    let b = crate::query::run(
+        dst,
+        &format!("SELECT * FROM {} ORDER BY {}", qualify(dst_db, table), order),
+        &opts,
+        true,
+    )
+    .await?;
+    let mut truncated = a.truncated || b.truncated;
+
+    let mut src_map: std::collections::BTreeMap<String, (Vec<Cell>, String)> =
+        std::collections::BTreeMap::new();
+    for row in &a.rows {
+        src_map.insert(row_key(row, &key_idx), (row.clone(), row_hash(row)));
+    }
+    let mut dst_map: std::collections::BTreeMap<String, (Vec<Cell>, String)> =
+        std::collections::BTreeMap::new();
+    for row in &b.rows {
+        dst_map.insert(row_key(row, &key_idx), (row.clone(), row_hash(row)));
+    }
+
+    let mut only_src = Vec::new();
+    let mut different = Vec::new();
+    for (k, (_, h)) in &src_map {
+        match dst_map.get(k) {
+            None => only_src.push(k.clone()),
+            Some((_, h2)) if h2 != h => different.push(k.clone()),
+            _ => {}
+        }
+    }
+    let mut only_dst: Vec<String> = dst_map
+        .keys()
+        .filter(|k| !src_map.contains_key(*k))
+        .cloned()
+        .collect();
+    if only_src.len() > 5_000 || only_dst.len() > 5_000 || different.len() > 5_000 {
+        truncated = true;
+    }
+
+    let col_list = col_names
+        .iter()
+        .map(|c| quote_ident(c))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let key_positions: Vec<(String, usize)> = keys
+        .iter()
+        .filter_map(|k| col_names.iter().position(|c| c == k).map(|i| (k.clone(), i)))
+        .collect();
+    let mut script = Vec::new();
+    script.push(format!("-- Sinkronisasi data tabel {}", table));
+    for k in &only_src {
+        if let Some((row, _)) = src_map.get(k) {
+            let vals = row
+                .iter()
+                .map(|c| c.to_sql_literal())
+                .collect::<Vec<_>>()
+                .join(", ");
+            script.push(format!(
+                "INSERT INTO {} ({}) VALUES ({});",
+                qualify(dst_db, table),
+                col_list,
+                vals
+            ));
+        }
+    }
+    for k in &different {
+        if let Some((row, _)) = src_map.get(k) {
+            let sets = col_names
+                .iter()
+                .enumerate()
+                .filter(|(i, c)| !keys.contains(c) && !row[*i].is_null())
+                .map(|(i, c)| format!("{} = {}", quote_ident(c), row[i].to_sql_literal()))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let wh = key_positions
+                .iter()
+                .map(|(name, i)| format!("{} = {}", quote_ident(name), row[*i].to_sql_literal()))
+                .collect::<Vec<_>>()
+                .join(" AND ");
+            if !sets.is_empty() {
+                script.push(format!(
+                    "UPDATE {} SET {} WHERE {};",
+                    qualify(dst_db, table),
+                    sets,
+                    wh
+                ));
+            }
+        }
+    }
+    only_dst.sort();
+    for k in &only_dst {
+        if let Some((row, _)) = dst_map.get(k) {
+            let wh = key_positions
+                .iter()
+                .map(|(name, i)| format!("{} = {}", quote_ident(name), row[*i].to_sql_literal()))
+                .collect::<Vec<_>>()
+                .join(" AND ");
+            script.push(format!("DELETE FROM {} WHERE {};", qualify(dst_db, table), wh));
+        }
+    }
+    Ok(DataDiff {
+        table: table.to_string(),
+        key_columns: keys,
+        only_in_source: only_src,
+        only_in_target: only_dst,
+        different,
+        rows_compared: src_map.len() as u64 + dst_map.len() as u64,
+        truncated,
+        script: script.join("\n"),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn row_key_and_hash_stable() {
+        let row = vec![Cell::Int(1), Cell::Text("a".into())];
+        assert_eq!(row_key(&row, &[0]), "1");
+        assert_eq!(row_hash(&row), row_hash(&row));
+        let other = vec![Cell::Int(1), Cell::Text("b".into())];
+        assert_ne!(row_hash(&row), row_hash(&other));
+    }
+
+    #[test]
+    fn ddl_rename_targets_database() {
+        let ddl_sql = "CREATE TABLE `barang` (\n  `id` int\n)";
+        let out = rename_table_in_ddl(ddl_sql, "barang", "toko2");
+        assert!(out.contains("CREATE TABLE `toko2`.`barang`"));
+    }
+}
