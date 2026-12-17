@@ -29,7 +29,7 @@ export async function designTableDialog(db: string, table: string | null, onDone
       design = await api.loadDesign(db, table);
       existing = structuredClone(design);
     } else {
-      const name = await promptDialog("Tabel baru", "Nama tabel", "");
+      const name = await promptDialog("New table", "Table name", "");
       if (!name) return;
       design = {
         database: db,
@@ -54,7 +54,7 @@ export async function designTableDialog(db: string, table: string | null, onDone
       };
     }
   } catch (e) {
-    errorModal("Gagal memuat desain tabel", e);
+    errorModal("Failed to load table design", e);
     return;
   }
 
@@ -66,7 +66,7 @@ export async function designTableDialog(db: string, table: string | null, onDone
     colsHost.innerHTML = "";
     colsHost.append(
       row([
-        el("span", { class: "hdr", text: "Nama" }),
+        el("span", { class: "hdr", text: "Name" }),
         el("span", { class: "hdr", text: "Tipe" }),
         el("span", { class: "hdr", text: "NULL" }),
         el("span", { class: "hdr", text: "Default" }),
@@ -90,14 +90,14 @@ export async function designTableDialog(db: string, table: string | null, onDone
       ai.onchange = () => (c.auto_increment = ai.checked);
       const comment = textInput(c.comment);
       comment.onchange = () => (c.comment = comment.value);
-      const del = el("button", { class: "icon", text: "🗑", title: "Hapus kolom" });
+      const del = el("button", { class: "icon", text: "🗑", title: "Delete column" });
       del.onclick = () => {
         design.columns.splice(i, 1);
         renderCols();
       };
       colsHost.append(row([name, type, nullable, def, ai, comment, del]));
     });
-    const add = el("button", { text: "＋ Kolom" });
+    const add = el("button", { text: "＋ Column" });
     add.onclick = () => {
       design.columns.push(blankColumn(design.columns.length + 1));
       renderCols();
@@ -177,8 +177,8 @@ export async function designTableDialog(db: string, table: string | null, onDone
   renderFk();
 
   const body = el("div", { class: "design" }, [
-    el("p", { class: "hint", text: `Database ${db}${table ? ` · tabel ${table}` : " · tabel baru"}` }),
-    el("h3", { text: "Kolom" }),
+    el("p", { class: "hint", text: `Database ${db}${table ? ` · table ${table}` : " · new table"}` }),
+    el("h3", { text: "Columns" }),
     colsHost,
     el("h3", { text: "Index" }),
     idxHost,
@@ -187,40 +187,40 @@ export async function designTableDialog(db: string, table: string | null, onDone
   ]);
 
   modal({
-    title: table ? `Desain tabel ${table}` : "Tabel baru",
+    title: table ? `Table designer ${table}` : "New table",
     body,
     wide: true,
     buttons: [
-      { label: "Tutup" },
+      { label: "Close" },
       {
-        label: "Pratinjau SQL",
+        label: "Preview SQL",
         onClick: async () => {
           try {
             const sqls = existing ? await api.alterTable(existing, design) : [await api.createTable(design)];
             const pre = el("pre", { class: "code" });
-            pre.textContent = sqls.length ? sqls.join("\n") : "-- tidak ada perubahan";
-            modal({ title: "Pratinjau perubahan", body: pre, wide: true });
+            pre.textContent = sqls.length ? sqls.join("\n") : "-- no changes";
+            modal({ title: "Preview changes", body: pre, wide: true });
           } catch (e) {
-            errorModal("Pratinjau gagal", e);
+            errorModal("Preview failed", e);
           }
           return false;
         },
       },
       {
-        label: existing ? "Terapkan ALTER" : "Buat tabel",
+        label: existing ? "Apply ALTER" : "Create table",
         primary: true,
         onClick: async () => {
           try {
             if (existing) {
               const sqls = await api.alterTable(existing, design);
-              toast(sqls.length ? `${sqls.length} pernyataan ALTER dijalankan.` : "Tidak ada perubahan.");
+              toast(sqls.length ? `${sqls.length} ALTER statements executed.` : "No changes.");
             } else {
               await api.createTable(design);
-              toast("Tabel dibuat.");
+              toast("Table created.");
             }
             onDone();
           } catch (e) {
-            errorModal("Gagal menerapkan perubahan", e);
+            errorModal("Failed to apply changes", e);
             return false;
           }
         },

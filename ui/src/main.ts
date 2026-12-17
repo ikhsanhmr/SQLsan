@@ -1,4 +1,7 @@
-// SQLsan — kerangka aplikasi dan penghubung UI ke backend.
+// SQLsan - kerangka aplikasi. Tata letak mengikuti acuan SQLyog yang dicatat di
+// docs/ui-sqlyog-reference.md: bilah judul, bilah menu, bilah alat + kombo database,
+// tab koneksi, panel kiri (filter + pohon objek), panel kanan (tab Query di atas,
+// tab hasil di bawah), bilah status berbagian.
 import { api, inTauri, type ConnectionConfig, type DatabaseInfo } from "./api";
 import { confirmDialog, el, errorModal, modal, toast } from "./dialogs";
 import { SqlEditor } from "./editor";
@@ -20,9 +23,12 @@ type State = {
   currentDb: string;
   currentTable: string;
   readOnly: boolean;
+  connectionId: string;
+  connectionName: string;
+  connected: boolean;
 };
 
-const state: State & { connectionId: string } = {
+const state: State = {
   connections: [],
   databases: [],
   server: "",
@@ -30,125 +36,362 @@ const state: State & { connectionId: string } = {
   currentTable: "",
   readOnly: false,
   connectionId: "",
+  connectionName: "",
+  connected: false,
 };
 
 const app = document.getElementById("app")!;
 app.innerHTML = "";
-
 if (!inTauri()) {
   app.append(
     el("div", { class: "banner" }, [
-      el("strong", { text: "Mode pratinjau: backend SQLsan tidak tersambung. " }),
-      el("span", {
-        text: "Halaman ini hanya tampilan. Jalankan aplikasi desktop (tauri dev atau installer Windows) untuk memakai fitur apa pun.",
-      }),
+      el("span", { text: "Preview mode: the SQLsan backend is not attached. Run the desktop app to use any feature." }),
     ]),
   );
 }
 
-const statusBar = el("div", { class: "statusbar" });
-const connList = el("div", { class: "conn-list" });
-const tree = el("div", { class: "tree" });
-const dbSelect = el("select", { class: "db-select", title: "Database aktif" }) as HTMLSelectElement;
-const editor = new SqlEditor();
-const grid = new ResultGrid({ onPage: () => void runCurrent(false), getEditable: () => !state.readOnly, database: "", table: "", keyColumns: [] });
+const icon = (body: string) =>
+  `<svg viewBox="0 0 16 16" fill="none" stroke="#2b4a6f" stroke-width="1.3">${body}</svg>`;
+const icons = {
+  connect: icon('<path d="M2 8h7M9 5l3 3-3 3"/><circle cx="12.5" cy="8" r="2.2"/>'),
+  save: icon('<path d="M3 2h8l2 2v10H3z"/><path d="M5 2v4h5V2"/>'),
+  run: icon('<path d="M4 3l9 5-9 5z" fill="#2b7a3f" stroke="#2b7a3f"/>'),
+  stop: icon('<rect x="4" y="4" width="8" height="8" fill="#a11" stroke="#a11"/>'),
+  format: icon('<path d="M2 4h12M2 8h8M2 12h10"/>'),
+  history: icon('<circle cx="8" cy="8" r="5.5"/><path d="M8 4.5V8l3 2"/>'),
+  export: icon('<path d="M8 2v8M5 7l3 3 3-3"/><path d="M2 13h12"/>'),
+  table: icon('<rect x="2" y="3" width="12" height="10"/><path d="M2 6.5h12M6 6.5V13"/>'),
+  backup: icon('<path d="M3 4h10v9H3z"/><path d="M6 4V2h4v2"/><path d="M8 7v4M6 9l2 2 2-2"/>'),
+  restore: icon('<path d="M3 4h10v9H3z"/><path d="M8 11V7M6 9l2-2 2 2"/>'),
+  import: icon('<path d="M8 2v7M5 6l3 3 3-3"/><rect x="2" y="11" width="12" height="3"/>'),
+  user: icon('<circle cx="8" cy="5.5" r="2.5"/><path d="M3 13c0-2.5 2.2-4 5-4s5 1.5 5 4"/>'),
+  process: icon('<path d="M2 12l3-6 3 3 2-4 4 7z"/>'),
+  variable: icon('<circle cx="8" cy="8" r="2"/><path d="M8 1v3M8 12v3M1 8h3M12 8h3"/>'),
+  explain: icon('<path d="M2 3h5v3H2zM9 3h5v3H9zM5.5 6v3h5V6M2 9h5v3H2zM9 9h5v3H9z"/>'),
+  builder: icon('<rect x="2" y="3" width="12" height="10"/><path d="M2 6h12M5 6v7"/>'),
+  erd: icon('<rect x="1.5" y="2" width="6" height="4"/><rect x="8.5" y="9" width="6" height="4"/><path d="M4.5 6v5h4"/>'),
+  sync: icon('<path d="M3 6a5 5 0 019-1M13 10a5 5 0 01-9 1"/><path d="M12 3v2.5H9.5M4 13v-2.5h2.5"/>'),
+  clock: icon('<circle cx="8" cy="8" r="5.5"/><path d="M8 5v3.5l2.5 1.5"/>'),
+  about: icon('<circle cx="8" cy="8" r="5.5"/><path d="M8 7v4M8 5.2v.6"/>'),
+  refresh: icon('<path d="M13 8a5 5 0 11-1.8-3.8"/><path d="M13 2.5V6h-3.5"/>'),
+};
 
-function setStatus(text: string) {
-  statusBar.textContent = text;
-}
-
-function toolbarButton(label: string, title: string, fn: () => void | Promise<void>) {
-  const b = el("button", { text: label, title });
+function tbBtn(path: string, title: string, fn: () => void | Promise<void>) {
+  const b = el("button", { class: "tb-btn", title });
+  b.innerHTML = path;
   b.onclick = () => void fn();
   return b;
 }
 
+const titleText = el("span", { text: "SQLsan 0.1 - [not connected]" });
+const titlebar = el("div", { class: "titlebar" }, [
+  titleText,
+  el("div", { class: "win-btns" }, [el("span", { text: "–" }), el("span", { text: "□" }), el("span", { text: "✕" })]),
+]);
+
+const menuNames = ["File", "Edit", "Favorites", "Database", "Table", "Others", "Tools", "Window", "Help"];
+const menubar = el("div", { class: "menubar" });
+for (const name of menuNames) {
+  const b = el("button", { text: name });
+  b.onclick = () => openMenu(name);
+  menubar.append(b);
+}
+
+const dbCombo = el("select", { class: "db-combo", title: "Active database" }) as HTMLSelectElement;
+dbCombo.onchange = () => {
+  state.currentDb = dbCombo.value;
+  refreshTree();
+  updateTitle();
+};
+
 const toolbar = el("div", { class: "toolbar" }, [
-  toolbarButton("Koneksi", "Tambah koneksi baru", () => connectionDialog(null, refreshConnections)),
-  toolbarButton("Jalankan", "Jalankan SQL aktif (Ctrl+Enter)", () => runCurrent(true)),
-  toolbarButton("Format", "Rapikan SQL di tab aktif", () => {
-    const sql = editor.activeSql();
-    if (!sql.trim()) return toast("Editor kosong.", "err");
-    editor.setSql(formatSql(sql));
-  }),
-  toolbarButton("Riwayat", "Riwayat query koneksi ini", () => historyDialog()),
-  toolbarButton("Batalkan", "Batalkan query yang berjalan", async () => {
+  tbBtn(icons.connect, "New connection", () => connectionDialog(null, refreshConnections)),
+  tbBtn(icons.save, "Save connection settings", () => toast("Connections are saved in the connection dialog.")),
+  el("span", { class: "sep" }),
+  tbBtn(icons.run, "Execute query (F9)", () => runCurrent(true)),
+  tbBtn(icons.stop, "Cancel running query", async () => {
     try {
       await api.cancelQuery();
       setStatus("Permintaan pembatalan dikirim.");
     } catch (e) {
-      errorModal("Tidak bisa membatalkan", e);
+      errorModal("Cannot cancel", e);
     }
   }),
   el("span", { class: "sep" }),
-  toolbarButton("Ekspor", "Ekspor hasil query", () => exportCurrent()),
-  toolbarButton("Desain tabel", "Desain tabel (tahap 2)", () => {
-    if (!state.currentDb) return toast("Pilih database dulu.", "err");
+  tbBtn(icons.format, "Format SQL in the active tab", () => {
+    const sql = editor.activeSql();
+    if (!sql.trim()) return toast("Editor is empty.", "err");
+    editor.setSql(formatSql(sql));
+  }),
+  tbBtn(icons.history, "Query history", () => historyDialog()),
+  tbBtn(icons.export, "Export results", () => exportCurrent()),
+  el("span", { class: "sep" }),
+  tbBtn(icons.table, "Table designer", () => {
+    if (!state.currentDb) return toast("Select a database first.", "err");
     void designTableDialog(state.currentDb, state.currentTable || null, () => refreshTree());
   }),
-  toolbarButton("Backup", "SQL dump", () => dumpDialog(state.databases)),
-  toolbarButton("Restore", "Jalankan script SQL", () => restoreDialog(() => refreshTree())),
-  toolbarButton("Impor CSV", "Impor CSV ke tabel", () => importCsvDialog(state.databases, state.currentDb, state.currentTable)),
+  tbBtn(icons.backup, "Backup (SQL dump)", () => dumpDialog(state.databases)),
+  tbBtn(icons.restore, "Restore / execute script", () => restoreDialog(() => refreshTree())),
+  tbBtn(icons.import, "Import CSV", () => importCsvDialog(state.databases, state.currentDb, state.currentTable)),
   el("span", { class: "sep" }),
-  toolbarButton("User", "User & hak akses", () => usersDialog()),
-  toolbarButton("Proses", "Process list", () => processListDialog()),
-  toolbarButton("Variabel", "Variabel server", () => variablesDialog()),
+  tbBtn(icons.user, "Users & privileges", () => usersDialog()),
+  tbBtn(icons.process, "Process list", () => processListDialog()),
+  tbBtn(icons.variable, "Server variables", () => variablesDialog()),
   el("span", { class: "sep" }),
-  toolbarButton("EXPLAIN", "EXPLAIN & profiler", () => {
+  tbBtn(icons.explain, "EXPLAIN & profiler", () => {
     const sql = editor.activeSql().trim();
-    if (!sql) return toast("Tidak ada SQL di editor.", "err");
+    if (!sql) return toast("No SQL in the editor.", "err");
     void explainDialog(sql);
   }),
-  toolbarButton("Builder", "Query builder visual", () =>
-    builderDialog(state.databases, state.currentDb, (sql) => editor.setSql(sql)),
-  ),
-  toolbarButton("ERD", "Diagram ER", () => {
-    if (!state.currentDb) return toast("Pilih database dulu.", "err");
+  tbBtn(icons.builder, "Query builder", () => builderDialog(state.databases, state.currentDb, (s) => editor.setSql(s))),
+  tbBtn(icons.erd, "Diagram ER", () => {
+    if (!state.currentDb) return toast("Select a database first.", "err");
     void erdDialog(state.currentDb);
   }),
-  toolbarButton("Sinkron", "Bandingkan & sinkronkan schema/data", () =>
-    syncDialog(state.databases, state.connections, state.currentDb),
-  ),
-  toolbarButton("Jadwal", "Backup terjadwal", () => scheduleDialog(state.connections, state.currentDb)),
-  toolbarButton("Tentang", "Info aplikasi", () => about()),
+  tbBtn(icons.sync, "Compare & sync schema/data", () => syncDialog(state.databases, state.connections, state.currentDb)),
+  tbBtn(icons.clock, "Scheduled backups", () => scheduleDialog(state.connections, state.currentDb)),
+  el("span", { class: "sep" }),
+  dbCombo,
+  tbBtn(icons.refresh, "Reload database list", () => void refreshDatabases()),
+  tbBtn(icons.about, "About SQLsan", () => about()),
 ]);
 
+const connTabs = el("div", { class: "conn-tabs" });
+const connList = el("div", { class: "conn-list" });
+const filterInput = el("input", { type: "text", placeholder: "Filter (Ctrl+Shift+B)" }) as HTMLInputElement;
+filterInput.oninput = () => refreshTree(filterInput.value);
+const tree = el("div", { class: "tree" });
 const sidebar = el("aside", { class: "sidebar" }, [
-  el("div", { class: "panel-title", text: "Koneksi" }),
   connList,
-  el("div", { class: "panel-title", text: "Objek" }),
-  dbSelect,
+  el("div", { class: "filter-row" }, [el("span", { text: "Filter" }), filterInput]),
   tree,
 ]);
 
-const main = el("main", { class: "main" }, [editor.root, grid.root]);
-app.append(toolbar, el("div", { class: "body" }, [sidebar, main]), statusBar);
-
-editor.onRun = (sql) => {
-  void runSql(sql);
-};
-
-dbSelect.onchange = () => {
-  state.currentDb = dbSelect.value;
-  refreshTree();
-};
-
-grid.setHandlers({
-  onPage: () => void runCurrent(false),
+const editor = new SqlEditor();
+const grid = new ResultGrid({
+  onPage: (p) => void runCurrent(false, p),
   getEditable: () => !state.readOnly,
   database: "",
   table: "",
   keyColumns: [],
 });
 
-function setContext(db: string, table: string, keyColumns: string[]) {
-  grid.setHandlers({
-    onPage: (page) => void runCurrent(false, page),
-    getEditable: () => !state.readOnly,
-    database: db,
-    table,
-    keyColumns,
+const queryTabs = el("div", { class: "qtabs" });
+const resultTabs = el("div", { class: "rtabs" });
+const hintLine = el("div", {
+  class: "hint-line",
+  text: "Autocomplete: [Tab]->Next Tag, [Ctrl+Space]->List All Tags, [Ctrl+Enter]->List Matching Tags, [F9]->Run query",
+});
+
+const readOnlyCombo = el("select", { class: "combo", title: "Allow row editing?" }) as HTMLSelectElement;
+for (const [v, l] of [["readonly", "Read-Only"], ["edit", "Editable"]])
+  readOnlyCombo.append(el("option", { value: v, text: l }) as HTMLOptionElement);
+readOnlyCombo.onchange = () => {
+  grid.setEditable(readOnlyCombo.value === "edit");
+  setStatus(readOnlyCombo.value === "edit" ? "Grid is editable (primary key required)." : "Grid is read-only.");
+};
+
+const firstRow = el("input", { type: "number", class: "num", value: "1" }) as HTMLInputElement;
+const rowLimit = el("input", { type: "number", class: "num", value: "200" }) as HTMLInputElement;
+firstRow.onchange = () => void runCurrent(false, Math.max(1, Number(firstRow.value) || 1));
+rowLimit.onchange = () => {
+  grid.setPageSize(Math.max(1, Number(rowLimit.value) || 200));
+  void runCurrent(true);
+};
+
+const resultToolbar = el("div", { class: "result-toolbar" }, [
+  tbBtn(icons.refresh, "Re-run query", () => runCurrent(true)),
+  tbBtn(icons.export, "Export results", () => exportCurrent()),
+  tbBtn(icons.table, "Delete selected rows", () => grid.deleteSelected()),
+  el("span", { class: "sep" }),
+  readOnlyCombo,
+  el("label", {}, [el("input", { type: "checkbox", checked: "checked" }), el("span", { text: "Limit rows" })]),
+  el("label", {}, [el("span", { text: "First row" }), firstRow]),
+  el("label", {}, [el("span", { text: "of rows" }), rowLimit]),
+  el("span", { class: "sep" }),
+  tbBtn(icons.explain, "EXPLAIN & profiler", () => explainDialog(editor.activeSql())),
+  tbBtn(icons.sync, "Sync data of this table", () =>
+    dataSyncDialog(state.currentTable || "barang", state.currentDb, state.connections),
+  ),
+]);
+
+const topPane = el("div", { class: "pane pane-top" }, [queryTabs, hintLine, editor.root]);
+const bottomPane = el("div", { class: "pane pane-bottom" }, [resultTabs, resultToolbar, grid.root]);
+const main = el("main", { class: "main" }, [
+  el("div", { class: "split" }, [topPane, el("div", { class: "splitter" }), bottomPane]),
+]);
+
+const statusMessage = el("div", { class: "seg grow", text: "Siap." });
+const statusExec = el("div", { class: "seg", text: "Exec: 0 sec" });
+const statusTotal = el("div", { class: "seg", text: "Total: 0 sec" });
+const statusRows = el("div", { class: "seg", text: "0 row(s)" });
+const statusCursor = el("div", { class: "seg", text: "Ln 1, Col 1" });
+const statusConn = el("div", { class: "seg right", text: "Connections: 0" });
+const statusBar = el("div", { class: "statusbar" }, [
+  statusMessage,
+  statusExec,
+  statusTotal,
+  statusRows,
+  statusCursor,
+  statusConn,
+]);
+
+app.append(titlebar, menubar, toolbar, connTabs, el("div", { class: "body" }, [sidebar, main]), statusBar);
+
+function setStatus(text: string) {
+  statusMessage.textContent = text;
+}
+
+function updateTitle() {
+  const cfg = state.connections.find((c) => c.id === state.connectionId);
+  const who = state.connected
+    ? `${state.connectionName}/${state.currentDb || "-"} - ${cfg?.user ?? ""}@${cfg?.host ?? ""}`
+    : "not connected";
+  titleText.textContent = `SQLsan 0.1 - [${who}]`;
+  statusConn.textContent = `Connections: ${state.connected ? 1 : 0}`;
+}
+
+function renderQueryTabs() {
+  queryTabs.innerHTML = "";
+  const active = editor.activeTab();
+  const mk = (label: string, isActive: boolean, fn?: () => void) => {
+    const t = el("div", { class: `qtab${isActive ? " active" : ""}` });
+    t.append(el("span", { class: "ico", text: "▤" }), el("span", { text: label }));
+    if (fn) t.onclick = fn;
+    return t;
+  };
+  const first = editor.tabsList()[0];
+  queryTabs.append(mk(active ? active.title : "Query", true, first ? () => editor.activate(first.id) : undefined));
+  queryTabs.append(mk("Query Builder", false, () => builderDialog(state.databases, state.currentDb, (s) => editor.setSql(s))));
+  queryTabs.append(
+    mk("Schema Designer", false, () => designTableDialog(state.currentDb, state.currentTable || null, () => refreshTree())),
+  );
+  const add = el("button", { class: "qtab-add", text: "＋", title: "New query tab" });
+  add.onclick = () => {
+    editor.addTab(`Query ${editor.tabsList().length + 1}`);
+    renderQueryTabs();
+  };
+  queryTabs.append(add);
+}
+
+function renderResultTabs() {
+  resultTabs.innerHTML = "";
+  const items: [string, string, boolean][] = [
+    ["1", "Result", true],
+    ["2", "Profiler", true],
+    ["3", "Messages", true],
+    ["4", "Table Data", true],
+    ["5", "Info", false],
+    ["6", "History", true],
+  ];
+  for (const [num, label, enabled] of items) {
+    const t = el("div", { class: `rtab${label === "Result" ? " active" : ""}${enabled ? "" : " disabled"}` });
+    t.append(el("span", { class: "num", text: num }), el("span", { text: label }));
+    if (label === "Profiler") t.onclick = () => explainDialog(editor.activeSql());
+    if (label === "History") t.onclick = () => historyDialog();
+    if (label === "Table Data" && state.currentTable) t.onclick = () => void openTable(state.currentDb, state.currentTable);
+    if (label === "Messages")
+      t.onclick = () => modal({ title: "Messages", body: el("p", { text: statusMessage.textContent ?? "" }) });
+    resultTabs.append(t);
+  }
+}
+
+function renderConnTabs() {
+  connTabs.innerHTML = "";
+  const current = state.connections.find((c) => c.id === state.connectionId);
+  const tab = el("div", {
+    class: `conn-tab${state.connected ? " active" : ""}${current?.read_only ? " production" : ""}`,
   });
+  tab.append(el("span", { text: state.connected ? state.connectionName : "Not connected" }));
+  const x = el("button", { class: "x", text: "✕", title: "Disconnect" });
+  x.onclick = async (ev) => {
+    ev.stopPropagation();
+    if (!state.connected) return;
+    await api.disconnect();
+    state.connected = false;
+    state.databases = [];
+    tree.innerHTML = "";
+    dbCombo.innerHTML = "";
+    renderConnTabs();
+    updateTitle();
+    setStatus("Disconnected.");
+  };
+  tab.append(x);
+  tab.onclick = () => connectionDialog(current ?? null, refreshConnections);
+  connTabs.append(tab);
+  const add = el("button", { class: "conn-tab-add", text: "＋", title: "New connection" });
+  add.onclick = () => connectionDialog(null, refreshConnections);
+  connTabs.append(add);
+}
+
+editor.onRun = (sql) => void runSql(sql);
+editor.onTabsChanged = () => renderQueryTabs();
+
+function openMenu(name: string) {
+  document.querySelectorAll(".ctxmenu").forEach((n) => n.remove());
+  const menu = el("div", { class: "ctxmenu" });
+  const idx = menuNames.indexOf(name) + 1;
+  const rect = (document.querySelector(`.menubar button:nth-child(${idx})`) as HTMLElement)?.getBoundingClientRect();
+  if (rect) {
+    menu.style.left = `${rect.left}px`;
+    menu.style.top = `${rect.bottom}px`;
+  }
+  const item = (label: string, fn: () => void) => {
+    const b = el("button", { text: label });
+    b.onclick = () => {
+      menu.remove();
+      fn();
+    };
+    menu.append(b);
+  };
+  if (name === "File") {
+    item("New connection…", () => connectionDialog(null, refreshConnections));
+    item("Disconnect", async () => {
+      await api.disconnect();
+      state.connected = false;
+      renderConnTabs();
+      updateTitle();
+    });
+  } else if (name === "Edit") {
+    item("Rapikan SQL", () => editor.setSql(formatSql(editor.activeSql())));
+    item("Query history…", () => historyDialog());
+  } else if (name === "Favorites") {
+    item("Query history…", () => historyDialog());
+  } else if (name === "Database") {
+    item("Create table…", () => designTableDialog(state.currentDb, null, () => refreshTree()));
+    item("Backup database…", () => dumpDialog(state.databases));
+    item("Restore…", () => restoreDialog(() => refreshTree()));
+  } else if (name === "Table") {
+    item("Table designer…", () => designTableDialog(state.currentDb, state.currentTable || null, () => refreshTree()));
+    item("Export table…", () => void exportTable(state.currentDb, state.currentTable));
+    item("Import CSV…", () => importCsvDialog(state.databases, state.currentDb, state.currentTable));
+    item("Sync data of this table…", () =>
+      dataSyncDialog(state.currentTable || "barang", state.currentDb, state.connections),
+    );
+  } else if (name === "Others") {
+    item("User & hak akses…", () => usersDialog());
+    item("Process list…", () => processListDialog());
+    item("Server variables…", () => variablesDialog());
+  } else if (name === "Tools") {
+    item("EXPLAIN & profiler…", () => explainDialog(editor.activeSql()));
+    item("Query builder…", () => builderDialog(state.databases, state.currentDb, (s) => editor.setSql(s)));
+    item("Diagram ER…", () => erdDialog(state.currentDb));
+    item("Bandingkan schema…", () => syncDialog(state.databases, state.connections, state.currentDb));
+    item("Backup terjadwal…", () => scheduleDialog(state.connections, state.currentDb));
+  } else if (name === "Window") {
+    item("New query tab", () => {
+      editor.addTab(`Query ${editor.tabsList().length + 1}`);
+      renderQueryTabs();
+    });
+  } else {
+    item("About SQLsan", () => about());
+  }
+  document.body.append(menu);
+  const close = () => {
+    menu.remove();
+    document.removeEventListener("click", close);
+  };
+  setTimeout(() => document.addEventListener("click", close), 0);
 }
 
 async function refreshConnections() {
@@ -156,18 +399,18 @@ async function refreshConnections() {
     state.connections = await api.listConnections();
   } catch (e) {
     state.connections = [];
-    if (inTauri()) errorModal("Gagal memuat koneksi", e);
+    if (inTauri()) errorModal("Failed to load connections", e);
   }
+  renderConnTabs();
   renderConnectionList(
     connList,
     state.connections,
     (id) => void connect(id),
     (c) => connectionDialog(c, refreshConnections),
     async (c) => {
-      if (!(await confirmDialog("Hapus koneksi", `Hapus koneksi "${c.name}"? Password di Credential Manager ikut dihapus.`, true)))
-        return;
+      if (!(await confirmDialog("Delete connection", `Delete connection "${c.name}"?`, true))) return;
       await api.deleteConnection(c.id);
-      toast("Koneksi dihapus.");
+      toast("Connection deleted.");
       refreshConnections();
     },
   );
@@ -178,75 +421,118 @@ async function connect(id: string) {
   try {
     const res = await api.connect(id);
     state.databases = res.databases;
-    state.server = `${res.server.version}`;
-    state.readOnly = state.connections.find((c) => c.id === id)?.read_only ?? false;
+    state.server = res.server.version;
+    const cfg = state.connections.find((c) => c.id === id);
+    state.readOnly = cfg?.read_only ?? false;
     state.connectionId = id;
-    dbSelect.innerHTML = "";
-    for (const d of res.databases) {
-      dbSelect.append(el("option", { value: d.name, text: d.name }) as HTMLOptionElement);
-    }
-    const firstUser = res.databases.find((d) => !["information_schema", "performance_schema", "mysql", "sys"].includes(d.name));
+    state.connectionName = cfg?.name ?? "connection";
+    state.connected = true;
+    dbCombo.innerHTML = "";
+    for (const d of res.databases) dbCombo.append(el("option", { value: d.name, text: d.name }) as HTMLOptionElement);
+    const firstUser = res.databases.find(
+      (d) => !["information_schema", "performance_schema", "mysql", "sys"].includes(d.name),
+    );
     state.currentDb = firstUser?.name ?? res.databases[0]?.name ?? "";
-    dbSelect.value = state.currentDb;
+    dbCombo.value = state.currentDb;
     refreshTree();
-    setStatus(`Tersambung: ${res.server.version} · ${state.currentDb}`);
-    if (!editor.activeTab()) editor.addTab("query 1");
+    renderConnTabs();
+    updateTitle();
+    setStatus(`Connected to ${res.server.version}`);
+    if (!editor.activeTab()) editor.addTab("Query 1");
+    renderQueryTabs();
+    renderResultTabs();
   } catch (e) {
-    setStatus("Gagal menyambung.");
-    errorModal("Gagal menyambung", e);
+    setStatus("Connection failed.");
+    errorModal("Connection failed", e);
   }
 }
 
-function refreshTree() {
+async function refreshDatabases() {
+  try {
+    state.databases = await api.listDatabases();
+    dbCombo.innerHTML = "";
+    for (const d of state.databases) dbCombo.append(el("option", { value: d.name, text: d.name }) as HTMLOptionElement);
+    dbCombo.value = state.currentDb;
+    refreshTree();
+  } catch (e) {
+    errorModal("Failed to load databases", e);
+  }
+}
+
+function refreshTree(filter = "") {
   renderTree(tree, state.databases.map((d) => d.name), {
     openTable: (db, table) => void openTable(db, table),
     showDdl: (db, name, kind) => void showDdl(db, name, kind),
-    designTable: (db, table) => void designTableDialog(db, table, () => refreshTree()),
+    designTable: (db, table) => designTableDialog(db, table, () => refreshTree()),
     exportTable: (db, table) => void exportTable(db, table),
     importCsv: (db, table) => importCsvDialog(state.databases, db, table),
   });
+  if (filter.trim()) {
+    const q = filter.toLowerCase();
+    for (const row of Array.from(tree.querySelectorAll(".tree-row.db"))) {
+      const name = (row.textContent ?? "").toLowerCase();
+      (row as HTMLElement).style.display = name.includes(q) ? "flex" : "none";
+    }
+  }
 }
 
 async function openTable(db: string, table: string) {
   state.currentDb = db;
   state.currentTable = table;
+  dbCombo.value = db;
+  updateTitle();
   editor.addTab(table, `SELECT * FROM \`${db}\`.\`${table}\` LIMIT 200;`);
+  renderQueryTabs();
   await runSql(`SELECT * FROM \`${db}\`.\`${table}\` LIMIT 200;`, db, table);
 }
 
 async function runSql(sql: string, db?: string, table?: string) {
   const reasons = needsConfirmation(sql);
   if (reasons.length) {
-    if (!(await confirmDialog("Konfirmasi pernyataan berbahaya", reasons.join("\n") + "\n\n" + sql, true))) return;
+    if (!(await confirmDialog("Confirm destructive statement", reasons.join("\n") + "\n\n" + sql, true))) return;
   }
   const targetDb = db ?? state.currentDb;
   const targetTable = table ?? state.currentTable;
+  const started = performance.now();
   try {
-    if (targetDb) await api.sessionInfo();
     const rs = await api.runQuery(sql, 1, grid.getPageSize(), 20000, reasons.length > 0);
     const keys = targetTable && targetDb ? await api.keyColumns(targetDb, targetTable) : [];
-    setContext(targetDb, targetTable, keys);
+    grid.setHandlers({
+      onPage: (p) => void runCurrent(false, p),
+      getEditable: () => !state.readOnly,
+      database: targetDb,
+      table: targetTable,
+      keyColumns: keys,
+    });
     grid.setPage(1);
     grid.setResult(rs);
-    addEntry(state.connectionId || "tanpa-koneksi", { sql, at: Date.now(), ok: true, ms: rs.elapsed_ms });
-    setStatus(`${rs.rows.length} baris · ${rs.elapsed_ms} ms${rs.truncated ? " · dipotong" : ""}`);
+    firstRow.value = "1";
+    addEntry(state.connectionId || "no-connection", { sql, at: Date.now(), ok: true, ms: rs.elapsed_ms });
+    const total = performance.now() - started;
+    statusExec.textContent = `Exec: ${(rs.elapsed_ms / 1000).toFixed(3)} sec`;
+    statusTotal.textContent = `Total: ${(total / 1000).toFixed(3)} sec`;
+    statusRows.textContent = `${rs.rows.length} row(s)${rs.truncated ? " (dipotong)" : ""}`;
+    setStatus("Query batch completed successfully");
+    renderResultTabs();
   } catch (e) {
-    setStatus("Query gagal.");
-    errorModal("Query gagal", e);
+    setStatus("Query failed.");
+    statusRows.textContent = "0 row(s)";
+    errorModal("Query failed", e);
   }
 }
 
 async function runCurrent(resetPage: boolean, page?: number) {
   const sql = editor.activeSql().trim();
-  if (!sql) return toast("Editor kosong.", "err");
+  if (!sql) return toast("Editor is empty.", "err");
   if (!resetPage && page) {
     try {
       const rs = await api.runQuery(sql, page, grid.getPageSize(), 20000, true);
       grid.setPage(page);
       grid.setResult(rs);
-      setStatus(`halaman ${page} · ${rs.rows.length} baris`);
+      firstRow.value = String(page);
+      setStatus(`page ${page} · ${rs.rows.length} rows`);
     } catch (e) {
-      errorModal("Query gagal", e);
+      errorModal("Query failed", e);
     }
     return;
   }
@@ -254,13 +540,14 @@ async function runCurrent(resetPage: boolean, page?: number) {
 }
 
 async function exportTable(db: string, table: string) {
+  if (!db || !table) return toast("Select a table first.", "err");
   await runSql(`SELECT * FROM \`${db}\`.\`${table}\` LIMIT 20000;`, db, table);
   await exportCurrent();
 }
 
 async function exportCurrent() {
   const sql = grid.currentSql() || editor.activeSql();
-  if (!sql.trim()) return toast("Tidak ada hasil untuk diekspor.", "err");
+  if (!sql.trim()) return toast("No results to export.", "err");
   const fmt = el("select") as HTMLSelectElement;
   for (const [v, l] of [
     ["csv", "CSV"],
@@ -269,20 +556,20 @@ async function exportCurrent() {
   ])
     fmt.append(el("option", { value: v, text: l }) as HTMLOptionElement);
   modal({
-    title: "Ekspor hasil",
+    title: "Export results",
     body: el("div", { class: "form" }, [
       el("label", { class: "field" }, [el("span", { text: "Format" }), fmt]),
-      el("p", { class: "hint", text: "File ditulis langsung dari hasil query (streaming, tidak menahan semua baris di memori)." }),
+      el("p", { class: "hint", text: "The file is written straight from the query result (streaming)." }),
     ]),
     buttons: [
-      { label: "Batal" },
+      { label: "Cancel" },
       {
-        label: "Pilih file & ekspor",
+        label: "Choose file & export",
         primary: true,
         onClick: async () => {
           const { save } = await import("@tauri-apps/plugin-dialog");
           const ext = fmt.value === "csv" ? "csv" : fmt.value === "json" ? "json" : "sql";
-          const path = await save({ defaultPath: `hasil.${ext}` });
+          const path = await save({ defaultPath: `result.${ext}` });
           if (!path) return;
           try {
             const st = await api.exportQuery(path, {
@@ -293,9 +580,10 @@ async function exportCurrent() {
               csv_header: true,
               batch_rows: 200,
             });
-            toast(`Ekspor selesai: ${st.rows} baris, ${(st.bytes / 1024).toFixed(1)} KB.`);
+            toast(`Export finished: ${st.rows} rows, ${(st.bytes / 1024).toFixed(1)} KB.`);
+            setStatus(`Export finished: ${st.rows} rows.`);
           } catch (e) {
-            errorModal("Ekspor gagal", e);
+            errorModal("Export failed", e);
           }
         },
       },
@@ -305,8 +593,8 @@ async function exportCurrent() {
 
 function historyDialog() {
   const host = el("div", { class: "rows" });
-  const entries = listEntries(state.connectionId || "tanpa-koneksi");
-  if (!entries.length) host.append(el("p", { class: "hint", text: "Belum ada riwayat untuk koneksi ini." }));
+  const entries = listEntries(state.connectionId || "no-connection");
+  if (!entries.length) host.append(el("p", { class: "hint", text: "No history for this connection yet." }));
   for (const e of entries) {
     const r = el("div", { class: "drow" });
     const btn = el("button", { text: new Date(e.at).toLocaleString("id-ID") });
@@ -316,23 +604,23 @@ function historyDialog() {
     };
     r.append(
       btn,
-      el("span", { class: "mono", text: e.sql.replace(/\s+/g, " ").slice(0, 90) }),
+      el("span", { class: "mono", text: e.sql.replace(/\s+/g, " ").slice(0, 80) }),
       el("span", { class: "hint", text: `${e.ms} ms` }),
     );
     host.append(r);
   }
   modal({
-    title: "Riwayat query",
+    title: "History",
     wide: true,
     body: host,
     buttons: [
-      { label: "Tutup" },
+      { label: "Close" },
       {
-        label: "Hapus riwayat",
+        label: "Clear history",
         onClick: async () => {
-          if (!(await confirmDialog("Hapus riwayat", "Hapus seluruh riwayat koneksi ini?", true))) return false;
-          clearHistory(state.connectionId || "tanpa-koneksi");
-          toast("Riwayat dihapus.");
+          if (!(await confirmDialog("Clear history", "Clear all history for this connection?", true))) return false;
+          clearHistory(state.connectionId || "no-connection");
+          toast("History cleared.");
           return true;
         },
       },
@@ -348,31 +636,46 @@ async function about() {
     /* mode pratinjau */
   }
   modal({
-    title: "Tentang SQLsan",
+    title: "About SQLsan",
     body: el("div", { class: "form" }, [
-      el("p", { text: `SQLsan ${info.version} · lisensi MIT` }),
+      el("p", { text: `SQLsan ${info.version} - lisensi MIT` }),
       el("p", { class: "hint", text: `Sistem: ${info.os}` }),
       el("p", { class: "hint", text: `Data: ${info.data_dir}` }),
       el("p", { class: "hint", text: `Konfigurasi: ${info.config_path}` }),
       el("p", {
         class: "hint",
-        text: "Status fitur (teruji / belum) ada di README. Tidak ada tombol yang belum tersambung ke backend.",
+        text: "Layout follows the public reference in docs/ui-sqlyog-reference.md. No SQLyog branded assets are used.",
       }),
     ]),
-    buttons: [{ label: "Tutup" }],
+    buttons: [{ label: "Close" }],
   });
 }
 
-// pintasan papan ketik global
+document.addEventListener("selectionchange", () => {
+  const sel = window.getSelection();
+  if (!sel || !sel.anchorNode) return;
+  const hostEl = (sel.anchorNode.nodeType === 1 ? (sel.anchorNode as HTMLElement) : sel.anchorNode.parentElement)?.closest(
+    ".cm-content",
+  );
+  if (!hostEl) return;
+  const text = hostEl.textContent ?? "";
+  const before = text.slice(0, sel.anchorOffset);
+  const line = before.split("\n").length;
+  const col = sel.anchorOffset - before.lastIndexOf("\n");
+  statusCursor.textContent = `Ln ${line}, Col ${col}`;
+});
+
 window.addEventListener("keydown", (ev) => {
   if (ev.key === "F9") {
     ev.preventDefault();
     void runCurrent(true);
   }
-  if (ev.key === "Delete" && document.activeElement?.classList.contains("grid-cell")) {
-    void grid.deleteSelected();
-  }
+  if (ev.key === "Delete" && document.activeElement?.classList.contains("grid-cell")) void grid.deleteSelected();
 });
 
 void refreshConnections();
-setStatus(inTauri() ? "Siap. Pilih koneksi untuk mulai." : "Mode pratinjau tanpa backend.");
+renderConnTabs();
+renderResultTabs();
+renderQueryTabs();
+updateTitle();
+setStatus(inTauri() ? "Ready. Choose a connection to start." : "Preview mode without backend.");

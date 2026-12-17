@@ -126,7 +126,7 @@ pub async fn variables(session: &Session, global: bool) -> DbResult<Vec<ServerVa
 
 pub fn set_variable_sql(name: &str, value: &str, global: bool) -> DbResult<String> {
     if !crate::sqltext::is_simple_ident(name) {
-        return Err(DbError::Msg(format!("nama variabel tidak valid: {}", name)));
+        return Err(DbError::Msg(format!("invalid variable name: {}", name)));
     }
     // Variabel numerik dan ON/OFF harus dikirim tanpa tanda kutip; MySQL 8
     // menolak string untuk variabel bertipe angka.

@@ -209,7 +209,7 @@ export function inTauri(): boolean {
 async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   if (!inTauri()) {
     throw new Error(
-      "Backend SQLsan tidak tersambung. Jalankan aplikasi desktop (tauri dev / installer), bukan halaman browser biasa.",
+      "The SQLsan backend is not attached. Run the desktop app (tauri dev / installer), not a plain browser page.",
     );
   }
   return (await invoke(cmd, args ?? {})) as T;

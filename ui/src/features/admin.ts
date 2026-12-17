@@ -5,7 +5,7 @@ import { confirmDialog, el, errorModal, modal, promptDialog, toast } from "../di
 export async function usersDialog() {
   const list = el("div", { class: "rows" });
   const grants = el("pre", { class: "code" });
-  grants.textContent = "Pilih user untuk melihat hak akses.";
+  grants.textContent = "Select a user to see grants.";
   const load = async () => {
     list.innerHTML = "";
     try {
@@ -28,10 +28,10 @@ export async function usersDialog() {
   };
   void load();
   const newUser = async () => {
-    const name = await promptDialog("User baru", "Nama user", "");
+    const name = await promptDialog("New user", "User name", "");
     if (!name) return;
-    const host = (await promptDialog("User baru", "Host (mis. % atau localhost)", "%")) ?? "%";
-    const pw = await promptDialog("User baru", "Password", "");
+    const host = (await promptDialog("New user", "Host (e.g. % or localhost)", "%")) ?? "%";
+    const pw = await promptDialog("New user", "Password", "");
     if (pw === null) return;
     const q = (s: string) => s.replace(/'/g, "''");
     const sql = `CREATE USER '${q(name)}'@'${q(host)}' IDENTIFIED BY '${q(pw)}';`;
@@ -41,14 +41,14 @@ export async function usersDialog() {
       toast("User dibuat.");
       void load();
     } catch (e) {
-      errorModal("Gagal membuat user", e);
+      errorModal("Failed to create user", e);
     }
   };
   modal({
     title: "User & hak akses",
     wide: true,
     body: el("div", { class: "split" }, [list, grants]),
-    buttons: [{ label: "Tutup" }, { label: "＋ User baru", onClick: newUser }],
+    buttons: [{ label: "Close" }, { label: "＋ New user", onClick: newUser }],
   });
 }
 
@@ -68,15 +68,15 @@ export async function processListDialog() {
           el("span", { class: "mono", text: p.info.slice(0, 80) }),
         );
         if (p.info) {
-          const kill = el("button", { class: "icon", text: "⛔", title: "KILL koneksi ini" });
+          const kill = el("button", { class: "icon", text: "⛔", title: "KILL this connection" });
           kill.onclick = async () => {
-            if (!(await confirmDialog("Hentikan proses", `KILL ${p.id} (${p.user})?`, true))) return;
+            if (!(await confirmDialog("Kill process", `KILL ${p.id} (${p.user})?`, true))) return;
             try {
               await api.killProcess(p.id);
-              toast(`Proses ${p.id} dihentikan.`);
+              toast(`Process ${p.id} killed.`);
               void load();
             } catch (e) {
-              errorModal("Gagal menghentikan proses", e);
+              errorModal("Failed to kill process", e);
             }
           };
           r.append(kill);
@@ -92,7 +92,7 @@ export async function processListDialog() {
     title: "Process list",
     wide: true,
     body: host,
-    buttons: [{ label: "Tutup" }, { label: "Muat ulang", onClick: () => void load() }],
+    buttons: [{ label: "Close" }, { label: "Reload", onClick: () => void load() }],
   });
 }
 
@@ -108,14 +108,14 @@ export async function variablesDialog() {
       const r = el("div", { class: "drow" });
       r.append(el("span", { class: "mono", text: v.name }), el("span", { class: "mono", text: v.value }));
       r.onclick = async () => {
-        const val = await promptDialog(`Ubah ${v.name}`, "Nilai baru", v.value);
+        const val = await promptDialog(`Change ${v.name}`, "New value", v.value);
         if (val === null) return;
         try {
           await api.setVariable(v.name, val, global.checked);
           toast(`${v.name} diubah.`);
           await load();
         } catch (e) {
-          errorModal("Gagal mengubah variabel", e);
+          errorModal("Failed to change variable", e);
         }
       };
       host.append(r);
@@ -134,7 +134,7 @@ export async function variablesDialog() {
   search.oninput = render;
   await load();
   modal({
-    title: "Variabel server",
+    title: "Server variables",
     wide: true,
     body: el("div", {}, [
       el("div", { class: "toolbar" }, [
@@ -143,6 +143,6 @@ export async function variablesDialog() {
       ]),
       host,
     ]),
-    buttons: [{ label: "Tutup" }],
+    buttons: [{ label: "Close" }],
   });
 }

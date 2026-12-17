@@ -128,12 +128,12 @@ export function needsConfirmation(sql: string): string[] {
   for (const stmt of stripped.split(";")) {
     const t = stmt.trim().toUpperCase();
     if (!t) continue;
-    if (t.startsWith("DROP")) reasons.push("DROP menghapus objek secara permanen");
-    else if (t.startsWith("TRUNCATE")) reasons.push("TRUNCATE mengosongkan seluruh tabel");
+    if (t.startsWith("DROP")) reasons.push("DROP removes objects permanently");
+    else if (t.startsWith("TRUNCATE")) reasons.push("TRUNCATE empties the whole table");
     else if (t.startsWith("DELETE") && !/\bWHERE\b/.test(t))
-      reasons.push("DELETE tanpa WHERE menghapus semua baris");
+      reasons.push("DELETE without WHERE removes every row");
     else if (t.startsWith("UPDATE") && !/\bWHERE\b/.test(t))
-      reasons.push("UPDATE tanpa WHERE mengubah semua baris");
+      reasons.push("UPDATE without WHERE changes every row");
   }
   return Array.from(new Set(reasons));
 }

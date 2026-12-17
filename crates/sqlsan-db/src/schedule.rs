@@ -154,7 +154,7 @@ fn data_dir() -> PathBuf {
 /// Nama file backup unik; tambahkan sufiks bila sudah ada.
 pub fn unique_path(dir: &str, name: &str) -> DbResult<PathBuf> {
     if dir.trim().is_empty() {
-        return Err(DbError::Msg("Folder backup belum dipilih".into()));
+        return Err(DbError::Msg("Backup folder is not set".into()));
     }
     let base = PathBuf::from(dir);
     std::fs::create_dir_all(&base)?;

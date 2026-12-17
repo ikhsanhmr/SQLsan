@@ -38,13 +38,13 @@ fn ident_list(cols: &[(String, Cell)]) -> String {
 /// SQL pratinjau (literal sudah di-escape) yang ditampilkan sebelum disimpan.
 pub fn preview_sql(edit: &RowEdit) -> DbResult<String> {
     if edit.table.trim().is_empty() {
-        return Err(DbError::Msg("Tabel belum dipilih".into()));
+        return Err(DbError::Msg("No table selected".into()));
     }
     let target = qualify(&edit.database, &edit.table);
     match edit.kind {
         EditKind::Insert => {
             if edit.values.is_empty() {
-                return Err(DbError::Msg("Tidak ada kolom yang diisi".into()));
+                return Err(DbError::Msg("No column values given".into()));
             }
             let cols = ident_list(&edit.values);
             let vals = edit
@@ -58,11 +58,11 @@ pub fn preview_sql(edit: &RowEdit) -> DbResult<String> {
         EditKind::Update => {
             if edit.key.is_empty() {
                 return Err(DbError::Denied(
-                    "tabel tanpa primary/unique key tidak boleh diedit".into(),
+                    "a table without a primary/unique key cannot be edited".into(),
                 ));
             }
             if edit.values.is_empty() {
-                return Err(DbError::Msg("Tidak ada perubahan nilai".into()));
+                return Err(DbError::Msg("No value changes".into()));
             }
             let sets = edit
                 .values
@@ -76,7 +76,7 @@ pub fn preview_sql(edit: &RowEdit) -> DbResult<String> {
         EditKind::Delete => {
             if edit.key.is_empty() {
                 return Err(DbError::Denied(
-                    "tabel tanpa primary/unique key tidak boleh dihapus barisnya".into(),
+                    "rows cannot be deleted from a table without a primary/unique key".into(),
                 ));
             }
             Ok(format!("DELETE FROM {} WHERE {};", target, where_clause(&edit.key)))
@@ -105,7 +105,7 @@ pub async fn apply(session: &Session, edit: &RowEdit) -> DbResult<u64> {
         let keys = introspect::key_columns(session, &edit.database, &edit.table).await?;
         if keys.is_empty() {
             return Err(DbError::Denied(format!(
-                "tabel {} tidak punya primary/unique key, edit baris dinonaktifkan",
+                "table {} has no primary/unique key, row editing disabled",
                 edit.table
             )));
         }
@@ -113,7 +113,7 @@ pub async fn apply(session: &Session, edit: &RowEdit) -> DbResult<u64> {
         for k in &keys {
             if !provided.contains(&k) {
                 return Err(DbError::Denied(format!(
-                    "nilai kunci {} tidak dikirim, perubahan dibatalkan",
+                    "key value {} was not sent, change cancelled",
                     k
                 )));
             }
@@ -134,7 +134,7 @@ pub async fn apply_batch(session: &Session, edits: &[RowEdit]) -> DbResult<Vec<S
     for s in &scripts {
         if let Err(e) = sqlx::raw_sql(s).execute(&mut *conn).await {
             let _ = sqlx::raw_sql("ROLLBACK").execute(&mut *conn).await;
-            return Err(DbError::Msg(format!("dibatalkan (rollback): {}", e)));
+            return Err(DbError::Msg(format!("cancelled (rolled back): {}", e)));
         }
     }
     sqlx::raw_sql("COMMIT").execute(&mut *conn).await?;

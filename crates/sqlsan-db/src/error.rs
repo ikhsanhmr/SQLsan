@@ -18,9 +18,9 @@ impl fmt::Display for DbError {
             DbError::Sqlx(e) => write!(f, "{}", describe_sqlx(e)),
             DbError::Msg(m) => write!(f, "{}", m),
             DbError::Denied(m) => write!(f, "ditolak: {}", m),
-            DbError::Io(e) => write!(f, "kesalahan file: {}", e),
-            DbError::Json(e) => write!(f, "kesalahan JSON: {}", e),
-            DbError::Unsupported(m) => write!(f, "tidak didukung: {}", m),
+            DbError::Io(e) => write!(f, "file error: {}", e),
+            DbError::Json(e) => write!(f, "JSON error: {}", e),
+            DbError::Unsupported(m) => write!(f, "not supported: {}", m),
         }
     }
 }
@@ -63,10 +63,10 @@ fn describe_sqlx(e: &sqlx::Error) -> String {
         return s;
     }
     match e {
-        sqlx::Error::RowNotFound => "baris tidak ditemukan".to_string(),
-        sqlx::Error::PoolTimedOut => "koneksi habis waktu (pool timeout)".to_string(),
-        sqlx::Error::Io(io) => format!("koneksi gagal: {}", io),
-        sqlx::Error::Tls(t) => format!("TLS gagal: {}", t),
+        sqlx::Error::RowNotFound => "row not found".to_string(),
+        sqlx::Error::PoolTimedOut => "connection timed out (pool timeout)".to_string(),
+        sqlx::Error::Io(io) => format!("connection failed: {}", io),
+        sqlx::Error::Tls(t) => format!("TLS failed: {}", t),
         other => other.to_string(),
     }
 }

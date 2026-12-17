@@ -6,14 +6,14 @@ import { buildErd, erdSize } from "../lib";
 
 export async function explainDialog(sql: string) {
   const pre = el("pre", { class: "code" });
-  pre.textContent = "Memuat…";
+  pre.textContent = "Loading…";
   const timing = el("p", { class: "hint" });
   const load = async (mode: "explain" | "analyze" | "profile") => {
-    pre.textContent = "Memuat…";
+    pre.textContent = "Loading…";
     try {
       if (mode === "profile") {
         const { timing: t } = await api.profile(sql, 5000);
-        timing.textContent = `Baris pertama ${t.first_row_ms} ms · total ${t.total_ms} ms · ${t.rows} baris`;
+        timing.textContent = `First row ${t.first_row_ms} ms · total ${t.total_ms} ms · ${t.rows} rows`;
         pre.textContent = (await api.explain(sql)).body;
       } else {
         const r = mode === "explain" ? await api.explain(sql) : await api.analyze(sql);
@@ -30,10 +30,10 @@ export async function explainDialog(sql: string) {
     wide: true,
     body: el("div", {}, [timing, pre]),
     buttons: [
-      { label: "Tutup" },
+      { label: "Close" },
       { label: "EXPLAIN", onClick: () => void load("explain") },
       { label: "ANALYZE", onClick: () => void load("analyze") },
-      { label: "Ukur waktu", primary: true, onClick: () => void load("profile") },
+      { label: "Measure time", primary: true, onClick: () => void load("profile") },
     ],
   });
 }
@@ -42,18 +42,18 @@ export function builderDialog(databases: DatabaseInfo[], db: string, onSql: (sql
   const dbSel = el("select") as HTMLSelectElement;
   for (const d of databases) dbSel.append(el("option", { value: d.name, text: d.name }) as HTMLOptionElement);
   dbSel.value = db;
-  const table = el("input", { type: "text", placeholder: "nama tabel" }) as HTMLInputElement;
-  const columns = el("input", { type: "text", placeholder: "kolom1,kolom2 (kosong = *)" }) as HTMLInputElement;
-  const filterCol = el("input", { type: "text", placeholder: "kolom filter" }) as HTMLInputElement;
+  const table = el("input", { type: "text", placeholder: "table name" }) as HTMLInputElement;
+  const columns = el("input", { type: "text", placeholder: "col1,col2 (empty = *)" }) as HTMLInputElement;
+  const filterCol = el("input", { type: "text", placeholder: "filter column" }) as HTMLInputElement;
   const filterOp = el("select") as HTMLSelectElement;
   for (const [v, l] of [
-    ["eq", "sama dengan"], ["ne", "tidak sama"], ["gt", "lebih besar"], ["gte", ">="],
-    ["lt", "<"], ["lte", "<="], ["like", "mengandung"], ["in", "salah satu"],
-    ["is_null", "NULL"], ["is_not_null", "tidak NULL"],
+    ["eq", "equals"], ["ne", "not equal"], ["gt", "greater than"], ["gte", ">="],
+    ["lt", "<"], ["lte", "<="], ["like", "contains"], ["in", "one of"],
+    ["is_null", "NULL"], ["is_not_null", "not NULL"],
   ]) filterOp.append(el("option", { value: v, text: l }) as HTMLOptionElement);
-  const filterVal = el("input", { type: "text", placeholder: "nilai" }) as HTMLInputElement;
+  const filterVal = el("input", { type: "text", placeholder: "value" }) as HTMLInputElement;
   const raw = el("input", { type: "checkbox" }) as HTMLInputElement;
-  const order = el("input", { type: "text", placeholder: "urutkan kolom" }) as HTMLInputElement;
+  const order = el("input", { type: "text", placeholder: "order by column" }) as HTMLInputElement;
   const desc = el("input", { type: "checkbox" }) as HTMLInputElement;
   const limit = el("input", { type: "number", value: "100" }) as HTMLInputElement;
   modal({
@@ -61,18 +61,18 @@ export function builderDialog(databases: DatabaseInfo[], db: string, onSql: (sql
     wide: true,
     body: el("div", { class: "form" }, [
       el("label", { class: "field" }, [el("span", { text: "Database" }), dbSel]),
-      el("label", { class: "field" }, [el("span", { text: "Tabel" }), table]),
-      el("label", { class: "field" }, [el("span", { text: "Kolom" }), columns]),
+      el("label", { class: "field" }, [el("span", { text: "Table" }), table]),
+      el("label", { class: "field" }, [el("span", { text: "Columns" }), columns]),
       el("div", { class: "toolbar" }, [filterCol, filterOp, filterVal]),
-      el("label", { class: "check" }, [raw, el("span", { text: "Nilai mentah (angka/fungsi)" })]),
-      el("label", { class: "field" }, [el("span", { text: "Urutkan" }), order]),
+      el("label", { class: "check" }, [raw, el("span", { text: "Raw value (number/function)" })]),
+      el("label", { class: "field" }, [el("span", { text: "Order by" }), order]),
       el("label", { class: "check" }, [desc, el("span", { text: "Menurun" })]),
       el("label", { class: "field" }, [el("span", { text: "LIMIT" }), limit]),
     ]),
     buttons: [
-      { label: "Batal" },
+      { label: "Cancel" },
       {
-        label: "Buat SQL",
+        label: "Build SQL",
         primary: true,
         onClick: async () => {
           const spec: QuerySpec = {
@@ -91,7 +91,7 @@ export function builderDialog(databases: DatabaseInfo[], db: string, onSql: (sql
           try {
             onSql(await api.buildQuery(spec));
           } catch (e) {
-            errorModal("Gagal membuat SQL", e);
+            errorModal("Failed to build SQL", e);
           }
         },
       },
@@ -149,9 +149,9 @@ export async function erdDialog(db: string) {
     }
     const wrap = el("div", { class: "erd-wrap" });
     wrap.append(svg);
-    modal({ title: `Diagram ER · ${db} (${nodes.length} tabel, ${edges.length} relasi)`, body: wrap, wide: true });
+    modal({ title: `ER diagram · ${db} (${nodes.length} tables, ${edges.length} relations)`, body: wrap, wide: true });
   } catch (e) {
-    errorModal("Gagal membuat diagram", e);
+    errorModal("Failed to build diagram", e);
   }
 }
 
@@ -164,11 +164,11 @@ export async function syncDialog(
   for (const d of databases) src.append(el("option", { value: d.name, text: d.name }) as HTMLOptionElement);
   src.value = sourceDb;
   const connSel = el("select") as HTMLSelectElement;
-  connSel.append(el("option", { value: "", text: "koneksi ini (database lain)" }) as HTMLOptionElement);
-  for (const c of connections) connSel.append(el("option", { value: c.id, text: `koneksi: ${c.name}` }) as HTMLOptionElement);
-  const targetDb = el("input", { type: "text", placeholder: "database target" }) as HTMLInputElement;
+  connSel.append(el("option", { value: "", text: "this connection (other database)" }) as HTMLOptionElement);
+  for (const c of connections) connSel.append(el("option", { value: c.id, text: `connection: ${c.name}` }) as HTMLOptionElement);
+  const targetDb = el("input", { type: "text", placeholder: "target database" }) as HTMLInputElement;
   const out = el("pre", { class: "code" });
-  out.textContent = "Belum ada perbandingan.";
+  out.textContent = "No comparison yet.";
   const summary = el("p", { class: "hint" });
   let lastScript = "";
   let lastTargetConn: string | null = null;
@@ -186,7 +186,7 @@ export async function syncDialog(
           t.index_changes.length ||
           t.fk_changes.length,
       );
-      summary.textContent = `${changed.length} tabel berbeda dari ${diff.tables.length} tabel.`;
+      summary.textContent = `${changed.length} tables differ out of ${diff.tables.length} tables.`;
       lastScript = await api.schemaSyncScript(src.value, targetDb.value.trim(), conn);
       lastTargetConn = conn;
       out.textContent = lastScript;
@@ -199,30 +199,30 @@ export async function syncDialog(
     title: "Bandingkan & sinkronkan schema",
     wide: true,
     body: el("div", { class: "form" }, [
-      el("label", { class: "field" }, [el("span", { text: "Database sumber" }), src]),
-      el("label", { class: "field" }, [el("span", { text: "Koneksi target" }), connSel]),
-      el("label", { class: "field" }, [el("span", { text: "Database target" }), targetDb]),
+      el("label", { class: "field" }, [el("span", { text: "Source database" }), src]),
+      el("label", { class: "field" }, [el("span", { text: "Target connection" }), connSel]),
+      el("label", { class: "field" }, [el("span", { text: "Target database" }), targetDb]),
       summary,
       out,
-      el("p", { class: "hint", text: "Script selalu ditampilkan dulu; tidak ada yang dijalankan otomatis." }),
+      el("p", { class: "hint", text: "The script is always shown first; nothing runs automatically." }),
     ]),
     buttons: [
-      { label: "Tutup" },
-      { label: "Bandingkan", onClick: () => void doCompare() },
+      { label: "Close" },
+      { label: "Compare", onClick: () => void doCompare() },
       {
-        label: "Jalankan script ini",
+        label: "Run this script",
         primary: true,
         onClick: async () => {
           if (!lastScript.trim()) {
             toast("Bandingkan dulu.", "err");
             return false;
           }
-          if (!(await confirmDialog("Jalankan sinkronisasi", lastScript, true))) return false;
+          if (!(await confirmDialog("Run sync", lastScript, true))) return false;
           try {
             const n = await api.applySyncScript(lastScript, lastTargetConn);
-            toast(`${n} pernyataan dijalankan.`);
+            toast(`${n} statements executed.`);
           } catch (e) {
-            errorModal("Sinkronisasi gagal", e);
+            errorModal("Sync failed", e);
           }
           return true;
         },
@@ -233,7 +233,7 @@ export async function syncDialog(
 
 export async function dataSyncDialog(table: string, db: string, connections: { id: string; name: string }[]) {
   const connSel = el("select") as HTMLSelectElement;
-  connSel.append(el("option", { value: "", text: "koneksi ini" }) as HTMLOptionElement);
+  connSel.append(el("option", { value: "", text: "this connection" }) as HTMLOptionElement);
   for (const c of connections) connSel.append(el("option", { value: c.id, text: c.name }) as HTMLOptionElement);
   const targetDb = el("input", { type: "text", value: db }) as HTMLInputElement;
   const out = el("pre", { class: "code" });
@@ -241,29 +241,29 @@ export async function dataSyncDialog(table: string, db: string, connections: { i
   let script = "";
   let targetConn: string | null = null;
   modal({
-    title: `Sinkronkan data tabel ${table}`,
+    title: `Sync table data ${table}`,
     wide: true,
     body: el("div", { class: "form" }, [
-      el("label", { class: "field" }, [el("span", { text: "Koneksi target" }), connSel]),
-      el("label", { class: "field" }, [el("span", { text: "Database target" }), targetDb]),
+      el("label", { class: "field" }, [el("span", { text: "Target connection" }), connSel]),
+      el("label", { class: "field" }, [el("span", { text: "Target database" }), targetDb]),
       out,
-      el("p", { class: "hint", text: "Tabel harus punya primary/unique key. Script ditampilkan dulu." }),
+      el("p", { class: "hint", text: "The table needs a primary/unique key. The script is shown first." }),
     ]),
     buttons: [
-      { label: "Tutup" },
+      { label: "Close" },
       {
-        label: "Bandingkan",
+        label: "Compare",
         onClick: async () => {
           try {
             targetConn = connSel.value || null;
             const dd = await api.compareData(table, db, targetDb.value.trim(), targetConn, 20000);
             script = dd.script;
             out.textContent =
-              `Baris dibandingkan: ${dd.rows_compared}\n` +
-              `Hanya di sumber: ${dd.only_in_source.length}\n` +
-              `Hanya di target: ${dd.only_in_target.length}\n` +
+              `Rows compared: ${dd.rows_compared}\n` +
+              `Only in source: ${dd.only_in_source.length}\n` +
+              `Only in target: ${dd.only_in_target.length}\n` +
               `Berbeda: ${dd.different.length}\n` +
-              (dd.truncated ? "(hasil dipotong)\n" : "") +
+              (dd.truncated ? "(result truncated)\n" : "") +
               `\n${dd.script}`;
           } catch (e) {
             out.textContent = String(e);
@@ -272,19 +272,19 @@ export async function dataSyncDialog(table: string, db: string, connections: { i
         },
       },
       {
-        label: "Jalankan",
+        label: "Run",
         primary: true,
         onClick: async () => {
           if (!script.trim()) {
             toast("Bandingkan dulu.", "err");
             return false;
           }
-          if (!(await confirmDialog("Jalankan sinkronisasi data", script, true))) return false;
+          if (!(await confirmDialog("Run data sync", script, true))) return false;
           try {
             await api.applySyncScript(script, targetConn);
-            toast("Sinkronisasi data dijalankan.");
+            toast("Data sync executed.");
           } catch (e) {
-            errorModal("Sinkronisasi data gagal", e);
+            errorModal("Data sync failed", e);
           }
           return true;
         },
@@ -299,21 +299,21 @@ export async function scheduleDialog(connections: { id: string; name: string }[]
     host.innerHTML = "";
     try {
       const jobs = await api.listJobs();
-      if (!jobs.length) host.append(el("p", { class: "hint", text: "Belum ada jadwal backup." }));
+      if (!jobs.length) host.append(el("p", { class: "hint", text: "No backup schedules yet." }));
       for (const j of jobs) {
         const r = el("div", { class: "drow" });
         r.append(
           el("strong", { text: j.name }),
-          el("span", { class: "hint", text: `${j.connection_name || j.connection_id} · ${j.database} · tiap ${j.every_minutes} menit` }),
-          el("span", { class: "hint", text: j.last_run ? `terakhir ${j.last_run} (${j.last_result ?? "-"})` : "belum pernah" }),
+          el("span", { class: "hint", text: `${j.connection_name || j.connection_id} · ${j.database} · every ${j.every_minutes} min` }),
+          el("span", { class: "hint", text: j.last_run ? `last ${j.last_run} (${j.last_result ?? "-"})` : "never" }),
         );
-        const run = el("button", { text: "Jalankan" });
+        const run = el("button", { text: "Run" });
         run.onclick = async () => {
           try {
             toast(await api.runJobNow(j.id));
             void load();
           } catch (e) {
-            errorModal("Backup terjadwal gagal", e);
+            errorModal("Scheduled backup failed", e);
           }
         };
         const del = el("button", { class: "icon", text: "🗑" });
@@ -332,7 +332,7 @@ export async function scheduleDialog(connections: { id: string; name: string }[]
 
   const addJob = async () => {
     if (!connections.length) {
-      toast("Simpan koneksi dulu.", "err");
+      toast("Save the connection first.", "err");
       return;
     }
     const connSel = el("select") as HTMLSelectElement;
@@ -340,20 +340,20 @@ export async function scheduleDialog(connections: { id: string; name: string }[]
     const name = el("input", { type: "text", value: `backup ${db}` }) as HTMLInputElement;
     const database = el("input", { type: "text", value: db }) as HTMLInputElement;
     const every = el("input", { type: "number", value: "1440" }) as HTMLInputElement;
-    const dir = el("input", { type: "text", placeholder: "folder tujuan" }) as HTMLInputElement;
+    const dir = el("input", { type: "text", placeholder: "target folder" }) as HTMLInputElement;
     modal({
-      title: "Jadwal backup baru",
+      title: "New backup schedule",
       body: el("div", { class: "form" }, [
-        el("label", { class: "field" }, [el("span", { text: "Nama" }), name]),
-        el("label", { class: "field" }, [el("span", { text: "Koneksi" }), connSel]),
+        el("label", { class: "field" }, [el("span", { text: "Name" }), name]),
+        el("label", { class: "field" }, [el("span", { text: "Connection" }), connSel]),
         el("label", { class: "field" }, [el("span", { text: "Database" }), database]),
-        el("label", { class: "field" }, [el("span", { text: "Setiap (menit)" }), every]),
+        el("label", { class: "field" }, [el("span", { text: "Every (minutes)" }), every]),
         el("label", { class: "field" }, [el("span", { text: "Folder" }), dir]),
       ]),
       buttons: [
-        { label: "Batal" },
+        { label: "Cancel" },
         {
-          label: "Pilih folder",
+          label: "Choose folder",
           onClick: async () => {
             const p = await save({ defaultPath: "backup.sql" });
             if (typeof p === "string") dir.value = p.replace(/[\\/][^\\/]*$/, "");
@@ -361,7 +361,7 @@ export async function scheduleDialog(connections: { id: string; name: string }[]
           },
         },
         {
-          label: "Simpan",
+          label: "Save",
           primary: true,
           onClick: async () => {
             const job: BackupJob = {
@@ -379,10 +379,10 @@ export async function scheduleDialog(connections: { id: string; name: string }[]
             };
             try {
               await api.saveJob(job);
-              toast("Jadwal disimpan.");
+              toast("Schedule saved.");
               void load();
             } catch (e) {
-              errorModal("Gagal menyimpan jadwal", e);
+              errorModal("Failed to save schedule", e);
               return false;
             }
           },
@@ -395,6 +395,6 @@ export async function scheduleDialog(connections: { id: string; name: string }[]
     title: "Backup terjadwal",
     wide: true,
     body: host,
-    buttons: [{ label: "Tutup" }, { label: "＋ Jadwal", onClick: addJob }],
+    buttons: [{ label: "Close" }, { label: "＋ Schedule", onClick: addJob }],
   });
 }

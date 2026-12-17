@@ -52,7 +52,7 @@ pub fn wait_for_port(port: u16, timeout: Duration) -> DbResult<()> {
         thread::sleep(Duration::from_millis(200));
     }
     Err(DbError::Msg(format!(
-        "port lokal {} tidak siap setelah {} detik",
+        "local port {} not ready after {} seconds",
         port,
         timeout.as_secs()
     )))
@@ -86,7 +86,7 @@ pub fn ssh_args(ssh: &SshConfig, local_port: u16) -> Vec<String> {
 pub fn start_ssh_tunnel(ssh: &SshConfig) -> DbResult<TunnelHandle> {
     if ssh.private_key_path.trim().is_empty() {
         return Err(DbError::Msg(
-            "SSH tunnel butuh file private key (SQLsan tidak menyimpan password SSH)".into(),
+            "SSH tunnel needs a private key file (SQLsan does not store SSH passwords)".into(),
         ));
     }
     let local_port = if ssh.local_port == 0 {
@@ -103,7 +103,7 @@ pub fn start_ssh_tunnel(ssh: &SshConfig) -> DbResult<TunnelHandle> {
         .spawn()
         .map_err(|e| {
             DbError::Msg(format!(
-                "gagal menjalankan ssh ({}). Pastikan OpenSSH Client terpasang.",
+                "failed to start ssh ({}). Make sure the OpenSSH Client is installed.",
                 e
             ))
         })?;
@@ -121,7 +121,7 @@ pub fn start_ssh_tunnel(ssh: &SshConfig) -> DbResult<TunnelHandle> {
             let _ = child.kill();
             let _ = child.wait();
             Err(DbError::Msg(format!(
-                "SSH tunnel gagal: {}{}",
+                "SSH tunnel failed: {}{}",
                 e,
                 if err.trim().is_empty() {
                     String::new()

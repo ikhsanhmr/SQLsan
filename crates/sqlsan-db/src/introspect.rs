@@ -30,7 +30,7 @@ pub enum ObjectKind {
 impl ObjectKind {
     pub fn label(&self) -> &'static str {
         match self {
-            ObjectKind::Table => "Tabel",
+            ObjectKind::Table => "Table",
             ObjectKind::View => "View",
             ObjectKind::Procedure => "Procedure",
             ObjectKind::Function => "Function",
@@ -358,9 +358,9 @@ pub async fn create_statement(session: &Session, db: &str, table: &str) -> DbRes
     let row = rs
         .rows
         .first()
-        .ok_or_else(|| DbError::Msg(format!("objek {} tidak ditemukan", table)))?;
+        .ok_or_else(|| DbError::Msg(format!("object {} not found", table)))?;
     if row.len() < 2 {
-        return Err(DbError::Msg("SHOW CREATE tidak mengembalikan DDL".into()));
+        return Err(DbError::Msg("SHOW CREATE returned no DDL".into()));
     }
     Ok(row[1].to_display())
 }
@@ -383,7 +383,7 @@ pub async fn object_source(
     let row = rs
         .rows
         .first()
-        .ok_or_else(|| DbError::Msg(format!("{} tidak ditemukan", name)))?;
+        .ok_or_else(|| DbError::Msg(format!("{} not found", name)))?;
     // Kolom DDL biasanya kolom terakhir yang berisi "CREATE ...".
     for cell in row.iter().rev() {
         let s = cell.to_display();
@@ -391,7 +391,7 @@ pub async fn object_source(
             return Ok(s);
         }
     }
-    Err(DbError::Msg("DDL tidak ditemukan pada hasil SHOW CREATE".into()))
+    Err(DbError::Msg("DDL not found in the SHOW CREATE result".into()))
 }
 
 /// Semua objek satu database, dikelompokkan.

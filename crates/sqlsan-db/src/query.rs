@@ -74,7 +74,7 @@ pub fn decode_row(row: &MySqlRow) -> Vec<Cell> {
 pub fn decode_cell(row: &MySqlRow, i: usize) -> Cell {
     let raw = match row.try_get_raw(i) {
         Ok(r) => r,
-        Err(_) => return Cell::Unsupported("<tidak terbaca>".into()),
+        Err(_) => return Cell::Unsupported("<unreadable>".into()),
     };
     if raw.is_null() {
         return Cell::Null;

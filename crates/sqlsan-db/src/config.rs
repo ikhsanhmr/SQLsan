@@ -32,10 +32,10 @@ impl SslMode {
     pub fn label(self) -> &'static str {
         match self {
             SslMode::Disabled => "Nonaktif",
-            SslMode::Preferred => "Diutamakan (kalau server dukung)",
-            SslMode::Required => "Wajib",
-            SslMode::VerifyCa => "Wajib + verifikasi CA",
-            SslMode::VerifyIdentity => "Wajib + verifikasi CA & host",
+            SslMode::Preferred => "Preferred (if the server supports it)",
+            SslMode::Required => "Required",
+            SslMode::VerifyCa => "Required + verify CA",
+            SslMode::VerifyIdentity => "Required + verify CA & host",
         }
     }
 }
@@ -117,23 +117,23 @@ impl ConnectionConfig {
 
     pub fn validate(&self) -> crate::DbResult<()> {
         if self.host.trim().is_empty() {
-            return Err(crate::DbError::Msg("Host belum diisi".into()));
+            return Err(crate::DbError::Msg("Host is empty".into()));
         }
         if self.user.trim().is_empty() {
-            return Err(crate::DbError::Msg("User belum diisi".into()));
+            return Err(crate::DbError::Msg("User is empty".into()));
         }
         if self.port == 0 {
-            return Err(crate::DbError::Msg("Port tidak valid".into()));
+            return Err(crate::DbError::Msg("Port is not valid".into()));
         }
         if let Some(ssh) = &self.ssh {
             if ssh.host.trim().is_empty() || ssh.user.trim().is_empty() {
                 return Err(crate::DbError::Msg(
-                    "SSH tunnel butuh host dan user SSH".into(),
+                    "SSH tunnel needs an SSH host and user".into(),
                 ));
             }
             if ssh.private_key_path.trim().is_empty() {
                 return Err(crate::DbError::Msg(
-                    "SSH tunnel di SQLsan hanya mendukung autentikasi private key".into(),
+                    "SQLsan SSH tunnels support private key authentication only".into(),
                 ));
             }
         }

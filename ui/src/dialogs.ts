@@ -32,7 +32,7 @@ export function modal(opts: ModalOptions): () => void {
   const head = el("div", { class: "modal-head" }, [el("strong", { text: opts.title })]);
   const body = el("div", { class: "modal-body" }, [opts.body]);
   const foot = el("div", { class: "modal-foot" });
-  for (const b of opts.buttons ?? [{ label: "Tutup" }]) {
+  for (const b of opts.buttons ?? [{ label: "Close" }]) {
     const btn = el("button", { class: b.primary ? "primary" : "", text: b.label });
     btn.onclick = async () => {
       const r = b.onClick ? await b.onClick(close) : undefined;
@@ -40,7 +40,7 @@ export function modal(opts: ModalOptions): () => void {
     };
     foot.append(btn);
   }
-  const x = el("button", { class: "icon", text: "✕", title: "Tutup" });
+  const x = el("button", { class: "icon", text: "✕", title: "Close" });
   x.onclick = close;
   head.append(x);
   box.append(head, body, foot);
@@ -65,9 +65,9 @@ export function confirmDialog(title: string, message: string, danger = false): P
       title,
       body: el("p", { class: danger ? "danger" : "", text: message }),
       buttons: [
-        { label: "Batal", onClick: () => finish(false) },
+        { label: "Cancel", onClick: () => finish(false) },
         {
-          label: "Lanjutkan",
+          label: "Continue",
           primary: true,
           onClick: () => finish(true),
         },
@@ -100,9 +100,9 @@ export function promptDialog(title: string, label: string, value = ""): Promise<
       title,
       body: el("label", { class: "field" }, [el("span", { text: label }), input]),
       buttons: [
-        { label: "Batal", onClick: () => finish(null) },
+        { label: "Cancel", onClick: () => finish(null) },
         {
-          label: "Simpan",
+          label: "Save",
           primary: true,
           onClick: () => {
             result = input.value;

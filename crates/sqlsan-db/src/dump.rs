@@ -76,7 +76,7 @@ pub async fn dump<W: Write>(
 
     writeln!(
         writer,
-        "-- SQLsan dump\n-- Database: {}\n-- Server: {} {}\n-- Waktu: {}\n-- Catatan: procedure/function/event tidak disertakan di versi 0.1\nSET NAMES utf8mb4;\nUSE {};\nSET FOREIGN_KEY_CHECKS=0;\n",
+        "-- SQLsan dump\n-- Database: {}\n-- Server: {} {}\n-- Time: {}\n-- Note: procedures/functions/events are not included in version 0.1\nSET NAMES utf8mb4;\nUSE {};\nSET FOREIGN_KEY_CHECKS=0;\n",
         opts.database,
         session.info().flavor_label(),
         session.info().version,
@@ -180,7 +180,7 @@ pub async fn dump<W: Write>(
     writeln!(writer, "\nSET FOREIGN_KEY_CHECKS=1;")?;
     writer.flush()?;
     stats.elapsed_ms = start.elapsed().as_millis() as u64;
-    progress("Selesai", total, total);
+    progress("Done", total, total);
     Ok(stats)
 }
 
@@ -351,7 +351,7 @@ pub async fn restore<R: BufRead>(
                 sqlx::raw_sql(&stmt)
                     .execute(&mut *conn)
                     .await
-                    .map_err(|e| DbError::Msg(format!("restore gagal pada: {} -> {}", head(&stmt), e)))?;
+                    .map_err(|e| DbError::Msg(format!("restore failed at: {} -> {}", head(&stmt), e)))?;
                 stats.statements += 1;
                 progress(stats.statements, stats.statements);
             }
@@ -367,7 +367,7 @@ pub async fn restore<R: BufRead>(
             sqlx::raw_sql(&stmt)
                 .execute(&mut *conn)
                 .await
-                .map_err(|e| DbError::Msg(format!("restore gagal pada: {} -> {}", head(&stmt), e)))?;
+                .map_err(|e| DbError::Msg(format!("restore failed at: {} -> {}", head(&stmt), e)))?;
             stats.statements += 1;
             progress(stats.statements, stats.statements);
         }
@@ -376,7 +376,7 @@ pub async fn restore<R: BufRead>(
         sqlx::raw_sql(&stmt)
             .execute(&mut *conn)
             .await
-            .map_err(|e| DbError::Msg(format!("restore gagal pada: {} -> {}", head(&stmt), e)))?;
+            .map_err(|e| DbError::Msg(format!("restore failed at: {} -> {}", head(&stmt), e)))?;
         stats.statements += 1;
     }
     stats.elapsed_ms = start.elapsed().as_millis() as u64;
@@ -463,7 +463,7 @@ pub async fn import_csv<R: BufRead>(
     reader.read_to_string(&mut text)?;
     let mut records = parse_csv(&text);
     if records.is_empty() {
-        return Err(DbError::Msg("File CSV kosong".into()));
+        return Err(DbError::Msg("CSV file is empty".into()));
     }
     let cols: Vec<String> = if opts.has_header {
         records.remove(0)
@@ -472,7 +472,7 @@ pub async fn import_csv<R: BufRead>(
         cols_info.iter().map(|c| c.name.clone()).collect()
     };
     if records.is_empty() {
-        return Err(DbError::Msg("File CSV hanya berisi header".into()));
+        return Err(DbError::Msg("CSV file contains only a header".into()));
     }
     let mut conn = session.admin_conn().await?;
     sqlx::raw_sql("START TRANSACTION").execute(&mut *conn).await?;
@@ -490,7 +490,7 @@ pub async fn import_csv<R: BufRead>(
             if rec.len() != cols.len() {
                 let _ = sqlx::raw_sql("ROLLBACK").execute(&mut *conn).await;
                 return Err(DbError::Msg(format!(
-                    "jumlah kolom tidak cocok: header {} kolom, data {} kolom (baris {})",
+                    "column count mismatch: header has {} columns, data has {} (row {})",
                     cols.len(),
                     rec.len(),
                     stats.rows + 1
@@ -507,7 +507,7 @@ pub async fn import_csv<R: BufRead>(
         if let Err(e) = sqlx::raw_sql(&sql).execute(&mut *conn).await {
             let _ = sqlx::raw_sql("ROLLBACK").execute(&mut *conn).await;
             return Err(DbError::Msg(format!(
-                "impor dibatalkan (rollback) pada baris {}: {}",
+                "import cancelled (rolled back) at row {}: {}",
                 stats.rows + 1,
                 e
             )));

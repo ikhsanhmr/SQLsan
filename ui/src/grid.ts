@@ -27,6 +27,8 @@ export class ResultGrid {
   private status!: HTMLElement;
   private selected: number | null = null;
   private pending = new Map<number, RowEdit>();
+  private editableOverride: boolean | null = null;
+  private checked = new Set<number>();
 
   constructor(private handlers: GridHandlers) {
     this.root = el("div", { class: "grid" });
@@ -43,6 +45,20 @@ export class ResultGrid {
 
   setHandlers(h: GridHandlers) {
     this.handlers = h;
+  }
+
+  /** Paksa bisa/tidaknya edit (dipakai kotak "Read-Only" di bilah hasil). */
+  setEditable(v: boolean | null) {
+    this.editableOverride = v;
+    this.render();
+  }
+
+  rowCount(): number {
+    return this.view().length;
+  }
+
+  checkedCount(): number {
+    return this.checked.size;
   }
 
   setPageSize(n: number) {
@@ -63,6 +79,7 @@ export class ResultGrid {
     this.filter = "";
     this.selected = null;
     this.pending.clear();
+    this.checked.clear();
     this.render();
   }
 
@@ -70,7 +87,7 @@ export class ResultGrid {
     this.head.innerHTML = "";
     this.body.innerHTML = "";
     this.spacer.style.height = "0px";
-    this.status.textContent = "Belum ada hasil.";
+    this.status.textContent = "No results yet.";
   }
 
   private view(): Cell[][] {
@@ -87,7 +104,15 @@ export class ResultGrid {
     const cols = this.rs.columns;
     this.head.innerHTML = "";
     const headRow = el("div", { class: "grid-row head-row" });
-    headRow.append(el("div", { class: "grid-cell rownum", text: "#" }));
+    const headCheck = el("input", { type: "checkbox" }) as HTMLInputElement;
+    headCheck.onchange = () => {
+      if (headCheck.checked) rows.forEach((_, i) => this.checked.add(i));
+      else this.checked.clear();
+      this.render();
+    };
+    const headCheckCell = el("div", { class: "grid-cell check" });
+    headCheckCell.append(headCheck);
+    headRow.append(el("div", { class: "grid-cell rownum", text: "#" }), headCheckCell);
     cols.forEach((c, i) => {
       const sorted = this.sort?.column === i;
       const cell = el("div", {
@@ -110,9 +135,19 @@ export class ResultGrid {
     this.body.style.transform = `translateY(${start * ROW_H}px)`;
     for (let r = start; r < end; r++) {
       const row = el("div", { class: `grid-row${this.selected === r ? " selected" : ""}` });
-      row.append(el("div", { class: "grid-cell rownum", text: String(r + 1) }));
+      const chk = el("input", { type: "checkbox" }) as HTMLInputElement;
+      chk.checked = this.checked.has(r);
+      chk.onclick = (ev) => {
+        ev.stopPropagation();
+        if (chk.checked) this.checked.add(r);
+        else this.checked.delete(r);
+      };
+      const chkCell = el("div", { class: "grid-cell check" });
+      chkCell.append(chk);
+      row.append(el("div", { class: "grid-cell rownum", text: String(r + 1) }), chkCell);
       rows[r].forEach((cell, ci) => {
-        const editable = this.handlers.getEditable() && this.handlers.keyColumns.length > 0;
+        const editable =
+          (this.editableOverride ?? this.handlers.getEditable()) && this.handlers.keyColumns.length > 0;
         const div = el("div", {
           class: `grid-cell${isNull(cell) ? " null" : ""}${editable ? " editable" : ""}`,
           text: isNull(cell) ? "NULL" : cellText(cell),
@@ -129,24 +164,24 @@ export class ResultGrid {
     }
     const affected = this.rs.rows_affected;
     const bits = [
-      `${rows.length} baris ditampilkan`,
+      `${rows.length} rows shown`,
       `${this.rs.elapsed_ms} ms`,
-      affected > 0 ? `${affected} baris terpengaruh` : "",
-      this.rs.truncated ? "hasil dipotong (batas baris)" : "",
+      affected > 0 ? `${affected} rows affected` : "",
+      this.rs.truncated ? "result truncated (row limit)" : "",
       this.filter ? `filter: "${this.filter}"` : "",
     ].filter(Boolean);
     this.status.innerHTML = "";
     this.status.append(el("span", { text: bits.join(" · ") }));
     const pager = el("span", { class: "pager" });
-    const prev = el("button", { text: "◀", title: "Halaman sebelumnya" });
+    const prev = el("button", { text: "◀", title: "Previous page" });
     prev.onclick = () => this.handlers.onPage(Math.max(1, this.page - 1));
-    const next = el("button", { text: "▶", title: "Halaman berikutnya" });
+    const next = el("button", { text: "▶", title: "Next page" });
     next.onclick = () => this.handlers.onPage(this.page + 1);
     pager.append(
       prev,
       el("span", { text: ` hal ${this.page} ` }),
       next,
-      el("span", { text: "  ukuran " }),
+      el("span", { text: "  size " }),
     );
     const size = el("select") as HTMLSelectElement;
     for (const n of [50, 100, 200, 500, 1000]) {
@@ -159,7 +194,7 @@ export class ResultGrid {
       this.handlers.onPage(1);
     };
     pager.append(size);
-    const filterInput = el("input", { type: "search", placeholder: "cari di hasil…" }) as HTMLInputElement;
+    const filterInput = el("input", { type: "search", placeholder: "search in results…" }) as HTMLInputElement;
     filterInput.value = this.filter;
     filterInput.oninput = () => {
       this.filter = filterInput.value;
@@ -176,21 +211,21 @@ export class ResultGrid {
     const input = el("input", { type: "text", value: isNull(old) ? "" : cellText(old) }) as HTMLInputElement;
     const setNull = el("input", { type: "checkbox" }) as HTMLInputElement;
     const body = el("div", {}, [
-      el("label", { class: "field" }, [el("span", { text: `Kolom ${column}` }), input]),
+      el("label", { class: "field" }, [el("span", { text: `Column ${column}` }), input]),
       el("label", { class: "check" }, [setNull, el("span", { text: "Set NULL" })]),
       el("p", {
         class: "hint",
-        text: `Baris dikenali dari kunci: ${key.join(", ")}. Pratinjau SQL akan ditampilkan sebelum disimpan.`,
+        text: `Rows are matched by key: ${key.join(", ")}. The SQL preview is shown before saving.`,
       }),
     ]);
     let edited: Cell = old;
     const close = modal({
-      title: "Ubah nilai sel",
+      title: "Edit cell value",
       body,
       buttons: [
-        { label: "Batal" },
+        { label: "Cancel" },
         {
-          label: "Pratinjau & simpan",
+          label: "Preview & save",
           primary: true,
           onClick: () => {
             edited = setNull.checked ? { t: "null" } : { t: "text", v: input.value };
@@ -212,19 +247,19 @@ export class ResultGrid {
   async submitEdit(edit: RowEdit) {
     try {
       const sql = await api.previewEdit(edit);
-      const ok = await confirmDialog("Pratinjau SQL", sql);
+      const ok = await confirmDialog("Preview SQL", sql);
       if (!ok) return;
       await api.applyEdit(edit);
-      toast("Perubahan disimpan.");
+      toast("Changes saved.");
       this.handlers.onPage(this.page);
     } catch (e) {
-      errorModal("Gagal menyimpan perubahan", e);
+      errorModal("Failed to save changes", e);
     }
   }
 
   async deleteSelected() {
     if (this.selected === null || !this.rs) {
-      toast("Pilih baris dulu.", "err");
+      toast("Select a row first.", "err");
       return;
     }
     const rows = this.view();

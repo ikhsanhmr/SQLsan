@@ -103,7 +103,7 @@ impl TableDesign {
 
 fn validate_ident(name: &str, what: &str) -> DbResult<()> {
     if name.trim().is_empty() {
-        return Err(DbError::Msg(format!("{} belum diisi", what)));
+        return Err(DbError::Msg(format!("{} is empty", what)));
     }
     Ok(())
 }
@@ -188,9 +188,9 @@ pub fn fk_clause(f: &FkDef) -> String {
 }
 
 pub fn create_table_sql(d: &TableDesign) -> DbResult<String> {
-    validate_ident(&d.name, "Nama tabel")?;
+    validate_ident(&d.name, "Table name")?;
     if d.columns.is_empty() {
-        return Err(DbError::Msg("Tabel harus punya minimal satu kolom".into()));
+        return Err(DbError::Msg("A table needs at least one column".into()));
     }
     let mut parts: Vec<String> = d.columns.iter().map(column_sql).collect();
     parts.extend(d.indexes.iter().map(index_clause));

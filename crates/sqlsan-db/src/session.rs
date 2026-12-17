@@ -129,7 +129,7 @@ impl Session {
             Some(id) => id,
             None => {
                 return Err(DbError::Msg(
-                    "tidak ada query yang sedang berjalan untuk dibatalkan".into(),
+                    "no query is running to cancel".into(),
                 ))
             }
         };
@@ -137,7 +137,7 @@ impl Session {
         sqlx::raw_sql(&format!("KILL QUERY {}", id))
             .execute(&mut conn)
             .await
-            .map_err(|e| DbError::Msg(format!("gagal membatalkan query {}: {}", id, e)))?;
+            .map_err(|e| DbError::Msg(format!("failed to cancel query {}: {}", id, e)))?;
         Ok(())
     }
 

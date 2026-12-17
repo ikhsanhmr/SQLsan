@@ -63,7 +63,7 @@ export class SqlEditor {
         }),
         sql(),
         syntaxHighlighting(highlight),
-        placeholder("Tulis SQL di sini. Ctrl+Enter menjalankan semua atau teks yang dipilih."),
+        placeholder("Write SQL here. Ctrl+Enter runs everything or the selected text."),
         keymap.of([
           {
             key: "Mod-Enter",
@@ -114,6 +114,10 @@ export class SqlEditor {
     this.onTabsChanged?.();
   }
 
+  tabsList(): Tab[] {
+    return this.tabs;
+  }
+
   activeTab(): Tab | undefined {
     return this.tabs.find((t) => t.id === this.active);
   }
@@ -152,7 +156,7 @@ export class SqlEditor {
       const tabEl = el("div", { class: `tab${t.id === this.active ? " active" : ""}` });
       const label = el("span", { text: t.title + (t.dirty ? " •" : "") });
       label.onclick = () => this.activate(t.id);
-      const x = el("button", { class: "icon", text: "✕", title: "Tutup tab" });
+      const x = el("button", { class: "icon", text: "✕", title: "Close tab" });
       x.onclick = (ev) => {
         ev.stopPropagation();
         this.closeTab(t.id);
@@ -160,7 +164,7 @@ export class SqlEditor {
       tabEl.append(label, x);
       this.tabBar.append(tabEl);
     }
-    const add = el("button", { class: "icon", text: "＋", title: "Tab baru" });
+    const add = el("button", { class: "icon", text: "＋", title: "New tab" });
     add.onclick = () => this.addTab(`query ${this.tabs.length + 1}`);
     this.tabBar.append(add);
   }

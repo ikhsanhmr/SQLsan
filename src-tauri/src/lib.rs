@@ -67,7 +67,7 @@ impl AppState {
         let guard = self.session.lock().await;
         match guard.as_ref() {
             Some(s) => f(s).await,
-            None => Err("Belum tersambung ke server. Pilih koneksi dulu.".into()),
+            None => Err("Not connected to a server. Choose a connection first.".into()),
         }
     }
 
@@ -81,7 +81,7 @@ impl AppState {
             .load_connections()
             .into_iter()
             .find(|c| c.id == id)
-            .ok_or_else(|| format!("Koneksi {} tidak ditemukan", id))?;
+            .ok_or_else(|| format!("Connection {} not found", id))?;
         let pw = credential::get(&cfg.id)?;
         Ok(Some(Session::connect(&cfg, &pw).await.map_err(err)?))
     }
@@ -142,7 +142,7 @@ mod credential {
             .as_ref()
             .and_then(|m| m.get(id).cloned())
             .ok_or_else(|| {
-                "Di sistem ini tidak ada Windows Credential Manager; password hanya berlaku selama aplikasi berjalan."
+                "This system has no Windows Credential Manager; the password only lasts while the app runs."
                     .to_string()
             })
     }
@@ -329,7 +329,7 @@ async fn app_connect(state: State<'_, Arc<AppState>>, id: String) -> CmdResult<C
         .load_connections()
         .into_iter()
         .find(|c| c.id == id)
-        .ok_or_else(|| format!("Koneksi {} tidak ditemukan", id))?;
+        .ok_or_else(|| format!("Connection {} not found", id))?;
     let pw = credential::get(&cfg.id)?;
     let session = Session::connect(&cfg, &pw).await.map_err(err)?;
     let databases = introspect::list_databases(&session).await.map_err(err)?;
@@ -857,12 +857,12 @@ async fn run_job(state: &AppState, id: &str) -> CmdResult<String> {
         .iter()
         .find(|j| j.id == id)
         .cloned()
-        .ok_or_else(|| format!("Jadwal {} tidak ditemukan", id))?;
+        .ok_or_else(|| format!("Schedule {} not found", id))?;
     let cfg = state
         .load_connections()
         .into_iter()
         .find(|c| c.id == job.connection_id)
-        .ok_or_else(|| "Koneksi untuk jadwal ini tidak ada".to_string())?;
+        .ok_or_else(|| "The connection for this schedule is missing".to_string())?;
     let pw = credential::get(&cfg.id)?;
     let session = Session::connect(&cfg, &pw).await.map_err(err)?;
     let file_path = schedule::unique_path(&job.output_dir, &job.file_name(chrono::Utc::now())).map_err(err)?;
@@ -874,10 +874,10 @@ async fn run_job(state: &AppState, id: &str) -> CmdResult<String> {
     let _ = file.flush();
     let (msg, status) = match result {
         Ok(st) => (
-            format!("ok: {} baris -> {}", st.rows, file_path.display()),
+            format!("ok: {} rows -> {}", st.rows, file_path.display()),
             "ok".to_string(),
         ),
-        Err(e) => (format!("gagal: {}", e), "gagal".to_string()),
+        Err(e) => (format!("failed: {}", e), "failed".to_string()),
     };
     if let Some(j) = store.jobs.iter_mut().find(|j| j.id == id) {
         schedule::record_run(j, chrono::Utc::now(), &status);
@@ -967,5 +967,5 @@ pub fn run() {
             db_apply_sync_script
         ])
         .run(tauri::generate_context!())
-        .expect("gagal menjalankan SQLsan");
+        .expect("failed to run SQLsan");
 }

@@ -119,7 +119,7 @@ fn col_signature(c: &ColumnInfo) -> String {
         c.name,
         c.column_type.to_lowercase(),
         c.nullable,
-        c.default.clone().unwrap_or_else(|| "<tanpa default>".into()),
+        c.default.clone().unwrap_or_else(|| "<no default>".into()),
         c.extra,
         c.comment
     )
@@ -145,9 +145,9 @@ fn diff_table(a: &TableSchema, b: &TableSchema) -> TableDiff {
     let mut cols = Vec::new();
     for c in &a.columns {
         match b.columns.iter().find(|x| x.name == c.name) {
-            None => cols.push(format!("kolom {} hanya ada di sumber", c.name)),
+            None => cols.push(format!("column {} exists only in source", c.name)),
             Some(o) if col_signature(o) != col_signature(c) => cols.push(format!(
-                "kolom {} berbeda: sumber [{}], target [{}]",
+                "column {} differs: source [{}], target [{}]",
                 c.name,
                 col_signature(c),
                 col_signature(o)
@@ -157,13 +157,13 @@ fn diff_table(a: &TableSchema, b: &TableSchema) -> TableDiff {
     }
     for c in &b.columns {
         if !a.columns.iter().any(|x| x.name == c.name) {
-            cols.push(format!("kolom {} hanya ada di target", c.name));
+            cols.push(format!("column {} exists only in target", c.name));
         }
     }
     let mut idx = Vec::new();
     for i in &a.indexes {
         match b.indexes.iter().find(|x| x.name == i.name) {
-            None => idx.push(format!("index {} hanya ada di sumber", i.name)),
+            None => idx.push(format!("index {} exists only in source", i.name)),
             Some(o) if idx_signature(o) != idx_signature(i) => {
                 idx.push(format!("index {} berbeda", i.name))
             }
@@ -172,13 +172,13 @@ fn diff_table(a: &TableSchema, b: &TableSchema) -> TableDiff {
     }
     for i in &b.indexes {
         if !a.indexes.iter().any(|x| x.name == i.name) {
-            idx.push(format!("index {} hanya ada di target", i.name));
+            idx.push(format!("index {} exists only in target", i.name));
         }
     }
     let mut fks = Vec::new();
     for f in &a.foreign_keys {
         match b.foreign_keys.iter().find(|x| x.name == f.name) {
-            None => fks.push(format!("foreign key {} hanya ada di sumber", f.name)),
+            None => fks.push(format!("foreign key {} exists only in source", f.name)),
             Some(o) if fk_signature(o) != fk_signature(f) => {
                 fks.push(format!("foreign key {} berbeda", f.name))
             }
@@ -187,7 +187,7 @@ fn diff_table(a: &TableSchema, b: &TableSchema) -> TableDiff {
     }
     for f in &b.foreign_keys {
         if !a.foreign_keys.iter().any(|x| x.name == f.name) {
-            fks.push(format!("foreign key {} hanya ada di target", f.name));
+            fks.push(format!("foreign key {} exists only in target", f.name));
         }
     }
     TableDiff {
@@ -207,18 +207,18 @@ pub async fn schema_sync_script(
     diff: &SchemaDiff,
 ) -> DbResult<String> {
     let mut lines: Vec<String> = Vec::new();
-    lines.push("-- Script sinkronisasi schema SQLsan".into());
-    lines.push("-- Ditampilkan dulu; tidak dijalankan otomatis.".into());
+    lines.push("-- SQLsan schema sync script".into());
+    lines.push("-- Shown first; nothing runs automatically.".into());
     lines.push("SET FOREIGN_KEY_CHECKS=0;".into());
     for t in diff.changed_tables() {
         if t.only_in_source {
             let ddl_sql = introspect::create_statement(src, &diff.source_db, &t.table).await?;
             let renamed = rename_table_in_ddl(&ddl_sql, &t.table, &diff.target_db);
-            lines.push(format!("\n-- tabel {} belum ada di target", t.table));
+            lines.push(format!("\n-- table {} does not exist in target yet", t.table));
             lines.push(format!("{};", renamed.trim_end_matches(';')));
         } else if t.only_in_target {
             lines.push(format!(
-                "\n-- tabel {} tidak ada di sumber; DROP ini menghapus data target",
+                "\n-- table {} is missing in source; this DROP removes target data",
                 t.table
             ));
             lines.push(format!("DROP TABLE {};", qualify(&diff.target_db, &t.table)));
@@ -235,7 +235,7 @@ pub async fn schema_sync_script(
             want.database = diff.target_db.clone();
             let stmts = ddl::alter_statements(&cur, &want)?;
             if !stmts.is_empty() {
-                lines.push(format!("\n-- tabel {}: perbedaan kolom/index/fk", t.table));
+                lines.push(format!("\n-- table {}: column/index/fk differences", t.table));
                 lines.extend(stmts);
             }
         }
@@ -306,7 +306,7 @@ pub async fn compare_data(
     let keys = introspect::key_columns(src, src_db, table).await?;
     if keys.is_empty() {
         return Err(DbError::Denied(format!(
-            "tabel {} tidak punya primary/unique key, sinkronisasi data dilewati",
+            "table {} has no primary/unique key, data sync skipped",
             table
         )));
     }
@@ -381,7 +381,7 @@ pub async fn compare_data(
         .filter_map(|k| col_names.iter().position(|c| c == k).map(|i| (k.clone(), i)))
         .collect();
     let mut script = Vec::new();
-    script.push(format!("-- Sinkronisasi data tabel {}", table));
+    script.push(format!("-- Data sync for table {}", table));
     for k in &only_src {
         if let Some((row, _)) = src_map.get(k) {
             let vals = row

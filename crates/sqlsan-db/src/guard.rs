@@ -28,13 +28,13 @@ pub fn classify(sql: &str) -> SafetyVerdict {
         let stripped = strip_literals(&stmt);
         let kw = first_keyword(&stmt);
         let reason = match kw.as_str() {
-            "DROP" => Some("DROP menghapus objek secara permanen".to_string()),
-            "TRUNCATE" => Some("TRUNCATE mengosongkan seluruh tabel".to_string()),
+            "DROP" => Some("DROP removes objects permanently".to_string()),
+            "TRUNCATE" => Some("TRUNCATE empties the whole table".to_string()),
             "DELETE" if !has_top_level_keyword(&stripped, "WHERE") => {
-                Some("DELETE tanpa WHERE menghapus semua baris".to_string())
+                Some("DELETE without WHERE removes every row".to_string())
             }
             "UPDATE" if !has_top_level_keyword(&stripped, "WHERE") => {
-                Some("UPDATE tanpa WHERE mengubah semua baris".to_string())
+                Some("UPDATE without WHERE changes every row".to_string())
             }
             _ => None,
         };
@@ -55,7 +55,7 @@ pub fn enforce_read_only(cfg: &ConnectionConfig, sql: &str) -> DbResult<()> {
     for stmt in split_statements(sql) {
         if !is_read_statement(&stmt) {
             return Err(DbError::Denied(format!(
-                "koneksi \"{}\" dalam mode read-only; pernyataan {} tidak dijalankan",
+                "connection \"{}\" is read-only; statement {} was not executed",
                 cfg.name,
                 first_keyword(&stmt)
             )));
@@ -69,7 +69,7 @@ pub fn enforce_confirmation(sql: &str, confirmed: bool) -> DbResult<SafetyVerdic
     let v = classify(sql);
     if v.requires_confirmation && !confirmed {
         return Err(DbError::Denied(format!(
-            "butuh konfirmasi: {}",
+            "confirmation required: {}",
             v.reasons.join("; ")
         )));
     }

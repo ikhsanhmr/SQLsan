@@ -48,18 +48,18 @@ impl FilterOp {
 
     pub fn label(&self) -> &'static str {
         match self {
-            FilterOp::Eq => "sama dengan",
-            FilterOp::Ne => "tidak sama",
-            FilterOp::Gt => "lebih besar",
-            FilterOp::Gte => "lebih besar/sama",
-            FilterOp::Lt => "lebih kecil",
-            FilterOp::Lte => "lebih kecil/sama",
+            FilterOp::Eq => "equals",
+            FilterOp::Ne => "not equal",
+            FilterOp::Gt => "greater than",
+            FilterOp::Gte => "greater or equal",
+            FilterOp::Lt => "less than",
+            FilterOp::Lte => "less or equal",
             FilterOp::Like => "mengandung (LIKE)",
-            FilterOp::NotLike => "tidak mengandung",
-            FilterOp::In => "salah satu dari",
-            FilterOp::NotIn => "bukan salah satu dari",
-            FilterOp::IsNull => "kosong (NULL)",
-            FilterOp::IsNotNull => "tidak kosong",
+            FilterOp::NotLike => "does not contain",
+            FilterOp::In => "one of",
+            FilterOp::NotIn => "not one of",
+            FilterOp::IsNull => "empty (NULL)",
+            FilterOp::IsNotNull => "not empty",
             FilterOp::Between => "di antara",
         }
     }
@@ -118,7 +118,7 @@ pub struct QuerySpec {
 fn check_ident(name: &str, what: &str) -> DbResult<()> {
     if !is_simple_ident(name) {
         return Err(DbError::Msg(format!(
-            "{} tidak valid: hanya huruf, angka, dan garis bawah",
+            "{} is not valid: use letters, digits and underscores only",
             what
         )));
     }
@@ -134,12 +134,12 @@ fn literal_value(f: &Filter) -> String {
 }
 
 pub fn build(spec: &QuerySpec) -> DbResult<String> {
-    check_ident(&spec.table, "Nama tabel")?;
+    check_ident(&spec.table, "Table name")?;
     let cols = if spec.columns.is_empty() {
         "*".to_string()
     } else {
         for c in &spec.columns {
-            check_ident(c, "Nama kolom")?;
+            check_ident(c, "Column name")?;
         }
         spec.columns
             .iter()
@@ -154,9 +154,9 @@ pub fn build(spec: &QuerySpec) -> DbResult<String> {
         qualify(&spec.database, &spec.table)
     );
     for j in &spec.joins {
-        check_ident(&j.table, "Nama tabel join")?;
-        check_ident(&j.left_column, "Kolom kiri")?;
-        check_ident(&j.right_column, "Kolom kanan")?;
+        check_ident(&j.table, "Join table name")?;
+        check_ident(&j.left_column, "Left column")?;
+        check_ident(&j.right_column, "Right column")?;
         sql.push_str(&format!(
             " {} JOIN {} ON {}.{} = {}.{}",
             match j.kind {
@@ -173,14 +173,14 @@ pub fn build(spec: &QuerySpec) -> DbResult<String> {
     if !spec.filters.is_empty() {
         let mut parts = Vec::new();
         for f in &spec.filters {
-            check_ident(&f.column, "Nama kolom filter")?;
+            check_ident(&f.column, "Filter column name")?;
             let col = quote_ident(&f.column);
             let part = match f.op {
                 FilterOp::IsNull | FilterOp::IsNotNull => format!("{} {}", col, f.op.sql()),
                 FilterOp::Between => {
                     if f.value2.trim().is_empty() {
                         return Err(DbError::Msg(format!(
-                            "BETWEEN pada {} butuh dua nilai",
+                            "BETWEEN on {} needs two values",
                             f.column
                         )));
                     }
@@ -201,7 +201,7 @@ pub fn build(spec: &QuerySpec) -> DbResult<String> {
                         .collect();
                     if items.is_empty() {
                         return Err(DbError::Msg(format!(
-                            "{} butuh minimal satu nilai",
+                            "{} needs at least one value",
                             f.op.label()
                         )));
                     }
@@ -210,7 +210,7 @@ pub fn build(spec: &QuerySpec) -> DbResult<String> {
                 _ => {
                     if f.value.trim().is_empty() {
                         return Err(DbError::Msg(format!(
-                            "Filter pada {} belum diisi nilainya",
+                            "Filter on {} has no value",
                             f.column
                         )));
                     }
@@ -224,7 +224,7 @@ pub fn build(spec: &QuerySpec) -> DbResult<String> {
     if !spec.order.is_empty() {
         let mut parts = Vec::new();
         for o in &spec.order {
-            check_ident(&o.column, "Nama kolom urutan")?;
+            check_ident(&o.column, "Order column name")?;
             parts.push(format!(
                 "{} {}",
                 quote_ident(&o.column),

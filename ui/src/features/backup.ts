@@ -23,21 +23,21 @@ export function dumpDialog(databases: DatabaseInfo[]) {
   const body = el("div", { class: "form" }, [
     el("label", { class: "field" }, [el("span", { text: "Database" }), db]),
     el("label", { class: "check" }, [withCreate, el("span", { text: "Sertakan struktur (CREATE)" })]),
-    el("label", { class: "check" }, [withData, el("span", { text: "Sertakan data (INSERT)" })]),
+    el("label", { class: "check" }, [withData, el("span", { text: "Include data (INSERT)" })]),
     el("label", { class: "check" }, [withTriggers, el("span", { text: "Sertakan trigger" })]),
-    el("label", { class: "field" }, [el("span", { text: "Baris per INSERT" }), batch]),
+    el("label", { class: "field" }, [el("span", { text: "Rows per INSERT" }), batch]),
     el("p", {
       class: "hint",
-      text: "Procedure, function, dan event belum ikut di dump versi ini (lihat README).",
+      text: "Procedures, functions and events are not included in this version of the dump (see README).",
     }),
   ]);
   modal({
     title: "Backup database (SQL dump)",
     body,
     buttons: [
-      { label: "Batal" },
+      { label: "Cancel" },
       {
-        label: "Pilih file & mulai",
+        label: "Choose file & start",
         primary: true,
         onClick: async () => {
           const path = await save({
@@ -54,9 +54,9 @@ export function dumpDialog(databases: DatabaseInfo[]) {
               include_triggers: withTriggers.checked,
               row_batch: Number(batch.value) || 200,
             });
-            toast(`Backup selesai: ${st.tables} objek, ${st.rows} baris, ${(st.bytes / 1024).toFixed(1)} KB.`);
+            toast(`Backup finished: ${st.tables} objects, ${st.rows} rows, ${(st.bytes / 1024).toFixed(1)} KB.`);
           } catch (e) {
-            errorModal("Backup gagal", e);
+            errorModal("Backup failed", e);
           }
         },
       },
@@ -68,26 +68,26 @@ export function restoreDialog(onDone: () => void) {
   const body = el("div", { class: "form" }, [
     el("p", {
       class: "hint",
-      text: "File .sql dijalankan sebagai script pada koneksi aktif. Dump SQLsan sudah memuat USE database-nya sendiri.",
+      text: "The .sql file runs as a script on the active connection. A SQLsan dump already contains its own USE database.",
     }),
   ]);
   modal({
-    title: "Restore / jalankan script SQL",
+    title: "Restore / run SQL script",
     body,
     buttons: [
-      { label: "Batal" },
+      { label: "Cancel" },
       {
-        label: "Pilih file & jalankan",
+        label: "Choose file & run",
         primary: true,
         onClick: async () => {
           const path = await open({ multiple: false, filters: [{ name: "SQL", extensions: ["sql"] }] });
           if (!path || Array.isArray(path)) return;
           try {
             const st = await api.restore(path);
-            toast(`Restore selesai: ${st.statements} pernyataan, ${st.elapsed_ms} ms.`);
+            toast(`Restore finished: ${st.statements} statements, ${st.elapsed_ms} ms.`);
             onDone();
           } catch (e) {
-            errorModal("Restore gagal", e);
+            errorModal("Restore failed", e);
           }
         },
       },
@@ -103,33 +103,33 @@ export function importCsvDialog(databases: DatabaseInfo[], db?: string, table?: 
   header.checked = true;
   const body = el("div", { class: "form" }, [
     el("label", { class: "field" }, [el("span", { text: "Database" }), dbSel]),
-    el("label", { class: "field" }, [el("span", { text: "Tabel tujuan" }), tableInput]),
-    el("label", { class: "check" }, [header, el("span", { text: "Baris pertama adalah nama kolom" })]),
+    el("label", { class: "field" }, [el("span", { text: "Target table" }), tableInput]),
+    el("label", { class: "check" }, [header, el("span", { text: "First row contains column names" })]),
     el("p", {
       class: "hint",
-      text: "Semua baris masuk dalam satu transaksi; kalau ada yang gagal, semuanya dibatalkan.",
+      text: "All rows go in one transaction; if any row fails, everything is rolled back.",
     }),
   ]);
   modal({
-    title: "Impor CSV",
+    title: "Import CSV",
     body,
     buttons: [
-      { label: "Batal" },
+      { label: "Cancel" },
       {
-        label: "Pilih file & impor",
+        label: "Choose file & import",
         primary: true,
         onClick: async () => {
           if (!tableInput.value.trim()) {
-            toast("Nama tabel belum diisi.", "err");
+            toast("Table name is empty.", "err");
             return false;
           }
           const path = await open({ multiple: false, filters: [{ name: "CSV", extensions: ["csv", "txt"] }] });
           if (!path || Array.isArray(path)) return false;
           try {
             const st = await api.importCsv(path, dbSel.value, tableInput.value.trim(), header.checked);
-            toast(`Impor selesai: ${st.rows} baris.`);
+            toast(`Import finished: ${st.rows} rows.`);
           } catch (e) {
-            errorModal("Impor gagal", e);
+            errorModal("Import failed", e);
           }
           return true;
         },

@@ -11,7 +11,7 @@ export type BrowseActions = {
 };
 
 const sections: { key: keyof DatabaseObjects; label: string; kind: string }[] = [
-  { key: "tables", label: "Tabel", kind: "table" },
+  { key: "tables", label: "Tables", kind: "table" },
   { key: "views", label: "View", kind: "view" },
   { key: "procedures", label: "Procedure", kind: "procedure" },
   { key: "functions", label: "Function", kind: "function" },
@@ -22,7 +22,7 @@ const sections: { key: keyof DatabaseObjects; label: string; kind: string }[] = 
 export function renderTree(host: HTMLElement, databases: string[], actions: BrowseActions) {
   host.innerHTML = "";
   if (databases.length === 0) {
-    host.append(el("p", { class: "hint", text: "Tersambung, tapi belum ada database yang bisa dibaca." }));
+    host.append(el("p", { class: "hint", text: "Connected, but no database is readable yet." }));
     return;
   }
   for (const db of databases) {
@@ -38,7 +38,7 @@ export function renderTree(host: HTMLElement, databases: string[], actions: Brow
       caret.textContent = open ? "▸" : "▾";
       if (loaded || open) return;
       loaded = true;
-      body.append(el("p", { class: "hint", text: "Memuat objek…" }));
+      body.append(el("p", { class: "hint", text: "Loading objects…" }));
       try {
         const objs = await api.loadObjects(db);
         body.innerHTML = "";
@@ -65,10 +65,10 @@ export function renderTree(host: HTMLElement, databases: string[], actions: Brow
           }
           body.append(sec);
         }
-        if (!body.children.length) body.append(el("p", { class: "hint", text: "Tidak ada objek." }));
+        if (!body.children.length) body.append(el("p", { class: "hint", text: "No objects." }));
       } catch (e) {
         body.innerHTML = "";
-        body.append(el("p", { class: "danger", text: `Gagal memuat objek: ${String(e)}` }));
+        body.append(el("p", { class: "danger", text: `Failed to load objects: ${String(e)}` }));
       }
     };
     wrap.append(header, body);
@@ -91,10 +91,10 @@ function openContextMenu(ev: MouseEvent, db: string, name: string, kind: string,
   };
   add("Lihat DDL", () => actions.showDdl(db, name, kind));
   if (kind === "table") {
-    add("Buka data", () => actions.openTable(db, name));
-    add("Desain tabel", () => actions.designTable(db, name));
-    add("Ekspor tabel", () => actions.exportTable(db, name));
-    add("Impor CSV", () => actions.importCsv(db, name));
+    add("Open data", () => actions.openTable(db, name));
+    add("Table designer", () => actions.designTable(db, name));
+    add("Export table", () => actions.exportTable(db, name));
+    add("Import CSV", () => actions.importCsv(db, name));
   }
   document.body.append(menu);
   const close = () => {
@@ -114,6 +114,6 @@ export async function showDdl(db: string, name: string, kind: string) {
     pre.textContent = ddl;
     modal({ title: `DDL ${kind} ${name}`, body: pre, wide: true });
   } catch (e) {
-    errorModal("Gagal mengambil DDL", e);
+    errorModal("Failed to fetch DDL", e);
   }
 }

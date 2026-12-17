@@ -112,8 +112,8 @@ pub async fn export<W: Write>(
         ExportFormat::SqlInsert => {
             writeln!(
                 writer,
-                "-- Ekspor SQLsan: {} baris dari {}",
-                "hasil query", target
+                "-- SQLsan export: {} rows from {}",
+                "query result", target
             )?;
         }
         ExportFormat::Csv => {}
@@ -153,7 +153,7 @@ pub async fn export<W: Write>(
                     let name = cols
                         .get(i)
                         .map(|c| c.name.clone())
-                        .unwrap_or_else(|| format!("kolom{}", i + 1));
+                        .unwrap_or_else(|| format!("column{}", i + 1));
                     obj.insert(name, json_value(cell));
                 }
                 let sep = if first_json {
@@ -216,7 +216,7 @@ pub async fn export<W: Write>(
                 );
                 writer.write_all(stmt.as_bytes())?;
             }
-            writeln!(writer, "-- Selesai: {} baris", total)?;
+            writeln!(writer, "-- Done: {} rows", total)?;
         }
         ExportFormat::Csv => {}
     }

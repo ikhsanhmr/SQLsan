@@ -5,7 +5,7 @@ import { el, errorModal, modal, toast } from "../dialogs";
 export function emptyConnection(): ConnectionConfig {
   return {
     id: "",
-    name: "koneksi baru",
+    name: "new connection",
     host: "127.0.0.1",
     port: 3306,
     user: "root",
@@ -34,21 +34,21 @@ export function connectionDialog(existing: ConnectionConfig | null, onSaved: () 
   const user = input(cfg.user);
   const db = input(cfg.default_database);
   const password = input("", "password");
-  password.placeholder = existing ? "(kosongkan bila tidak diubah)" : "password database";
+  password.placeholder = existing ? "(leave empty to keep current)" : "database password";
   const ssl = el("select") as HTMLSelectElement;
   for (const [value, label] of [
     ["disabled", "Nonaktif"],
     ["preferred", "Diutamakan"],
-    ["required", "Wajib"],
-    ["verify_ca", "Wajib + verifikasi CA"],
-    ["verify_identity", "Wajib + verifikasi CA & host"],
+    ["required", "Required"],
+    ["verify_ca", "Required + verify CA"],
+    ["verify_identity", "Required + verify CA & host"],
   ]) {
     const o = el("option", { value, text: label }) as HTMLOptionElement;
     if (value === cfg.ssl_mode) o.selected = true;
     ssl.append(o);
   }
   const caPath = input(cfg.ssl_ca_path ?? "");
-  caPath.placeholder = "path sertifikat CA (opsional)";
+  caPath.placeholder = "CA certificate path (optional)";
   const readOnly = el("input", { type: "checkbox" }) as HTMLInputElement;
   readOnly.checked = cfg.read_only;
   const sshEnable = el("input", { type: "checkbox" }) as HTMLInputElement;
@@ -65,11 +65,11 @@ export function connectionDialog(existing: ConnectionConfig | null, onSaved: () 
     field("Port SSH", sshPort),
     field("User SSH", sshUser),
     field("Private key (path)", sshKey),
-    field("Host database dari sisi SSH", sshRemoteHost),
-    field("Port database dari sisi SSH", sshRemotePort),
+    field("Database host as seen from SSH", sshRemoteHost),
+    field("Database port as seen from SSH", sshRemotePort),
     el("p", {
       class: "hint",
-      text: "Memakai klien ssh bawaan Windows. Hanya private key; password SSH tidak didukung. Belum diuji ke server SSH sungguhan.",
+      text: "Uses the built-in Windows ssh client. Private key only; SSH passwords are not supported. Not yet tested against a real SSH server.",
     }),
   ]);
   const syncSsh = () => {
@@ -79,22 +79,22 @@ export function connectionDialog(existing: ConnectionConfig | null, onSaved: () 
   syncSsh();
 
   const body = el("div", { class: "form" }, [
-    field("Nama koneksi", name),
+    field("Connection name", name),
     field("Host", host),
     field("Port", port),
     field("User", user),
-    field("Database awal (opsional)", db),
+    field("Initial database (optional)", db),
     field("Password", password),
     field("SSL", ssl),
-    field("CA (opsional)", caPath),
-    el("label", { class: "check" }, [readOnly, el("span", { text: "Mode read-only (tolak semua penulisan)" })]),
-    el("label", { class: "check" }, [sshEnable, el("span", { text: "Pakai SSH tunnel" })]),
+    field("CA (optional)", caPath),
+    el("label", { class: "check" }, [readOnly, el("span", { text: "Read-only mode (reject all writes)" })]),
+    el("label", { class: "check" }, [sshEnable, el("span", { text: "Use SSH tunnel" })]),
     sshBox,
   ]);
 
   const collect = (): ConnectionConfig => ({
     ...cfg,
-    name: name.value.trim() || "tanpa nama",
+    name: name.value.trim() || "unnamed",
     host: host.value.trim(),
     port: Number(port.value) || 3306,
     user: user.value.trim(),
@@ -116,33 +116,33 @@ export function connectionDialog(existing: ConnectionConfig | null, onSaved: () 
   });
 
   modal({
-    title: existing ? `Edit koneksi: ${existing.name}` : "Koneksi baru",
+    title: existing ? `Edit connection: ${existing.name}` : "New connection",
     body,
     wide: true,
     buttons: [
-      { label: "Batal" },
+      { label: "Cancel" },
       {
-        label: "Tes koneksi",
+        label: "Test connection",
         onClick: async () => {
           try {
             const info = await api.testConnection(collect(), password.value || null);
-            toast(`Tersambung: ${info.version}`);
+            toast(`Connected: ${info.version}`);
           } catch (e) {
-            errorModal("Tes koneksi gagal", e);
+            errorModal("Connection test failed", e);
           }
           return false;
         },
       },
       {
-        label: "Simpan",
+        label: "Save",
         primary: true,
         onClick: async () => {
           try {
             await api.saveConnection(collect(), password.value || null);
-            toast("Koneksi disimpan.");
+            toast("Connection saved.");
             onSaved();
           } catch (e) {
-            errorModal("Gagal menyimpan koneksi", e);
+            errorModal("Failed to save connection", e);
             return false;
           }
         },
@@ -160,7 +160,7 @@ export function renderConnectionList(
 ) {
   host.innerHTML = "";
   if (connections.length === 0) {
-    host.append(el("p", { class: "hint", text: "Belum ada koneksi tersimpan." }));
+    host.append(el("p", { class: "hint", text: "No saved connections yet." }));
     return;
   }
   for (const c of connections) {
@@ -179,7 +179,7 @@ export function renderConnectionList(
       e.stopPropagation();
       onEdit(c);
     };
-    const del = el("button", { class: "icon", text: "🗑", title: "Hapus" });
+    const del = el("button", { class: "icon", text: "🗑", title: "Delete" });
     del.onclick = (e) => {
       e.stopPropagation();
       onDelete(c);
