@@ -4,6 +4,41 @@ GUI client MySQL/MariaDB gratis dan open source (MIT) untuk Windows 10/11 64-bit
 Alur kerjanya terinspirasi SQLyog, tetapi ditulis dari nol: Rust + Tauri 2,
 CodeMirror 6, driver `sqlx`. Tidak ada kode, ikon, logo, atau nama SQLyog yang dipakai.
 
+## Download (Windows 10/11 64-bit)
+
+Installer selalu ada di halaman rilis terbaru:
+
+**https://github.com/ikhsanhmr/SQLsan/releases/latest**
+
+| Berkas | Isi |
+| --- | --- |
+| `SQLsan_0.1.0_x64-setup.exe` | installer NSIS (disarankan, paling kecil) |
+| `SQLsan_0.1.0_x64.msi` | installer MSI untuk pemasangan lewat GPO/manual |
+| `SQLsan_0.1.0_x64-setup.exe.sha256` | checksum SHA256 berkas .exe |
+| `SQLsan_0.1.0_x64.msi.sha256` | checksum SHA256 berkas .msi |
+
+Cara pasang:
+
+1. Buka halaman rilis di atas, unduh `SQLsan_0.1.0_x64-setup.exe`.
+2. Verifikasi checksum (opsional, PowerShell):
+   `Get-FileHash .\SQLsan_0.1.0_x64-setup.exe -Algorithm SHA256`
+   lalu bandingkan dengan isi berkas `.sha256`.
+3. Jalankan installer.
+
+**Peringatan SmartScreen:** installer ini belum ditandatangani secara digital
+(belum ada sertifikat code signing), jadi Windows akan menampilkan
+"Windows protected your PC". Klik **More info**, lalu **Run anyway**.
+Kalau muncul peringatan lain yang tidak menyebut nama aplikasi ini, jangan
+dilanjutkan.
+
+Installer butuh **WebView2**. Windows 11 sudah memuatnya; di Windows 10
+installer akan mengunduh WebView2 kalau belum ada (butuh koneksi internet
+saat pemasangan).
+
+Installer ini dibuat otomatis oleh GitHub Actions (`.github/workflows/release.yml`)
+setiap kali tag `v*` didorong. Selama belum ada rilis di halaman Releases,
+artinya build Windows belum pernah selesai dan installer belum tersedia.
+
 ## Status fitur (jujur, apa adanya)
 
 Kolom "Teruji di mesin pengembangan" hanya berisi hal yang benar-benar dijalankan

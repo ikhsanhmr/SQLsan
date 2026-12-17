@@ -1,0 +1,124 @@
+name: Release Windows
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag rilis, mis. v0.1.0 (kosong = pakai versi dari tauri.conf.json)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build installer Windows + unggah ke Release
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Cek versi konsisten dan tentukan tag
+        shell: pwsh
+        run: |
+          $conf  = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          $cargo = (Select-String -Path src-tauri/Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
+          $pkg   = (Get-Content ui/package.json -Raw | ConvertFrom-Json).version
+          Write-Host "tauri.conf.json=$conf  src-tauri/Cargo.toml=$cargo  ui/package.json=$pkg"
+          if ($conf -ne $cargo -or $conf -ne $pkg) {
+            Write-Error "Versi tidak konsisten: $conf / $cargo / $pkg"
+            exit 1
+          }
+          if ("${{ github.event_name }}" -eq "push") {
+            $tag = "${{ github.ref_name }}"
+            if ($tag -ne "v$conf") {
+              Write-Error "Tag $tag tidak cocok dengan versi aplikasi v$conf"
+              exit 1
+            }
+          } elseif ("${{ inputs.tag }}" -ne "") {
+            $tag = "${{ inputs.tag }}"
+          } else {
+            $tag = "v$conf"
+          }
+          Write-Host "Tag rilis: $tag"
+          "VERSI=$conf" >> $env:GITHUB_ENV
+          "TAG=$tag" >> $env:GITHUB_ENV
+
+      - name: Pasang dependensi UI
+        working-directory: ui
+        run: npm ci
+
+      - name: Build installer (NSIS + MSI, x86_64-pc-windows-msvc)
+        working-directory: src-tauri
+        run: npx --yes @tauri-apps/cli@^2 build --target x86_64-pc-windows-msvc
+
+      - name: Siapkan aset rilis dengan nama stabil + checksum
+        shell: pwsh
+        run: |
+          $bundle = "src-tauri/target/x86_64-pc-windows-msvc/release/bundle"
+          New-Item -ItemType Directory -Force -Path dist-release | Out-Null
+
+          $nsis = Get-ChildItem "$bundle/nsis/*.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+          $msi  = Get-ChildItem "$bundle/msi/*.msi"  -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $nsis) { Write-Error "Installer NSIS tidak ditemukan di $bundle/nsis"; exit 1 }
+          if (-not $msi)  { Write-Error "Installer MSI tidak ditemukan di $bundle/msi";  exit 1 }
+
+          $exeName = "SQLsan_${env:VERSI}_x64-setup.exe"
+          $msiName = "SQLsan_${env:VERSI}_x64.msi"
+          Copy-Item $nsis.FullName "dist-release/$exeName"
+          Copy-Item $msi.FullName  "dist-release/$msiName"
+
+          $lines = @()
+          foreach ($f in @($exeName, $msiName)) {
+            $hash = (Get-FileHash "dist-release/$f" -Algorithm SHA256).Hash.ToLower()
+            $size = [math]::Round((Get-Item "dist-release/$f").Length / 1MB, 2)
+            "$hash  $f" | Out-File -FilePath "dist-release/$f.sha256" -Encoding ascii
+            $lines += "- ``$f`` ($size MB) - SHA256 ``$hash``"
+            Write-Host "$f  $size MB  $hash"
+          }
+
+          $notes = @(
+            "Installer Windows 10/11 64-bit untuk SQLsan $env:VERSI.",
+            "",
+            "Berkas:",
+            ($lines -join "`n"),
+            "",
+            "Build ini belum ditandatangani (belum ada sertifikat code signing), jadi Windows SmartScreen bisa memunculkan peringatan.",
+            "Klik More info, lalu Run anyway.",
+            "",
+            "Butuh WebView2 (Windows 11 sudah punya; Windows 10 biasanya sudah, kalau belum installer akan mengunduhnya).",
+            "",
+            "Dibangun otomatis oleh GitHub Actions dari tag $env:TAG."
+          ) -join "`n"
+          $notes | Out-File -FilePath dist-release/RELEASE_NOTES.md -Encoding utf8
+
+      - name: Unggah ke GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.TAG }}
+          name: SQLsan ${{ env.VERSI }}
+          body_path: dist-release/RELEASE_NOTES.md
+          draft: false
+          prerelease: false
+          fail_on_unmatched_files: true
+          files: |
+            dist-release/SQLsan_${{ env.VERSI }}_x64-setup.exe
+            dist-release/SQLsan_${{ env.VERSI }}_x64-setup.exe.sha256
+            dist-release/SQLsan_${{ env.VERSI }}_x64.msi
+            dist-release/SQLsan_${{ env.VERSI }}_x64.msi.sha256
