@@ -6,7 +6,7 @@ import { api, inTauri, type ConnectionConfig, type DatabaseInfo } from "./api";
 import { confirmDialog, el, errorModal, modal, toast } from "./dialogs";
 import { SqlEditor } from "./editor";
 import { processListDialog, usersDialog, variablesDialog } from "./features/admin";
-import { updateDialog } from "./features/updater";
+import { createUpdaterControl } from "./features/updater";
 import { dumpDialog, importCsvDialog, restoreDialog } from "./features/backup";
 import { renderTree, showDdl } from "./features/browse";
 import { connectionDialog, renderConnectionList } from "./features/connections";
@@ -88,7 +88,10 @@ function tbBtn(path: string, title: string, fn: () => void | Promise<void>) {
 const titleText = el("span", { text: "SQLsan 0.1 - [not connected]" });
 const titlebar = el("div", { class: "titlebar" }, [
   titleText,
-  el("div", { class: "win-btns" }, [el("span", { text: "–" }), el("span", { text: "□" }), el("span", { text: "✕" })]),
+  el("div", { class: "titlebar-right" }, [
+    createUpdaterControl(),
+    el("div", { class: "win-btns" }, [el("span", { text: "–" }), el("span", { text: "□" }), el("span", { text: "✕" })]),
+  ]),
 ]);
 
 const menuNames = ["File", "Edit", "Favorites", "Database", "Table", "Others", "Tools", "Window", "Help"];
@@ -155,10 +158,6 @@ const toolbar = el("div", { class: "toolbar" }, [
   el("span", { class: "sep" }),
   dbCombo,
   tbBtn(icons.refresh, "Reload database list", () => void refreshDatabases()),
-  tbBtn(icons.update, "Check for updates", () => {
-    if (!inTauri()) return toast("Updates are available in the desktop app only.", "err");
-    void updateDialog();
-  }),
   tbBtn(icons.about, "About SQLsan", () => about()),
 ]);
 
