@@ -64,6 +64,10 @@ jobs:
         working-directory: ui
         run: npm ci
 
+      - name: Build frontend (satu kali; tauri.conf.json tidak punya beforeBuildCommand)
+        working-directory: ui
+        run: npm run build
+
       - name: Build installer (NSIS + MSI, x86_64-pc-windows-msvc)
         working-directory: src-tauri
         run: npx --yes @tauri-apps/cli@^2 build --target x86_64-pc-windows-msvc
