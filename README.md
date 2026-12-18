@@ -253,4 +253,4 @@ ui/                   frontend TypeScript + CodeMirror 6
 
 MIT.
 
-Publisher: LOKPROMEDIA.
+Copyright LOKPROMEDIA. Teks lisensi MIT di atas berlaku apa adanya.
