@@ -4,7 +4,7 @@
 // tab hasil di bawah), bilah status berbagian.
 import { api, inTauri, type ColumnInfo, type ConnectionConfig, type DatabaseInfo } from "./api";
 import { initTheme } from "./theme";
-import { confirmDialog, describeError, el, errorModal, modal, promptDialog, toast } from "./dialogs";
+import { confirmDialog, describeError, el, errorModal, modal, placeMenu, promptDialog, toast } from "./dialogs";
 import { createDebugBar } from "./debugbar";
 import { isConnectionLost, setConnectionSettingsHandler } from "./errors";
 import { loadLayout, saveLayout, type Layout } from "./layout";
@@ -574,10 +574,8 @@ function openMenu(name: string) {
   const menu = el("div", { class: "ctxmenu", role: "menu" });
   const idx = menuNames.indexOf(name) + 1;
   const rect = (document.querySelector(`.menubar button:nth-child(${idx})`) as HTMLElement)?.getBoundingClientRect();
-  if (rect) {
-    menu.style.left = `${rect.left}px`;
-    menu.style.top = `${rect.bottom}px`;
-  }
+  const atX = rect ? rect.left : 4;
+  const atY = rect ? rect.bottom : 4;
   const item = (label: string, fn: () => void) => {
     const b = el("button", { type: "button", role: "menuitem", text: label });
     b.onclick = () => {
@@ -624,7 +622,7 @@ function openMenu(name: string) {
   } else {
     item("About SQLsan", () => about());
   }
-  document.body.append(menu);
+  placeMenu(menu, atX, atY);
   const close = () => {
     menu.remove();
     document.removeEventListener("click", close);
@@ -1259,8 +1257,8 @@ function openCopyMenu(anchor: HTMLElement) {
   document.querySelectorAll(".ctxmenu").forEach((n) => n.remove());
   const menu = el("div", { class: "ctxmenu", role: "menu" });
   const rect = anchor.getBoundingClientRect();
-  menu.style.left = `${rect.left}px`;
-  menu.style.top = `${rect.bottom + 2}px`;
+  const atX = rect.left;
+  const atY = rect.bottom + 2;
   const add = (label: string, fn: () => void) => {
     const b = el("button", { type: "button", role: "menuitem", text: label });
     b.onclick = () => {
@@ -1272,7 +1270,7 @@ function openCopyMenu(anchor: HTMLElement) {
   add("Copy as CSV", () => void grid.copyRows("csv"));
   add("Copy as JSON", () => void grid.copyRows("json"));
   add("Copy as SQL INSERT", () => void grid.copyRows("insert"));
-  document.body.append(menu);
+  placeMenu(menu, atX, atY);
   const close = () => {
     menu.remove();
     document.removeEventListener("click", close);
@@ -1438,36 +1436,47 @@ async function about() {
   });
 }
 
-/// Tinggi panel hasil dihitung ulang dari ukuran jendela. Splitter menulis tinggi
-/// inline, jadi CSS saja tidak cukup: di jendela pendek panel hasil bisa tinggal
-/// beberapa piksel dan grid tidak punya ruang untuk satu baris pun.
-function fitPanes() {
+/// Satu sumber anggaran tinggi panel: dipakai fitPanes dan splitter, bukan
+/// angka-angka tersebar. CSS tidak punya lantai tinggi sendiri.
+const TOP_MIN = 120;
+const BOTTOM_MIN = 220;
+const BOTTOM_HARD_MIN = 180;
+const SPLITTER_H = 6;
+
+function paneBudget(total: number, preferredBottom: number): { top: number; bottom: number } {
+  const usable = Math.max(0, total - SPLITTER_H);
+  const maxBottom = Math.max(0, usable - TOP_MIN); // panel atas tidak pernah di bawah 120
+  let bottom = preferredBottom > 0 ? preferredBottom : Math.round(usable * 0.46);
+  // Jangan pernah mengecilkan panel hasil di bawah 220 selama masih muat.
+  bottom = Math.max(bottom, Math.min(BOTTOM_MIN, maxBottom));
+  // Kalau total tidak cukup untuk kedua minimum, panel hasil turun lebih dulu,
+  // tidak pernah di bawah 180, dan jumlah keduanya tidak boleh melebihi total.
+  if (maxBottom < BOTTOM_MIN) bottom = Math.max(Math.min(bottom, maxBottom), Math.min(BOTTOM_HARD_MIN, maxBottom));
+  bottom = Math.max(0, Math.min(bottom, maxBottom));
+  return { top: usable - bottom, bottom };
+}
+
+/// Terapkan anggaran ke kedua panel dan minta CodeMirror mengukur ulang.
+function applyPaneHeights(preferredBottom: number) {
   const total = split.clientHeight - 12; // padding .split
   if (total <= 0) return;
-  const gap = 6;
-  const short = window.innerHeight <= 720;
-  const maxTop = short ? Math.round(window.innerHeight * 0.38) : total;
-  const current = bottomPane.getBoundingClientRect().height || total * 0.46;
-  let bottom = current;
-  // Jendela pendek: panel editor minimal 140 px (3-4 baris SQL) dan panel hasil
-  // minimal 260 px (kepala kolom, baris filter, dan empat baris data). Keduanya
-  // batas bawah, bukan tinggi tetap.
-  // Jendela pendek: editor tepat di batas bawahnya (140 px), sisanya untuk panel
-  // hasil. Keduanya batas bawah; sisa ruang diberikan ke grid.
-  // 240 px membuat grid hanya 2 baris; 260 px memberi 3 baris data sementara
-  // editor tetap di batas bawahnya (140 px).
-  if (short) bottom = Math.max(260, total - 140 - gap);
-  // Panel editor di batas bawahnya; sisa ruang diberikan ke grid.
-  bottom = Math.max(160, Math.min(bottom, total - 140));
-  bottomPane.style.height = `${Math.round(bottom)}px`;
-  // CodeMirror tidak membaca perubahan ukuran wadahnya sendiri: beri tinggi
-  // eksplisit pada wadah, lalu minta EditorView mengukur ulang.
+  const { top, bottom } = paneBudget(total, preferredBottom);
+  topPane.style.height = `${top}px`;
+  bottomPane.style.height = `${bottom}px`;
   const strip = queryTabs.getBoundingClientRect().height || 32;
-  const topH = topPane.getBoundingClientRect().height || total - bottom - gap;
-  const hostH = Math.max(64, Math.round(topH - strip - 6));
+  const hostH = Math.max(56, Math.round(top - strip - 6));
   editor.hostEl().style.height = `${hostH}px`;
   editor.measure();
   grid.redraw();
+}
+
+/// Tinggi panel dihitung ulang dari ukuran jendela: saat start, setelah susunan
+/// dipulihkan, dan setiap jendela diubah ukurannya.
+function fitPanes() {
+  const short = window.innerHeight <= 720;
+  const saved = bottomPane.getBoundingClientRect().height;
+  const preferred = saved > 0 ? saved : short ? 260 : 0;
+  applyPaneHeights(preferred);
 }
 
 let fitTimer: number | null = null;
@@ -1494,11 +1503,9 @@ splitter.addEventListener("pointerdown", (ev) => {
 window.addEventListener("pointermove", (ev) => {
   if (!draggingSplit) return;
   const rect = split.getBoundingClientRect();
-  const height = Math.min(rect.height - 90, Math.max(90, rect.bottom - ev.clientY));
-  bottomPane.style.height = `${height}px`;
-  // S4: tinggi tampak berubah, jadi grid harus dirender ulang (render virtual
-  // menghitung baris terlihat dari clientHeight).
-  grid.redraw();
+  // Klik menunjuk tinggi yang diinginkan; anggaran yang memutuskan batasnya.
+  const desired = Math.round(rect.bottom - ev.clientY - 6);
+  applyPaneHeights(desired);
 });
 window.addEventListener("pointerup", () => {
   if (!draggingSplit) return;

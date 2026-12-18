@@ -5,7 +5,7 @@
 //  - edit/hapus hanya memakai tabel dari metadata kolom hasil (bukan tabel terakhir dibuka).
 import type { ResultSet, RowEdit } from "./api";
 import { api } from "./api";
-import { confirmDialog, describeError, el, errorModal, modal, toast } from "./dialogs";
+import { confirmDialog, describeError, el, errorModal, modal, placeMenu, toast } from "./dialogs";
 import { ROW_HEIGHT, cellText, filterRows, isNull, resultTable, sortRows, visibleRange, type Cell, type SortSpec } from "./lib";
 import { copyText, rowsToText, type CopyFormat } from "./copy";
 import { buildWhere } from "./where";
@@ -381,6 +381,13 @@ export class ResultGrid {
     this.applyWidths();
   }
 
+  /** Tinggi baris dari computed style (satu sumber: --row-h), bukan angka cadangan. */
+  private rowHeight(): number {
+    const raw = getComputedStyle(this.root).getPropertyValue("--row-h").trim();
+    const n = Number.parseFloat(raw);
+    return Number.isFinite(n) && n > 0 ? n : ROW_HEIGHT;
+  }
+
   private widthOf(name: string): number {
     const w = this.colWidths[name];
     return Number.isFinite(w) && w >= 56 ? w : 150;
@@ -492,10 +499,14 @@ export class ResultGrid {
       this.updateStatus();
       return;
     }
-    this.spacer.style.height = `${rows.length * ROW_HEIGHT}px`;
-    const { start, end } = visibleRange(this.scroll.scrollTop, this.scroll.clientHeight, ROW_HEIGHT, rows.length);
+    // Tinggi baris dibaca dari computed style; viewport baris memakai
+    // clientHeight area scroll, yang sudah bersih dari kepala kolom dan baris
+    // filter (keduanya di luar area scroll).
+    const rowH = this.rowHeight();
+    this.spacer.style.height = `${rows.length * rowH}px`;
+    const { start, end } = visibleRange(this.scroll.scrollTop, this.scroll.clientHeight, rowH, rows.length);
     this.body.innerHTML = "";
-    this.body.style.transform = `translateY(${start * ROW_HEIGHT}px)`;
+    this.body.style.transform = `translateY(${start * rowH}px)`;
     this.body.setAttribute("role", "rowgroup");
     const editable = this.canEdit();
     for (let r = start; r < end; r++) {
@@ -710,8 +721,6 @@ export class ResultGrid {
   private openCellMenu(ev: MouseEvent, row: Cell[], column: string, cell: Cell, editable: boolean) {
     document.querySelectorAll(".ctxmenu").forEach((n) => n.remove());
     const menu = el("div", { class: "ctxmenu" });
-    menu.style.left = `${ev.clientX}px`;
-    menu.style.top = `${ev.clientY}px`;
     const add = (label: string, fn: () => void) => {
       const b = el("button", { type: "button", text: label });
       b.onclick = () => {
@@ -737,7 +746,7 @@ export class ResultGrid {
     menu.append(el("div", { class: "ctx-sep" }));
     if (editable) add("Edit cell…", () => void this.editCell(row, column, cell));
     add("Delete selected rows", () => void this.deleteSelected());
-    document.body.append(menu);
+    placeMenu(menu, ev.clientX, ev.clientY);
     const close = () => {
       menu.remove();
       document.removeEventListener("click", close);
