@@ -80,7 +80,7 @@ describe("modal aksesibilitas", () => {
   });
 
   it("dialog konfirmasi memakai pre-wrap untuk SQL", () => {
-    const p = confirmDialog("Delete", "DELETE FROM t\nWHERE id = 1", true);
+    const p = confirmDialog("Delete", "DELETE FROM t\nWHERE id = 1", true, "Delete row");
     const body = document.querySelector(".modal-body .confirm-text") as HTMLElement;
     expect(body).not.toBeNull();
     // jsdom tidak memuat style.css, jadi kelas + aturan CSS-nya yang diperiksa;
@@ -101,7 +101,7 @@ describe("modal aksesibilitas", () => {
   });
 
   it("confirmDialog mengembalikan true hanya kalau dikonfirmasi", async () => {
-    const p = confirmDialog("Delete", "Sure?", true);
+    const p = confirmDialog("Delete", "Sure?", true, "Delete row");
     const primary = [...document.querySelectorAll<HTMLButtonElement>(".modal-foot button")].find((b) =>
       b.classList.contains("primary"),
     ) as HTMLButtonElement;
@@ -110,7 +110,7 @@ describe("modal aksesibilitas", () => {
   });
 
   it("tombol Cancel di confirmDialog mengembalikan false", async () => {
-    const p = confirmDialog("Delete", "Sure?", true);
+    const p = confirmDialog("Delete", "Sure?", true, "Delete row");
     const cancel = [...document.querySelectorAll<HTMLButtonElement>(".modal-foot button")].find(
       (b) => b.textContent?.trim() === "Cancel",
     ) as HTMLButtonElement;

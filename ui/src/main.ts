@@ -344,6 +344,7 @@ limitRowsToggle.onchange = async () => {
       "Run without a row limit",
       "With the limit off, SQLsan asks the server for the whole result at once. On a large table that can take a long time and a lot of memory.\n\nKeep the limit and use Load 200 more instead?",
       true,
+      "Run anyway",
     );
     if (!ok) {
       limitRowsToggle.checked = true;

@@ -55,7 +55,7 @@ export function dumpDialog(databases: DatabaseInfo[]) {
               st = await api.dump(path, opts, false);
             } catch (e) {
               if (!String(e).includes("already exists")) throw e;
-              if (!(await confirmDialog("File already exists", `Overwrite ${path}?`, true))) return;
+              if (!(await confirmDialog("File already exists", `Overwrite ${path}?`, true, "Overwrite file"))) return;
               st = await api.dump(path, opts, true);
             }
             toast(`Backup finished: ${st.tables} objects, ${st.rows} rows, ${(st.bytes / 1024).toFixed(1)} KB.`);
@@ -92,6 +92,7 @@ export function restoreDialog(onDone: () => void) {
             "Run this script?",
             `The file will be executed on the current connection.\n\n${path}\n\nStatements in it can drop or overwrite data.`,
             true,
+            "Run script",
           );
           if (!ok) return false;
           try {
