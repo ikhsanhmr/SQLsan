@@ -90,6 +90,23 @@ export function hasConnectionSettingsHandler(): boolean {
   return settingsHandler !== null;
 }
 
+let logHandler: (() => void) | null = null;
+
+/** main.ts mendaftarkan pembuka log sesi; dialog galat memakainya. */
+export function setSessionLogHandler(fn: (() => void) | null): void {
+  logHandler = fn;
+}
+
+export function hasSessionLogHandler(): boolean {
+  return logHandler !== null;
+}
+
+export function openSessionLog(): boolean {
+  if (!logHandler) return false;
+  logHandler();
+  return true;
+}
+
 export function openConnectionSettings(): boolean {
   if (!settingsHandler) return false;
   settingsHandler();

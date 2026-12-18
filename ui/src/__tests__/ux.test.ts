@@ -171,8 +171,12 @@ describe("preferensi", () => {
     expect(loadPrefs().autoConnect).toBe(true);
   });
 
+  it("bilah debug mati secara bawaan", () => {
+    expect(loadPrefs().showDebugBar).toBe(false);
+  });
+
   it("pilihan pengguna tersimpan", () => {
-    savePrefs({ autoConnect: false });
+    savePrefs({ autoConnect: false, showDebugBar: false });
     expect(loadPrefs().autoConnect).toBe(false);
   });
 });

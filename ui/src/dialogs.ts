@@ -1,6 +1,12 @@
 // Dialog sederhana: modal, konfirmasi, input, dan tampilan teks panjang.
 import { copyText } from "./copy";
-import { explainError, hasConnectionSettingsHandler, openConnectionSettings } from "./errors";
+import {
+  explainError,
+  hasConnectionSettingsHandler,
+  hasSessionLogHandler,
+  openConnectionSettings,
+  openSessionLog,
+} from "./errors";
 // Modal ditumpuk: Escape hanya menutup dialog paling atas, dan tombol dimatikan
 // selama aksi asinkron berjalan supaya tidak terklik dua kali.
 
@@ -208,6 +214,10 @@ export function textModal(title: string, text: string, extra?: Node) {
 export type ErrorModalOptions = {
   /** Kalimat yang menjelaskan apa yang sedang dicoba saat galat muncul. */
   context?: string;
+  /** Akibat dari kegagalan ini: apa yang TIDAK terjadi. */
+  consequence?: string;
+  /** Aksi yang bisa diulang; tombol "Try again" hanya muncul kalau diisi. */
+  retry?: () => void;
 };
 
 /**
@@ -219,6 +229,9 @@ export function errorModal(title: string, err: unknown, opts: ErrorModalOptions 
   const info = explainError(err);
   const body = el("div", { class: "err-body" });
   if (opts.context) body.append(el("p", { class: "err-context", text: opts.context }));
+  // Akibat dari kegagalan ini, kalau pemanggil tahu: pengguna perlu tahu apa yang
+  // TIDAK terjadi, bukan hanya pesan servernya.
+  if (opts.consequence) body.append(el("p", { class: "err-consequence", text: opts.consequence }));
   const message = el("pre", { class: "code err-message" });
   message.textContent = info.message;
   body.append(message);
@@ -245,6 +258,27 @@ export function errorModal(title: string, err: unknown, opts: ErrorModalOptions 
     },
     { label: "Close" },
   ];
+  // "Try again" hanya muncul kalau pemanggil memberi aksi yang benar-benar bisa
+  // diulang; jangan pernah menawarkan tombol yang tidak melakukan apa-apa.
+  if (opts.retry) {
+    buttons.splice(1, 0, {
+      label: "Try again",
+      onClick: () => {
+        opts.retry?.();
+        return true;
+      },
+    });
+  }
+  // Log sesi selalu ada di jendela ini (tab Messages), jadi tombolnya selalu benar.
+  if (hasSessionLogHandler()) {
+    buttons.splice(buttons.length - 1, 0, {
+      label: "Open log",
+      onClick: () => {
+        openSessionLog();
+        return false;
+      },
+    });
+  }
   if (canOpenSettings) {
     buttons.splice(1, 0, {
       label: "Open connection settings",

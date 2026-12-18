@@ -5,8 +5,8 @@
 import { api, inTauri, type ColumnInfo, type ConnectionConfig, type DatabaseInfo } from "./api";
 import { initTheme } from "./theme";
 import { confirmDialog, describeError, el, errorModal, modal, placeMenu, promptDialog, toast } from "./dialogs";
-import { createDebugBar } from "./debugbar";
-import { isConnectionLost, setConnectionSettingsHandler } from "./errors";
+import { applyDebugBarPref, createDebugBar, setDebugBarMounter } from "./debugbar";
+import { isConnectionLost, setConnectionSettingsHandler, setSessionLogHandler } from "./errors";
 import { loadLayout, saveLayout, type Layout } from "./layout";
 import { buildFilteredQuery, duplicateColumns } from "./sqlfilter";
 import { loadPrefs } from "./prefs";
@@ -487,6 +487,21 @@ const paintDebug = () => {
 
 app.append(titlebar, menubar, toolbar, connTabs, el("div", { class: "body" }, [sidebar, main]));
 if (debugBar) app.append(debugBar);
+// Preferensi "Show debug bar" langsung berlaku tanpa menyalakan ulang aplikasi.
+setDebugBarMounter((on) => {
+  if (on && !debugBar) {
+    const bar = createDebugBar(() => [
+      `scenario=${state.connected ? "table" : "startup"}`,
+      `title=${titleText.textContent}`,
+      `traceDb=${state.connected ? 1 : 0}`,
+      `conn=${state.connectionId || "-"}`,
+      `rows=${grid.rowCount()}`,
+    ]);
+    if (bar) app.append(bar);
+  } else if (!on) {
+    document.querySelectorAll(".debugbar").forEach((n) => n.remove());
+  }
+});
 
 function setStatus(text: string) {
   statusMessage.textContent = text;
@@ -853,6 +868,8 @@ async function connect(id: string, opts: { quiet?: boolean; keepDatabase?: boole
     if (!opts.quiet) {
       errorModal("Connection failed", e, {
         context: cfg ? `Trying ${cfg.name}: ${cfg.user}@${cfg.host}:${cfg.port}.` : "The connection could not be opened.",
+        consequence: "No session was opened, so no query can run until a connection succeeds.",
+        retry: () => void connect(id, opts),
       });
     }
     return false;
@@ -1045,7 +1062,11 @@ async function runSql(sql: string, db?: string, table?: string) {
     grid.markStale("last query failed");
     hideTruncation();
     setStatus("Query failed.");
-    errorModal("Query failed", e);
+    errorModal("Query failed", e, {
+      context: "The statement was not run to completion.",
+      consequence: "The grid was cleared, so rows from an earlier query cannot be mistaken for this one.",
+      retry: () => void runSql(sql, db, table),
+    });
   }
 }
 
@@ -1073,7 +1094,11 @@ async function runCurrent(resetPage: boolean, page?: number) {
       // S6: hasil lama tidak boleh tampak seperti hasil query yang baru gagal.
       grid.markStale("last query failed");
       hideTruncation();
-      errorModal("Query failed", e);
+      errorModal("Query failed", e, {
+        context: `Trying to load page ${page}.`,
+        consequence: "The rows shown before were cleared; nothing on the server was changed.",
+        retry: () => void runCurrent(false, page),
+      });
     }
     return;
   }
@@ -1742,6 +1767,8 @@ window.addEventListener("beforeunload", () => {
 
 // Dialog galat memakai pembuka ini untuk tombol "Open connection settings".
 setConnectionSettingsHandler(() => openCurrentConnectionSettings());
+// Dialog galat menawarkan "Open log"; log sesi selalu ada di jendela ini.
+setSessionLogHandler(() => sessionLogDialog());
 
 void bootstrap();
 

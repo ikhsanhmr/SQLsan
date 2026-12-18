@@ -3,17 +3,22 @@
 export type Prefs = {
   /** Sambung otomatis ke koneksi terakhir saat aplikasi dibuka. */
   autoConnect: boolean;
+  /** Tampilkan bilah debug internal (untuk menelusuri masalah). */
+  showDebugBar: boolean;
 };
 
 const KEY = "sqlsan.prefs";
-const DEFAULTS: Prefs = { autoConnect: true };
+const DEFAULTS: Prefs = { autoConnect: true, showDebugBar: false };
 
 export function loadPrefs(): Prefs {
   try {
     const raw = localStorage.getItem(KEY);
     if (!raw) return { ...DEFAULTS };
     const parsed = JSON.parse(raw) as Partial<Prefs>;
-    return { autoConnect: parsed.autoConnect !== false };
+    return {
+      autoConnect: parsed.autoConnect !== false,
+      showDebugBar: parsed.showDebugBar === true,
+    };
   } catch {
     return { ...DEFAULTS };
   }

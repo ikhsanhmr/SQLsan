@@ -387,7 +387,7 @@ body {
   display: flex; justify-content: space-between; align-items: center; padding: 12px 16px;
   background: linear-gradient(var(--modal-head-a), var(--modal-head-b)); border-bottom: 1px solid var(--border-soft); font-size: 13px; color: var(--text);
 }
-.modal-head strong { font-weight: 600; }
+.modal-head strong { font-weight: 600; font-size: 14.5px; letter-spacing: .01em; }
 .modal-body { padding: 14px 16px; overflow: auto; background: var(--surface); }
 .modal-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 10px 16px; border-top: 1px solid var(--border-soft); background: var(--surface); }
 button { font: inherit; }
@@ -397,7 +397,10 @@ button { font: inherit; }
 }
 .modal button:hover:not(:disabled), .form button:hover:not(:disabled) { background: var(--surface-sunken); }
 .modal button:disabled, .form button:disabled { opacity: .55; cursor: default; }
-.modal button.primary { border-color: var(--primary-border); background: var(--primary-bg); color: var(--primary-text); font-weight: 600; }
+.modal button.primary { border-color: var(--primary-border); background: var(--primary-bg); color: var(--primary-text); font-weight: 650; }
+/* Tombol sekunder di kaki dialog: lebih tenang dari tombol utama. */
+.modal-foot button:not(.primary) { color: var(--muted); }
+.modal-foot button:not(.primary):hover:not(:disabled) { color: var(--text); }
 .modal button.primary:hover:not(:disabled) { background: var(--accent-hover); }
 button.icon { min-width: 0; border: none; background: transparent; padding: 0 4px; color: var(--text); }
 button.link { min-width: 0; border: none; background: transparent; padding: 0; color: var(--accent); font-weight: 600; text-align: left; }
@@ -449,6 +452,11 @@ fieldset.sub { border: 1px solid var(--border-soft); border-radius: 10px; paddin
 /* galat: pesan asli, saran tindakan, lalu tombol aksi */
 .err-body { display: flex; flex-direction: column; gap: 12px; }
 .err-context { margin: 0; color: var(--muted); font-size: 11.5px; }
+/* Akibat kegagalan: satu tingkat di bawah pesan server, tetapi tetap terbaca. */
+.err-consequence {
+  margin: 0; padding: 6px 8px; border-left: 2px solid var(--warn-border);
+  background: var(--warn-bg); color: var(--warn-text); font-size: 12px; border-radius: 0 6px 6px 0;
+}
 .err-message { max-height: 30vh; }
 .err-next {
   display: flex; flex-direction: column; gap: 3px; padding: 10px 12px;
@@ -459,7 +467,9 @@ fieldset.sub { border: 1px solid var(--border-soft); border-radius: 10px; paddin
 
 /* preferensi */
 .stack { display: flex; flex-direction: column; gap: 10px; }
-.pref-head { margin: 6px 0 0; font-size: 10.5px; font-weight: 700; letter-spacing: .06em; color: var(--muted); }
+/* Judul bagian di Preferences: pemisah hierarki, bukan isi. */
+.pref-head { margin: 14px 0 2px; font-size: 10.5px; font-weight: 700; letter-spacing: .06em; color: var(--muted); }
+.pref-head:first-child { margin-top: 2px; }
 .pref-row { display: flex; align-items: flex-start; gap: 9px; padding: 8px 10px; border: 1px solid var(--border-soft); border-radius: 9px; background: var(--surface); }
 .pref-row > span { display: flex; flex-direction: column; gap: 2px; }
 .theme-list { display: flex; flex-direction: column; gap: 4px; }

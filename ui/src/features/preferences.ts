@@ -1,5 +1,6 @@
 // Preferences: berbagian (Startup, Appearance, Updates). Setiap perubahan
 // langsung berlaku dan langsung tersimpan.
+import { applyDebugBarPref } from "../debugbar";
 import { el, modal } from "../dialogs";
 import { loadPrefs, setPref } from "../prefs";
 import { applyTheme, currentTheme, THEMES, type ThemeName } from "../theme";
@@ -51,6 +52,28 @@ export function preferencesDialog(): void {
     el("h3", { class: "pref-head", text: "Appearance" }),
     group,
     el("p", { class: "hint", text: "The theme is applied immediately and remembered next time the app starts." }),
+  );
+
+  // --- Troubleshooting ---
+  const debugBar = el("input", { type: "checkbox", id: "pref-debugbar" }) as HTMLInputElement;
+  debugBar.checked = loadPrefs().showDebugBar;
+  debugBar.onchange = () => {
+    setPref("showDebugBar", debugBar.checked);
+    // Langsung berlaku: pengguna yang menyalakannya perlu melihat bilahnya sekarang.
+    applyDebugBarPref(debugBar.checked);
+  };
+  body.append(
+    el("h3", { class: "pref-head", text: "Troubleshooting" }),
+    el("label", { class: "pref-row", for: "pref-debugbar" }, [
+      debugBar,
+      el("span", {}, [
+        el("strong", { text: "Show the debug bar" }),
+        el("span", {
+          class: "hint",
+          text: "A thin line at the bottom of the window with the current scenario, connection, and row count. Only needed when tracing a problem; it is off by default.",
+        }),
+      ]),
+    ]),
   );
 
   // --- Updates ---
