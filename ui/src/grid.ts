@@ -205,6 +205,13 @@ export class ResultGrid {
     return allowed && !!this.editTarget && this.keys.length > 0;
   }
 
+  /// Gambar ulang setelah ukuran tampak berubah (resize jendela / splitter).
+  redraw() {
+    if (!this.rs) return;
+    this.renderRows();
+    this.updateStatus();
+  }
+
   private renderEmpty() {
     this.headRow.innerHTML = "";
     this.body.innerHTML = "";
@@ -576,6 +583,8 @@ export class ResultGrid {
       this.filter ? `filter: "${this.filter}"` : "",
       target,
       this.checkedIds.size ? `${this.checkedIds.size} selected` : "",
+      // S17: sortir hanya berlaku pada halaman yang sedang tampil.
+      this.sort && this.pageSize > 0 ? "sorted on this page only" : "",
     ].filter(Boolean);
     this.statusText.textContent = bits.join(" · ");
     this.pageLabel.textContent = ` page ${this.page} `;

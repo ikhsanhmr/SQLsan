@@ -938,12 +938,18 @@ window.addEventListener("pointermove", (ev) => {
   const rect = split.getBoundingClientRect();
   const height = Math.min(rect.height - 90, Math.max(90, rect.bottom - ev.clientY));
   bottomPane.style.height = `${height}px`;
+  // S4: tinggi tampak berubah, jadi grid harus dirender ulang (render virtual
+  // menghitung baris terlihat dari clientHeight).
+  grid.redraw();
 });
 window.addEventListener("pointerup", () => {
   if (!draggingSplit) return;
   draggingSplit = false;
   splitter.classList.remove("dragging");
 });
+
+// S4: jendela diubah ukurannya -> grid digambar ulang.
+window.addEventListener("resize", () => grid.redraw());
 
 window.addEventListener("keydown", (ev) => {
   if (ev.key === "F9") {

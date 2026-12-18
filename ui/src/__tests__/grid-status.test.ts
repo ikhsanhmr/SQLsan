@@ -64,3 +64,16 @@ describe("bilah status grid", () => {
     expect(document.querySelector(".pager input[type=search]")).not.toBeNull();
   });
 });
+
+describe("sortir per halaman", () => {
+  it("bilah status menyebut sortir hanya berlaku di halaman ini", async () => {
+    document.body.innerHTML = "";
+    const grid = new ResultGrid({ onPage: () => {}, getEditable: () => false, keyColumns: async () => [] });
+    document.body.append(grid.root);
+    grid.setResult(rs);
+    const header = document.querySelectorAll(".grid-head .grid-cell");
+    // klik kepala kolom pertama (setelah kolom nomor & centang)
+    (header[2] as HTMLElement).click();
+    expect(document.querySelector(".grid-status")?.textContent).toContain("sorted on this page only");
+  });
+});

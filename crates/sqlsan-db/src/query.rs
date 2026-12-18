@@ -4,7 +4,7 @@ use std::time::Instant;
 
 use futures_util::TryStreamExt;
 use sqlx::mysql::MySqlRow;
-use sqlx::{Column, Either, Row, TypeInfo, ValueRef};
+use sqlx::{Column, Either, Executor, Row, Statement, TypeInfo, ValueRef};
 
 use crate::error::{DbError, DbResult};
 use crate::guard;
@@ -214,8 +214,10 @@ pub async fn fetch_rows(
                         rs.columns = columns_of(&row);
                     }
                     if rs.rows.len() as u32 >= max_rows {
+                        // S7: jangan terus menarik baris dari server; hentikan stream
+                        // supaya koneksi tidak sibuk dan tab lain tidak menunggu.
                         rs.truncated = true;
-                        continue;
+                        break;
                     }
                     rs.rows.push(decode_row(&row));
                 }
@@ -236,7 +238,18 @@ pub async fn run(
 ) -> DbResult<ResultSet> {
     guard::enforce_read_only(&session.cfg, sql)?;
     guard::enforce_confirmation(sql, confirmed)?;
-    let (paged_sql, _) = build_paged_sql(sql, opts.page, opts.page_size);
+    let (mut paged_sql, _) = build_paged_sql(sql, opts.page, opts.page_size);
+    // S7: bila tanpa paginasi tetapi ada batas baris, minta batas itu ke server.
+    if opts.page == 0
+        && opts.max_rows > 0
+        && !crate::sqltext::has_top_level_keyword(&paged_sql, "LIMIT")
+        && matches!(
+            crate::sqltext::first_keyword(&paged_sql).as_str(),
+            "SELECT" | "WITH" | "TABLE"
+        )
+    {
+        paged_sql = format!("{} LIMIT {}", paged_sql, opts.max_rows.saturating_add(1));
+    }
     let mut conn = session.work_conn().await?;
     let id = connection_id(&mut conn).await.ok();
     session.set_current_query(&opts.key, id);
@@ -338,6 +351,32 @@ where
     }
     session.set_current_query("", None);
     Ok(count)
+}
+
+/// Ambil metadata kolom TANPA mengeksekusi query (dipakai ekspor hasil kosong).
+/// Memakai prepare, jadi tidak ada baris yang dibaca dan tidak perlu LIMIT.
+pub async fn columns_only(session: &Session, sql: &str) -> DbResult<ResultSet> {
+    let body = crate::sqltext::trim_trailing_semicolon(sql);
+    let mut conn = session.work_conn().await?;
+    use sqlx::SqlSafeStr;
+    let stmt = conn
+        .prepare(sqlx::AssertSqlSafe(body).into_sql_str())
+        .await?;
+    let columns: Vec<ColumnMeta> = stmt
+        .columns()
+        .iter()
+        .map(|c| ColumnMeta {
+            name: c.name().to_string(),
+            type_name: c.type_info().name().to_string(),
+            nullable: false,
+            table: String::new(),
+            org_table: String::new(),
+        })
+        .collect();
+    Ok(ResultSet {
+        columns,
+        ..Default::default()
+    })
 }
 
 pub async fn connection_id(conn: &mut sqlx::MySqlConnection) -> DbResult<u64> {

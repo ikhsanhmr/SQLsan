@@ -60,6 +60,24 @@ impl ExportOptions {
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
+/// Pembungkus Write yang menghitung byte benar-benar tertulis (dipakai stats.bytes).
+struct Counting<W: Write> {
+    inner: W,
+    bytes: u64,
+}
+
+impl<W: Write> Write for Counting<W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let n = self.inner.write(buf)?;
+        self.bytes += n as u64;
+        Ok(n)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+#[derive(Debug, Default)]
 pub struct ExportStats {
     pub rows: u64,
     pub bytes: u64,
@@ -114,6 +132,11 @@ pub async fn export<W: Write>(
 ) -> DbResult<ExportStats> {
     let start = Instant::now();
     let mut stats = ExportStats::default();
+    let mut counter = Counting {
+        inner: writer,
+        bytes: 0,
+    };
+    let writer = &mut counter;
     let mut header_written = false;
     let mut sql_batch: Vec<String> = Vec::new();
     let mut cols: Vec<ColumnMeta> = Vec::new();
@@ -165,10 +188,18 @@ pub async fn export<W: Write>(
             ExportFormat::Json => {
                 let mut obj = serde_json::Map::new();
                 for (i, cell) in row.iter().enumerate() {
-                    let name = cols
+                    // S8: kolom bernama sama (a.id, b.id) diberi sufiks, bukan ditimpa.
+                    let mut name = cols
                         .get(i)
                         .map(|c| c.name.clone())
                         .unwrap_or_else(|| format!("column{}", i + 1));
+                    if obj.contains_key(&name) {
+                        let mut n = 2;
+                        while obj.contains_key(&format!("{}_{}", name, n)) {
+                            n += 1;
+                        }
+                        name = format!("{}_{}", name, n);
+                    }
                     obj.insert(name, json_value(cell));
                 }
                 let sep = if first_json {
@@ -235,7 +266,22 @@ pub async fn export<W: Write>(
         }
         ExportFormat::Csv => {}
     }
+    // S8: hasil kosong tetap menulis header CSV (kolom diambil dari metadata).
+    if opts.format == ExportFormat::Csv && opts.csv_header && !header_written {
+        if let Ok(rs) = crate::query::columns_only(session, &opts.sql).await {
+            let line = rs
+                .columns
+                .iter()
+                .map(|c| csv_field(&c.name))
+                .collect::<Vec<_>>()
+                .join(",");
+            if !line.is_empty() {
+                writeln!(writer, "{}", line)?;
+            }
+        }
+    }
     writer.flush()?;
+    stats.bytes = counter.bytes;
     stats.rows = total;
     stats.elapsed_ms = start.elapsed().as_millis() as u64;
     progress(total);

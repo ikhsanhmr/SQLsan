@@ -1450,3 +1450,92 @@ async fn kolom_teks_latin1_tampil_sebagai_teks_bukan_hex() {
     assert!(text.starts_with("caf"), "isi: {text}");
     let _ = c.s.exec_admin(&format!("DROP TABLE {}", t)).await;
 }
+
+#[tokio::test]
+async fn ekspor_kosong_tetap_menulis_header_dan_bytes() {
+    let Some(c) = setup("SQLSAN_TEST_MYSQL", "exempty").await else {
+        return;
+    };
+    let mut out: Vec<u8> = Vec::new();
+    let opts = export::ExportOptions {
+        format: export::ExportFormat::Csv,
+        database: c.db.clone(),
+        table: "barang".into(),
+        sql: format!("SELECT id, nama FROM `{}`.`barang` WHERE id = -1", c.db),
+        csv_header: true,
+        batch_rows: 100,
+    };
+    let st = export::export(&c.s, &opts, &mut out, &mut |_| {})
+        .await
+        .unwrap();
+    let text = String::from_utf8(out).unwrap();
+    assert_eq!(st.rows, 0);
+    assert!(
+        text.contains("id") && text.contains("nama"),
+        "header hilang: {text:?}"
+    );
+    assert_eq!(
+        st.bytes,
+        text.len() as u64,
+        "stats.bytes harus sama dengan byte tertulis"
+    );
+    assert!(st.bytes > 0);
+}
+
+#[tokio::test]
+async fn ekspor_json_nama_kolom_kembar_tidak_tertimpa() {
+    let Some(c) = setup("SQLSAN_TEST_MYSQL", "exdup").await else {
+        return;
+    };
+    let mut out: Vec<u8> = Vec::new();
+    let opts = export::ExportOptions {
+        format: export::ExportFormat::Json,
+        database: c.db.clone(),
+        table: "barang".into(),
+        sql: format!(
+            "SELECT a.id, b.id FROM `{db}`.`barang` a JOIN `{db}`.`kategori` b ON a.kategori_id = b.id LIMIT 1",
+            db = c.db
+        ),
+        csv_header: false,
+        batch_rows: 10,
+    };
+    export::export(&c.s, &opts, &mut out, &mut |_| {})
+        .await
+        .unwrap();
+    let text = String::from_utf8(out).unwrap();
+    assert!(text.contains("\"id\""), "json: {text}");
+    assert!(
+        text.contains("\"id_2\""),
+        "kolom kembar harus diberi sufiks: {text}"
+    );
+}
+
+#[tokio::test]
+async fn max_rows_menghentikan_stream() {
+    let Some(c) = setup("SQLSAN_TEST_MYSQL", "maxrows").await else {
+        return;
+    };
+    // 3 detik per baris: kalau stream tidak dihentikan, tes akan lama
+    let started = std::time::Instant::now();
+    let rs = query::run(
+        &c.s,
+        // tanpa LIMIT: batas baris harus diminta ke server (S7)
+        "SELECT SLEEP(0.05) AS t FROM information_schema.columns",
+        &query::QueryOptions {
+            page: 0,
+            page_size: 0,
+            max_rows: 2,
+            key: String::new(),
+        },
+        true,
+    )
+    .await
+    .unwrap();
+    assert_eq!(rs.rows.len(), 2);
+    assert!(rs.truncated);
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(3),
+        "stream tidak berhenti saat batas tercapai: {:?}",
+        started.elapsed()
+    );
+}
