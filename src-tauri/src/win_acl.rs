@@ -17,6 +17,7 @@
 //!   sebabnya,
 //! - pemeriksaan gagal (deskripsi keamanan atau SID pengguna tidak terbaca) ->
 //!   peringatan bahwa izin tidak bisa dipastikan.
+//!
 //! Keadaan aman tidak pernah disimpulkan dari data yang tidak lengkap.
 
 /// Hasil analisis satu security descriptor.
