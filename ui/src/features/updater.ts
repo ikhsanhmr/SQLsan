@@ -17,6 +17,38 @@ export type UpdaterControl = {
   render: (snapshot: AutoUpdateSnapshot) => void;
 };
 
+/**
+ * Pesan galat pembaruan dalam bahasa manusia: sebab dan langkah berikutnya.
+ * Teks asli dari lapisan HTTP tidak pernah ditampilkan di jendela; ia sudah
+ * dicatat di <data_dir>/logs/update.log untuk kita.
+ */
+export function explainUpdateFailure(raw: string): string {
+  const t = (raw || "").toLowerCase();
+  if (t.includes("404") || t.includes("not found")) {
+    return "Berkas pembaruan tidak ditemukan di server. Coba lagi nanti; kalau tetap gagal, unduh pembaruannya dari halaman rilis.";
+  }
+  if (
+    t.includes("no space") ||
+    t.includes("disk") ||
+    t.includes("storage") ||
+    t.includes("quota")
+  ) {
+    return "Ruang penyimpanan tidak cukup untuk mengunduh pembaruan. Kosongkan sebagian ruang, lalu coba lagi.";
+  }
+  if (
+    t.includes("connect") ||
+    t.includes("dns") ||
+    t.includes("timed out") ||
+    t.includes("timeout") ||
+    t.includes("error sending request") ||
+    t.includes("network") ||
+    t.includes("offline")
+  ) {
+    return "Koneksi ke server pembaruan terputus. Periksa jaringan, lalu coba lagi.";
+  }
+  return "Pembaruan tidak bisa diambil. Coba lagi; teks aslinya tercatat di log pembaruan.";
+}
+
 export function createUpdaterControl(updater: AutoUpdater): UpdaterControl {
   const wrap = el("div", { class: "upd-wrap" });
   const btn = el("button", { class: "upd-btn", title: "Check for updates" });
@@ -98,9 +130,11 @@ export function createUpdaterControl(updater: AutoUpdater): UpdaterControl {
         setActions([{ label: "Check now", onClick: () => void updater.download() }]);
         return;
       case "failed":
-        status.textContent = "Could not get the update.";
-        detail.textContent = snapshot.error ?? "";
-        setActions([{ label: "Try again", onClick: () => void updater.download() }]);
+        // Satu kalimat untuk pengguna, satu baris mentah di log - bukan dua
+        // pesan berbeda untuk kegagalan yang sama.
+        status.textContent = "Pembaruan gagal diambil.";
+        detail.textContent = explainUpdateFailure(snapshot.error ?? "");
+        setActions([{ label: "Coba lagi", onClick: () => void updater.download() }]);
         return;
       default:
         status.textContent = "Updates are checked automatically after the app starts.";
@@ -131,8 +165,8 @@ export function createUpdaterControl(updater: AutoUpdater): UpdaterControl {
       return;
     }
     if (outcome.reason === "failed") {
-      status.textContent = "The update could not be installed.";
-      detail.textContent = outcome.message ?? "";
+      status.textContent = "Pembaruan gagal dipasang.";
+      detail.textContent = explainUpdateFailure(outcome.message ?? "");
       setActions([{ label: "Check now", onClick: () => void updater.download() }]);
       return;
     }

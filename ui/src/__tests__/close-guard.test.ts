@@ -104,6 +104,22 @@ describe("log pembaruan", () => {
     expect(mainSrc).toContain("api.logUpdate(message)");
   });
 
+  it("pesan galat pembaruan memetakan sebabnya, bukan teks HTTP mentah", async () => {
+    const { explainUpdateFailure } = await import("../features/updater");
+    expect(explainUpdateFailure("Download request failed with status: 404 Not Found")).toContain(
+      "tidak ditemukan di server",
+    );
+    expect(explainUpdateFailure("error sending request for url (https://x)")).toContain(
+      "Koneksi ke server pembaruan terputus",
+    );
+    expect(explainUpdateFailure("No space left on device")).toContain("Ruang penyimpanan");
+    expect(explainUpdateFailure("something odd")).toContain("log pembaruan");
+    // Teks mentah tidak pernah diteruskan ke jendela.
+    for (const raw of ["404 Not Found", "error sending request for url", "No space left on device"]) {
+      expect(explainUpdateFailure(raw)).not.toContain(raw);
+    }
+  });
+
   it("popover memberi tahu aplikasi akan ditutup sebelum memasang", () => {
     const src = readFileSync(resolve(__dirname, "../features/updater.ts"), "utf8");
     expect(src).toContain("Installing closes SQLsan first");
