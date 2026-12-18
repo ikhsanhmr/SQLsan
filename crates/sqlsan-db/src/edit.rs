@@ -160,7 +160,11 @@ pub async fn apply_batch(session: &Session, edits: &[RowEdit]) -> DbResult<Vec<S
             .execute(&mut *tx)
             .await
         {
-            return Err(DbError::Msg(format!("cancelled (rolled back): {}", e)));
+            // Pesan server diteruskan apa adanya (foreign key, nilai duplikat,
+            // kolom tidak ada), tanpa menempelkan SQL atau nilai baris: SQL-nya
+            // sudah dikembalikan ke UI lewat Vec<String>, dan pesan galat sering
+            // tersalin ke tangkapan layar.
+            return Err(DbError::Msg(format!("all changes were rolled back: {e}")));
         }
     }
     tx.commit().await?;

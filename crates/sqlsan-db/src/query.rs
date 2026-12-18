@@ -9,7 +9,9 @@ use sqlx::{Column, Either, Executor, Row, Statement, TypeInfo, ValueRef};
 use crate::error::{DbError, DbResult};
 use crate::guard;
 use crate::session::Session;
-use crate::sqltext::{first_keyword, has_top_level_keyword, trim_trailing_semicolon};
+use crate::sqltext::{
+    append_clause, first_keyword, has_top_level_keyword, trim_trailing_semicolon,
+};
 use crate::value::{Cell, ColumnMeta, ResultSet};
 
 #[derive(Clone, Debug)]
@@ -34,41 +36,92 @@ impl Default for QueryOptions {
     }
 }
 
-/// Bungkus SELECT dengan LIMIT/OFFSET bila aman. Kembalikan (sql, dipaginasi).
-pub fn build_paged_sql(sql: &str, page: u32, page_size: u32) -> (String, bool) {
+/// Satu-satunya tempat yang memutuskan apakah LIMIT/OFFSET boleh ditempelkan ke
+/// kueri ini. Dipakai baik untuk menempelkan klausa maupun untuk mengisi medan
+/// `pageable` pada hasil, supaya UI tidak pernah menghitung ulang aturannya.
+pub fn can_paginate(sql: &str) -> bool {
     let body = trim_trailing_semicolon(sql);
     let kw = first_keyword(body);
     let select_like = matches!(kw.as_str(), "SELECT" | "WITH" | "TABLE");
     let has_limit = has_top_level_keyword(body, "LIMIT");
-    let locks = {
-        let up = crate::sqltext::normalize_for_match(body);
-        up.contains("FOR UPDATE") || up.contains("LOCK IN SHARE MODE")
-    };
-    if select_like && !has_limit && !locks && page > 0 && page_size > 0 {
+    // LIMIT setelah FOR UPDATE / LOCK IN SHARE MODE adalah galat sintaks di MySQL,
+    // jadi kueri yang mengunci baris tidak boleh dipaginasi.
+    // Penguncian dideteksi pada teks yang literalnya sudah disamarkan: teks
+    // 'FOR UPDATE' di dalam string bukan penguncian.
+    let masked = crate::sqltext::scan(body).masked;
+    let up = crate::sqltext::normalize_for_match(&masked);
+    let locks = up.contains("FOR UPDATE") || up.contains("LOCK IN SHARE MODE");
+    select_like && !has_limit && !locks
+}
+
+/// Hasil penyiapan kueri: SQL final plus apa yang benar-benar dilakukan.
+pub struct PagedQuery {
+    pub sql: String,
+    /// LIMIT/OFFSET benar-benar ditempelkan ke SQL ini.
+    pub paginated: bool,
+    /// Kueri seharusnya dipaginasi, tetapi ujungnya komentar blok yang tidak
+    /// ditutup sehingga klausa tidak bisa ditempatkan dengan benar.
+    pub comment_blocks_clause: bool,
+}
+
+/// Bungkus SELECT dengan LIMIT/OFFSET bila aman. Klausa ditempatkan sebelum
+/// komentar di ujung teks, bukan setelahnya.
+pub fn build_paged_sql(sql: &str, page: u32, page_size: u32) -> PagedQuery {
+    let body = trim_trailing_semicolon(sql);
+    if page > 0 && page_size > 0 && can_paginate(body) {
         let offset = (page.saturating_sub(1)) as u64 * page_size as u64;
         // Tempelkan LIMIT/OFFSET langsung: membungkusnya dalam derived table
         // ("SELECT * FROM (...) AS x") gagal pada join yang punya nama kolom kembar
         // dan mengubah arti ORDER BY.
-        (
-            format!("{} LIMIT {} OFFSET {}", body, page_size, offset),
-            true,
-        )
-    } else {
-        (body.to_string(), false)
+        let clause = format!(" LIMIT {} OFFSET {}", page_size, offset);
+        return match append_clause(body, &clause) {
+            Ok(sql) => PagedQuery {
+                sql,
+                paginated: true,
+                comment_blocks_clause: false,
+            },
+            Err(_) => PagedQuery {
+                sql: body.to_string(),
+                paginated: false,
+                comment_blocks_clause: true,
+            },
+        };
+    }
+    PagedQuery {
+        sql: body.to_string(),
+        paginated: false,
+        comment_blocks_clause: false,
+    }
+}
+
+/// Nama tabel asal sebuah kolom, tanpa awalan schema. Kosong bila kolom berasal
+/// dari ekspresi atau server tidak memberi tahu.
+fn column_table<C: Column>(c: &C) -> String {
+    match c.origin().table_column() {
+        Some(tc) => {
+            let t = tc.table.to_string();
+            match t.rsplit_once('.') {
+                Some((_, base)) => base.to_string(),
+                None => t,
+            }
+        }
+        None => String::new(),
+    }
+}
+
+fn column_meta<C: Column>(c: &C) -> ColumnMeta {
+    let table = column_table(c);
+    ColumnMeta {
+        name: c.name().to_string(),
+        type_name: c.type_info().name().to_string(),
+        nullable: false,
+        table: table.clone(),
+        org_table: table,
     }
 }
 
 pub fn columns_of(row: &MySqlRow) -> Vec<ColumnMeta> {
-    row.columns()
-        .iter()
-        .map(|c| ColumnMeta {
-            name: c.name().to_string(),
-            type_name: c.type_info().name().to_string(),
-            nullable: false,
-            table: String::new(),
-            org_table: String::new(),
-        })
-        .collect()
+    row.columns().iter().map(column_meta).collect()
 }
 
 /// Batas presisi ganda IEEE-754. Integer di luar ini dikirim sebagai teks supaya
@@ -213,9 +266,10 @@ pub async fn fetch_rows(
                     if rs.columns.is_empty() {
                         rs.columns = columns_of(&row);
                     }
-                    if rs.rows.len() as u32 >= max_rows {
-                        // S7: jangan terus menarik baris dari server; hentikan stream
-                        // supaya koneksi tidak sibuk dan tab lain tidak menunggu.
+                    // N18: hasil baru dianggap terpotong kalau baris ke-(max+1)
+                    // benar-benar ada. Hasil yang jumlahnya tepat sama dengan batas
+                    // tidak boleh dilaporkan terpotong. max_rows = 0 berarti tanpa batas.
+                    if max_rows > 0 && rs.rows.len() as u32 >= max_rows {
                         rs.truncated = true;
                         break;
                     }
@@ -224,8 +278,23 @@ pub async fn fetch_rows(
             }
         }
     }
+    // Hasil tanpa baris tetap harus punya kolom: kepala grid, ekspor CSV, dan
+    // dialog Add row memakai metadata itu. Tanpa baris, metadata diambil dari
+    // prepared statement (satu round trip tambahan, hanya untuk hasil kosong).
+    if rs.columns.is_empty() && crate::sqltext::first_keyword(sql).eq_ignore_ascii_case("SELECT") {
+        use sqlx::SqlSafeStr;
+        if let Ok(stmt) = conn.prepare(sqlx::AssertSqlSafe(sql).into_sql_str()).await {
+            rs.columns = stmt.columns().iter().map(column_meta).collect();
+        }
+    }
     rs.elapsed_ms = start.elapsed().as_millis() as u64;
     Ok(rs)
+}
+
+fn unterminated_comment_msg() -> String {
+    "The row limit could not be applied: the query ends inside an unterminated /* comment */. \
+Close the comment (add */ at the end) and run the query again."
+        .to_string()
 }
 
 /// Jalankan satu pernyataan pengguna: cek read-only, konfirmasi, paginasi,
@@ -238,24 +307,34 @@ pub async fn run(
 ) -> DbResult<ResultSet> {
     guard::enforce_read_only(&session.cfg, sql)?;
     guard::enforce_confirmation(sql, confirmed)?;
-    let (mut paged_sql, _) = build_paged_sql(sql, opts.page, opts.page_size);
+    let paged = build_paged_sql(sql, opts.page, opts.page_size);
+    // P1-2: ujung komentar blok yang tidak ditutup membuat klausa tidak bisa
+    // ditempatkan. Menjalankan kueri tanpa batas baris secara diam-diam akan
+    // mengirim kueri tak terbatas, jadi lebih baik berhenti dan memberi tahu.
+    if paged.comment_blocks_clause {
+        return Err(DbError::Msg(unterminated_comment_msg()));
+    }
+    let mut paged_sql = paged.sql;
     // S7: bila tanpa paginasi tetapi ada batas baris, minta batas itu ke server.
-    if opts.page == 0
-        && opts.max_rows > 0
-        && !crate::sqltext::has_top_level_keyword(&paged_sql, "LIMIT")
-        && matches!(
-            crate::sqltext::first_keyword(&paged_sql).as_str(),
-            "SELECT" | "WITH" | "TABLE"
-        )
-    {
-        paged_sql = format!("{} LIMIT {}", paged_sql, opts.max_rows.saturating_add(1));
+    // Syaratnya sama dengan syarat paginasi (can_paginate), jadi kueri ber-lock
+    // atau non-SELECT tidak pernah diakhiri LIMIT yang bikin galat sintaks.
+    if opts.page == 0 && opts.max_rows > 0 && can_paginate(sql) {
+        let clause = format!(" LIMIT {}", opts.max_rows.saturating_add(1));
+        match append_clause(&paged_sql, &clause) {
+            Ok(s) => paged_sql = s,
+            Err(_) => return Err(DbError::Msg(unterminated_comment_msg())),
+        }
     }
     let mut conn = session.work_conn().await?;
     let id = connection_id(&mut conn).await.ok();
-    session.set_current_query(&opts.key, id);
+    // Penjaga: slot dibersihkan juga kalau fetch_rows galat atau dibatalkan.
+    let _slot = session.hold_query_slot(&opts.key, id);
     let result = fetch_rows(&mut conn, &paged_sql, opts.max_rows).await;
-    session.set_current_query(&opts.key, None);
     let mut rs = result?;
+    // P1-1: hasil melaporkan apakah paging BENAR-BENAR bisa dipakai untuk kueri
+    // ini, diisi dari fungsi yang sama yang memutuskan menempelkan LIMIT/OFFSET.
+    // UI hanya membaca medan ini; aturannya tidak dihitung ulang di sana.
+    rs.pageable = can_paginate(sql);
     // Simpan SQL asli: UI memakai ini untuk ekspor, dan ekspor harus mengambil
     // SELURUH hasil, bukan hanya halaman yang sedang tampil.
     rs.sql = sql.to_string();
@@ -288,7 +367,7 @@ pub async fn run_all(
             result = Err(e);
             break;
         }
-        let (sql, _) = build_paged_sql(&stmt, 0, 0);
+        let sql = build_paged_sql(&stmt, 0, 0).sql;
         match fetch_rows(&mut conn, &sql, opts.max_rows).await {
             Ok(mut rs) => {
                 rs.sql = stmt.clone();
@@ -323,7 +402,9 @@ where
     }
     let mut conn = session.work_conn().await?;
     let id = connection_id(&mut conn).await.ok();
-    session.set_current_query("", id);
+    // R5: penjaga ini juga menutup jalur galat callback ekspor, yang dulu keluar
+    // lewat `?` dan meninggalkan id koneksi di slot sehingga Cancel salah sasaran.
+    let _slot = session.hold_query_slot("", id);
     let mut count: u64 = 0;
     let mut cols: Vec<ColumnMeta> = Vec::new();
     {
@@ -342,14 +423,10 @@ where
                 }
                 Ok(Some(Either::Left(_))) => {}
                 Ok(None) => break,
-                Err(e) => {
-                    session.set_current_query("", None);
-                    return Err(DbError::Sqlx(e));
-                }
+                Err(e) => return Err(DbError::Sqlx(e)),
             }
         }
     }
-    session.set_current_query("", None);
     Ok(count)
 }
 
@@ -362,21 +439,37 @@ pub async fn columns_only(session: &Session, sql: &str) -> DbResult<ResultSet> {
     let stmt = conn
         .prepare(sqlx::AssertSqlSafe(body).into_sql_str())
         .await?;
-    let columns: Vec<ColumnMeta> = stmt
-        .columns()
-        .iter()
-        .map(|c| ColumnMeta {
-            name: c.name().to_string(),
-            type_name: c.type_info().name().to_string(),
-            nullable: false,
-            table: String::new(),
-            org_table: String::new(),
-        })
-        .collect();
+    let columns: Vec<ColumnMeta> = stmt.columns().iter().map(column_meta).collect();
     Ok(ResultSet {
         columns,
         ..Default::default()
     })
+}
+
+/// Tabel tunggal yang menjadi sumber kolom query, diturunkan dari metadata
+/// server (bukan dari pemanggil). None bila kolomnya berasal dari beberapa
+/// tabel, dari ekspresi, atau bukan hasil SELECT.
+pub async fn single_table_of(session: &Session, sql: &str) -> DbResult<Option<String>> {
+    let mut conn = session.work_conn().await?;
+    use sqlx::SqlSafeStr;
+    let stmt = match conn.prepare(sqlx::AssertSqlSafe(sql).into_sql_str()).await {
+        Ok(st) => st,
+        // pernyataan yang tidak bisa disiapkan bukan kandidat ekspor INSERT
+        Err(_) => return Ok(None),
+    };
+    let mut found: Option<String> = None;
+    for c in stmt.columns() {
+        let table = column_table(c);
+        if table.is_empty() {
+            return Ok(None);
+        }
+        match &found {
+            None => found = Some(table),
+            Some(existing) if existing.eq_ignore_ascii_case(&table) => {}
+            Some(_) => return Ok(None),
+        }
+    }
+    Ok(found)
 }
 
 pub async fn connection_id(conn: &mut sqlx::MySqlConnection) -> DbResult<u64> {
@@ -393,21 +486,33 @@ mod tests {
 
     #[test]
     fn plain_select_is_paged() {
-        let (sql, paged) = build_paged_sql("SELECT * FROM t", 2, 100);
+        let PagedQuery {
+            sql,
+            paginated: paged,
+            ..
+        } = build_paged_sql("SELECT * FROM t", 2, 100);
         assert!(paged);
         assert!(sql.contains("LIMIT 100 OFFSET 100"));
     }
 
     #[test]
     fn select_with_limit_is_not_wrapped() {
-        let (sql, paged) = build_paged_sql("SELECT * FROM t LIMIT 5", 2, 100);
+        let PagedQuery {
+            sql,
+            paginated: paged,
+            ..
+        } = build_paged_sql("SELECT * FROM t LIMIT 5", 2, 100);
         assert!(!paged);
         assert_eq!(sql, "SELECT * FROM t LIMIT 5");
     }
 
     #[test]
     fn update_is_not_wrapped() {
-        let (sql, paged) = build_paged_sql("UPDATE t SET a = 1 WHERE id = 2", 1, 100);
+        let PagedQuery {
+            sql,
+            paginated: paged,
+            ..
+        } = build_paged_sql("UPDATE t SET a = 1 WHERE id = 2", 1, 100);
         assert!(!paged);
         assert_eq!(sql, "UPDATE t SET a = 1 WHERE id = 2");
     }
@@ -417,7 +522,11 @@ mod tests {
         // Sebelumnya query dibungkus "SELECT * FROM (...) AS x" dan MySQL menolak
         // karena dua kolom bernama sama; sekarang LIMIT ditempel di akhir.
         let q = "SELECT a.id, b.id FROM a JOIN b ON a.id = b.a_id";
-        let (sql, paged) = build_paged_sql(q, 2, 50);
+        let PagedQuery {
+            sql,
+            paginated: paged,
+            ..
+        } = build_paged_sql(q, 2, 50);
         assert!(paged);
         assert!(sql.starts_with(q), "sql: {sql}");
         assert!(sql.ends_with("LIMIT 50 OFFSET 50"), "sql: {sql}");
@@ -430,21 +539,27 @@ mod tests {
     #[test]
     fn order_by_tetap_di_tempatnya() {
         let q = "SELECT id FROM t ORDER BY id DESC";
-        let (sql, _) = build_paged_sql(q, 1, 10);
+        let PagedQuery { sql, .. } = build_paged_sql(q, 1, 10);
         assert!(sql.starts_with(q));
         assert!(sql.ends_with("LIMIT 10 OFFSET 0"));
     }
 
     #[test]
     fn trailing_semicolon_removed_before_wrap() {
-        let (sql, paged) = build_paged_sql("SELECT 1;", 1, 10);
+        let PagedQuery {
+            sql,
+            paginated: paged,
+            ..
+        } = build_paged_sql("SELECT 1;", 1, 10);
         assert!(paged);
         assert!(!sql.contains("1;"));
     }
 
     #[test]
     fn cte_is_paged() {
-        let (_, paged) = build_paged_sql("WITH x AS (SELECT 1) SELECT * FROM x", 1, 10);
+        let PagedQuery {
+            paginated: paged, ..
+        } = build_paged_sql("WITH x AS (SELECT 1) SELECT * FROM x", 1, 10);
         assert!(paged);
     }
 }
@@ -491,7 +606,7 @@ mod regression_locks {
             "SELECT * FROM t WHERE x = 1",
         ] {
             for page in 1..4u32 {
-                let (sql, _) = build_paged_sql(q, page, 50);
+                let PagedQuery { sql, .. } = build_paged_sql(q, page, 50);
                 assert!(
                     !sql.contains("_sqlsan_page")
                         && !sql
@@ -522,5 +637,93 @@ mod regression_locks {
             );
             assert!(json.contains("\"t\":\"text\""), "harus jadi teks: {json}");
         }
+    }
+}
+
+#[cfg(test)]
+mod paging_rules {
+    use super::*;
+
+    #[test]
+    fn tujuh_kasus_tidak_bisa_dipaginasi() {
+        for sql in [
+            "SELECT id FROM t ORDER BY id FOR UPDATE",
+            "SELECT id FROM t ORDER BY id LOCK IN SHARE MODE",
+            "SHOW TABLES",
+            "SHOW FULL PROCESSLIST",
+            "CALL p()",
+            "VALUES ROW(1), ROW(2)",
+            "UPDATE t SET a = 1 WHERE id = 2",
+        ] {
+            assert!(!can_paginate(sql), "harus ditolak: {sql}");
+            let built = build_paged_sql(sql, 2, 200);
+            assert!(!built.paginated, "tidak boleh dipaginasi: {sql}");
+            assert_eq!(built.sql, build_paged_sql(sql, 1, 200).sql);
+        }
+    }
+
+    #[test]
+    fn kasus_bersih_tetap_bisa_dipaginasi() {
+        for sql in [
+            "SELECT id FROM t",
+            "SELECT id FROM t ORDER BY id",
+            "WITH x AS (SELECT 1) SELECT * FROM x",
+            "TABLE t",
+            "SELECT id FROM t WHERE id IN (SELECT id FROM t2 LIMIT 10)",
+            "SELECT id, 'FOR UPDATE' AS x FROM t",
+            "SELECT id FROM t /* komentar */",
+            "SELECT id FROM t -- komentar",
+        ] {
+            assert!(can_paginate(sql), "harus bisa dipaginasi: {sql}");
+            assert!(build_paged_sql(sql, 2, 200).paginated, "{sql}");
+        }
+    }
+
+    #[test]
+    fn kasus_yang_sudah_bersih_tidak_berubah() {
+        // daftar yang sudah terbukti bersih sebelum perbaikan ini: (sql, dipaginasi)
+        for (sql, expected) in [
+            ("SELECT 1 LIMIT 0", false),
+            ("SELECT id FROM t LIMIT 5 OFFSET 2", false),
+            ("SELECT id FROM t UNION SELECT id FROM t2", true),
+            ("select id from t;", true),
+            ("SELECT my_limit FROM t", true),
+            (
+                "SELECT id FROM t WHERE id IN (SELECT id FROM t2 LIMIT 10)",
+                true,
+            ),
+            ("UPDATE t SET a = 1 LIMIT 3", false),
+            ("DELETE FROM t LIMIT 3", false),
+            ("SELECT id FROM t WHERE a = 'LIMIT 5'", true),
+        ] {
+            let built = build_paged_sql(sql, 2, 200);
+            assert_eq!(
+                built.paginated, expected,
+                "paging salah untuk {sql}: {}",
+                built.sql
+            );
+            // tidak boleh ada LIMIT kedua yang ditempel setelah LIMIT pengguna
+            let lim = sql.matches("LIMIT").count();
+            assert!(
+                built.sql.matches("LIMIT").count() <= lim + usize::from(expected),
+                "jumlah LIMIT berubah untuk {sql}: {}",
+                built.sql
+            );
+        }
+    }
+
+    #[test]
+    fn limit_pengguna_tidak_ditambahi_limit_kedua() {
+        let sql = "SELECT id, '`' AS x FROM t WHERE a = 1 LIMIT 5";
+        let built = build_paged_sql(sql, 2, 200);
+        assert!(!built.paginated);
+        assert_eq!(built.sql.matches("LIMIT").count(), 1, "{}", built.sql);
+    }
+
+    #[test]
+    fn komentar_blok_tak_tertutup_melaporkan_diri() {
+        let built = build_paged_sql("SELECT id FROM t /* belum", 2, 200);
+        assert!(built.comment_blocks_clause);
+        assert!(!built.paginated);
     }
 }

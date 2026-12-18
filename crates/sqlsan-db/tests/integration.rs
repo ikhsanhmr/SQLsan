@@ -1821,3 +1821,520 @@ async fn pekerjaan_admin_dihitung_sibuk() {
     assert_eq!(n, 3);
     let _ = c.s.exec_admin(&format!("DROP TABLE {}", t)).await;
 }
+
+#[tokio::test]
+async fn edit_batch_galat_server_diteruskan_tanpa_sql() {
+    let Some(c) = setup("SQLSAN_TEST_MYSQL", "batcherr").await else {
+        return;
+    };
+    let t = format!("`{}`.`batch_galat`", c.db);
+    c.s.exec_admin(&format!("CREATE TABLE {} (id INT PRIMARY KEY, v INT)", t))
+        .await
+        .unwrap();
+    c.s.exec_admin(&format!("INSERT INTO {} VALUES (1, 0), (2, 0)", t))
+        .await
+        .unwrap();
+    // id 2 diubah menjadi 1: melanggar primary key, server menolak dengan 1062
+    let edits = vec![edit::RowEdit {
+        database: c.db.clone(),
+        table: "batch_galat".into(),
+        kind: edit::EditKind::Update,
+        key: vec![("id".into(), Cell::Int(2))],
+        values: vec![("id".into(), Cell::Int(1))],
+    }];
+    let err = edit::apply_batch(&c.s, &edits)
+        .await
+        .expect_err("pelanggaran primary key harus gagal");
+    let msg = err.to_string();
+    // pesan server apa adanya, bukan sekadar "cancelled"
+    assert!(
+        msg.contains("Duplicate entry") || msg.contains("1062"),
+        "pesan server tidak diteruskan: {msg}"
+    );
+    assert!(
+        msg.contains("rolled back"),
+        "harus jelas di-rollback: {msg}"
+    );
+    // SQL dan nilai baris tidak ditempelkan ke pesan galat
+    assert!(
+        !msg.contains("UPDATE"),
+        "SQL tidak boleh ikut di pesan: {msg}"
+    );
+    let _ = c.s.exec_admin(&format!("DROP TABLE {}", t)).await;
+}
+
+#[tokio::test]
+async fn metadata_kolom_membawa_nama_tabel() {
+    let Some(c) = setup("SQLSAN_TEST_MYSQL", "coltable").await else {
+        return;
+    };
+    let t = format!("`{}`.`kolom_tabel`", c.db);
+    c.s.exec_admin(&format!(
+        "CREATE TABLE {} (id INT PRIMARY KEY, nama VARCHAR(50))",
+        t
+    ))
+    .await
+    .unwrap();
+    let rs = query::run(
+        &c.s,
+        &format!("SELECT id, nama FROM {}", t),
+        &query::QueryOptions::default(),
+        true,
+    )
+    .await
+    .unwrap();
+    // tanpa nama tabel, grid tidak bisa mengaktifkan edit baris dan ekspor INSERT
+    assert_eq!(
+        rs.columns[0].table, "kolom_tabel",
+        "kolom: {:?}",
+        rs.columns[0]
+    );
+    assert_eq!(rs.columns[1].table, "kolom_tabel");
+
+    // hasil 0 baris pun tetap membawa kolom, supaya kepala grid dan dialog Add row hidup
+    let kosong = query::run(
+        &c.s,
+        &format!("SELECT id, nama FROM {} WHERE id = 999", t),
+        &query::QueryOptions::default(),
+        true,
+    )
+    .await
+    .unwrap();
+    assert_eq!(kosong.rows.len(), 0);
+    assert_eq!(kosong.columns.len(), 2, "kolom: {:?}", kosong.columns);
+    assert_eq!(kosong.columns[0].table, "kolom_tabel");
+    let _ = c.s.exec_admin(&format!("DROP TABLE {}", t)).await;
+}
+
+#[tokio::test]
+async fn ekspor_sql_insert_menolak_tabel_yang_tidak_cocok() {
+    let Some(c) = setup("SQLSAN_TEST_MYSQL", "exmatch").await else {
+        return;
+    };
+    let t = format!("`{}`.`tujuan`", c.db);
+    let lain = format!("`{}`.`lain`", c.db);
+    c.s.exec_admin(&format!(
+        "CREATE TABLE {} (id INT PRIMARY KEY, nama VARCHAR(50))",
+        t
+    ))
+    .await
+    .unwrap();
+    c.s.exec_admin(&format!(
+        "CREATE TABLE {} (id INT PRIMARY KEY, nama VARCHAR(50))",
+        lain
+    ))
+    .await
+    .unwrap();
+    c.s.exec_admin(&format!("INSERT INTO {} VALUES (1, 'a')", t))
+        .await
+        .unwrap();
+
+    // 1) tabel yang dikirim pemanggil tidak cocok dengan sumber kolom query
+    let mut out: Vec<u8> = Vec::new();
+    let opts = export::ExportOptions {
+        format: export::ExportFormat::SqlInsert,
+        database: c.db.clone(),
+        table: "lain".into(),
+        sql: format!("SELECT id, nama FROM {}", t),
+        csv_header: false,
+        batch_rows: 10,
+    };
+    let err = export::export(&c.s, &opts, &mut out, &mut |_| {})
+        .await
+        .expect_err("tabel yang tidak cocok harus ditolak");
+    let msg = err.to_string();
+    assert!(
+        msg.contains("tujuan") && msg.contains("lain"),
+        "pesan: {msg}"
+    );
+    assert!(out.is_empty());
+
+    // 2) query dari beberapa tabel juga ditolak
+    let mut out2: Vec<u8> = Vec::new();
+    let opts2 = export::ExportOptions {
+        format: export::ExportFormat::SqlInsert,
+        database: c.db.clone(),
+        table: "tujuan".into(),
+        sql: format!(
+            "SELECT a.id, b.nama FROM {} a JOIN {} b ON a.id = b.id",
+            t, lain
+        ),
+        csv_header: false,
+        batch_rows: 10,
+    };
+    let err2 = export::export(&c.s, &opts2, &mut out2, &mut |_| {})
+        .await
+        .expect_err("join harus ditolak");
+    assert!(err2.to_string().contains("single table"), "pesan: {err2}");
+
+    // 3) query yang benar tetap boleh, jadi penjaganya tidak terlalu ketat
+    let mut out3: Vec<u8> = Vec::new();
+    let opts3 = export::ExportOptions {
+        format: export::ExportFormat::SqlInsert,
+        database: c.db.clone(),
+        table: "tujuan".into(),
+        sql: format!("SELECT id, nama FROM {}", t),
+        csv_header: false,
+        batch_rows: 10,
+    };
+    export::export(&c.s, &opts3, &mut out3, &mut |_| {})
+        .await
+        .expect("ekspor yang sah harus jalan");
+    let text = String::from_utf8_lossy(&out3);
+    assert!(text.contains("INSERT INTO"), "hasil: {text}");
+    let _ = c.s.exec_admin(&format!("DROP TABLE {}", t)).await;
+    let _ = c.s.exec_admin(&format!("DROP TABLE {}", lain)).await;
+}
+
+#[tokio::test]
+async fn hasil_tepat_sama_dengan_batas_tidak_dianggap_terpotong() {
+    let Some(c) = setup("SQLSAN_TEST_MYSQL", "trunc").await else {
+        return;
+    };
+    let t = format!("`{}`.`baris_uji`", c.db);
+    c.s.exec_admin(&format!("CREATE TABLE {} (id INT PRIMARY KEY)", t))
+        .await
+        .unwrap();
+    c.s.exec_admin(&format!("INSERT INTO {} VALUES (1),(2),(3),(4),(5)", t))
+        .await
+        .unwrap();
+    let sql = format!("SELECT id FROM {} ORDER BY id", t);
+
+    // batas 5, isi 5: tidak terpotong
+    let pas = query::run(
+        &c.s,
+        &sql,
+        &query::QueryOptions {
+            page: 0,
+            page_size: 0,
+            max_rows: 5,
+            key: String::new(),
+        },
+        true,
+    )
+    .await
+    .unwrap();
+    assert_eq!(pas.rows.len(), 5);
+    assert!(!pas.truncated, "tepat 5 dari 5 bukan hasil terpotong");
+
+    // batas 4, isi 5: baris kelima ada, jadi terpotong
+    let potong = query::run(
+        &c.s,
+        &sql,
+        &query::QueryOptions {
+            page: 0,
+            page_size: 0,
+            max_rows: 4,
+            key: String::new(),
+        },
+        true,
+    )
+    .await
+    .unwrap();
+    assert_eq!(potong.rows.len(), 4);
+    assert!(
+        potong.truncated,
+        "baris ke-5 ada, jadi harus ditandai terpotong"
+    );
+
+    // LIMIT milik pengguna dikenali, supaya UI tidak menawarkan paging
+    let limit = query::run(
+        &c.s,
+        &format!("{} LIMIT 2", sql),
+        &query::QueryOptions::default(),
+        true,
+    )
+    .await
+    .unwrap();
+    assert!(
+        !limit.pageable,
+        "kueri ber-LIMIT tidak boleh bisa dipaginasi"
+    );
+    assert!(pas.pageable, "kueri tanpa LIMIT harus bisa dipaginasi");
+    let _ = c.s.exec_admin(&format!("DROP TABLE {}", t)).await;
+}
+
+#[tokio::test]
+async fn galat_callback_ekspor_tidak_meninggalkan_slot_kueri() {
+    let Some(c) = setup("SQLSAN_TEST_MYSQL", "slot").await else {
+        return;
+    };
+    let t = format!("`{}`.`slot_uji`", c.db);
+    c.s.exec_admin(&format!("CREATE TABLE {} (id INT PRIMARY KEY)", t))
+        .await
+        .unwrap();
+    c.s.exec_admin(&format!("INSERT INTO {} VALUES (1),(2),(3)", t))
+        .await
+        .unwrap();
+    // callback gagal di baris pertama: dulu keluar lewat `?` tanpa membersihkan slot
+    let err = query::run_stream(&c.s, &format!("SELECT id FROM {}", t), |_, _| {
+        Err(sqlsan_db::error::DbError::Msg("callback gagal".into()))
+    })
+    .await
+    .expect_err("callback yang gagal harus mengembalikan galat");
+    assert!(err.to_string().contains("callback gagal"));
+    assert!(
+        c.s.current_query_for("").is_none(),
+        "slot kueri harus kosong supaya Cancel tidak menembak koneksi yang salah"
+    );
+    let _ = c.s.exec_admin(&format!("DROP TABLE {}", t)).await;
+}
+
+// ---------- P1-1 / P1-2 / P2-3: regresi paginasi ----------
+
+/// Tabel 12 baris: cukup untuk membuktikan halaman 2 berbeda dari halaman 1.
+/// Sesi kedua dibuat dengan default database, supaya SHOW TABLES/CALL bisa diuji.
+async fn setup_paging(env: &str, tag: &str) -> Option<(Session, String)> {
+    let c = setup(env, tag).await?;
+    let t = format!("`{}`.`paging_uji`", c.db);
+    c.s.exec_admin(&format!(
+        "CREATE TABLE {} (id INT NOT NULL AUTO_INCREMENT PRIMARY KEY, nama VARCHAR(20) NOT NULL)",
+        t
+    ))
+    .await
+    .unwrap();
+    let values: Vec<String> = (1..=12).map(|i| format!("('baris{}')", i)).collect();
+    c.s.exec_admin(&format!(
+        "INSERT INTO {} (nama) VALUES {}",
+        t,
+        values.join(",")
+    ))
+    .await
+    .unwrap();
+    let mut cfg = parse_env(env).expect("env tes");
+    cfg.default_database = c.db.clone();
+    let s = Session::connect(&cfg, &password(env)).await.unwrap();
+    Some((s, t))
+}
+
+fn page_opts(page: u32, size: u32) -> query::QueryOptions {
+    query::QueryOptions {
+        page,
+        page_size: size,
+        max_rows: 0,
+        key: String::new(),
+    }
+}
+
+fn ids(rs: &sqlsan_db::value::ResultSet) -> Vec<String> {
+    rs.rows.iter().map(|r| r[0].to_display()).collect()
+}
+
+/// Inti P1-1: SQL halaman 1 dan halaman 2 harus sama (paging tidak diterapkan),
+/// dan hasilnya harus melaporkan `pageable = false` supaya UI tidak menawarkan
+/// tombol yang menghasilkan halaman kembar.
+async fn assert_not_paged(s: &Session, sql: &str) {
+    let p1 = query::build_paged_sql(sql, 1, 5);
+    let p2 = query::build_paged_sql(sql, 2, 5);
+    assert!(!p1.paginated, "tidak boleh dipaginasi: {sql}");
+    assert_eq!(p1.sql, p2.sql, "SQL halaman 1 dan 2 harus sama: {sql}");
+    let rs = query::run(s, sql, &page_opts(2, 5), true)
+        .await
+        .unwrap_or_else(|e| panic!("gagal menjalankan {sql}: {e}"));
+    assert!(!rs.pageable, "hasil harus melaporkan pageable=false: {sql}");
+}
+
+/// Kebalikannya: kueri ini HARUS dipaginasi dan halaman 2 harus beda isinya.
+async fn assert_paged_distinct(s: &Session, sql: &str) {
+    let rs1 = query::run(s, sql, &page_opts(1, 5), true)
+        .await
+        .unwrap_or_else(|e| panic!("halaman 1 gagal {sql}: {e}"));
+    let rs2 = query::run(s, sql, &page_opts(2, 5), true)
+        .await
+        .unwrap_or_else(|e| panic!("halaman 2 gagal {sql}: {e}"));
+    assert!(rs1.pageable, "harus bisa dipaginasi: {sql}");
+    assert_eq!(rs1.rows.len(), 5, "halaman 1 berisi 5 baris: {sql}");
+    assert_eq!(rs2.rows.len(), 5, "halaman 2 berisi 5 baris: {sql}");
+    assert_ne!(
+        ids(&rs1),
+        ids(&rs2),
+        "halaman 2 tidak boleh sama dengan halaman 1: {sql}"
+    );
+    assert!(
+        ids(&rs1).iter().all(|a| !ids(&rs2).contains(a)),
+        "tidak boleh ada baris kembar antarhalaman: {sql}"
+    );
+}
+
+#[tokio::test]
+async fn p1_1_tujuh_kasus_tidak_dipaginasi() {
+    let Some((s, t)) = setup_paging("SQLSAN_TEST_MYSQL", "p1").await else {
+        return;
+    };
+    s.exec_admin("DROP PROCEDURE IF EXISTS paging_proc")
+        .await
+        .unwrap();
+    s.exec_admin(&format!(
+        "CREATE PROCEDURE paging_proc() BEGIN SELECT id FROM {} ORDER BY id; END",
+        t
+    ))
+    .await
+    .unwrap();
+
+    let kasus = [
+        format!("SELECT id FROM {} ORDER BY id FOR UPDATE", t),
+        format!("SELECT id FROM {} ORDER BY id LOCK IN SHARE MODE", t),
+        "SHOW TABLES".to_string(),
+        "SHOW FULL PROCESSLIST".to_string(),
+        "CALL paging_proc()".to_string(),
+        "VALUES ROW(1), ROW(2)".to_string(),
+        format!("UPDATE {} SET nama = nama", t),
+    ];
+    for sql in kasus {
+        assert_not_paged(&s, &sql).await;
+    }
+
+    // literal yang berisi "FOR UPDATE" bukan penguncian: harus tetap dipaginasi
+    assert_paged_distinct(
+        &s,
+        &format!("SELECT id, 'FOR UPDATE' AS x FROM {} ORDER BY id", t),
+    )
+    .await;
+
+    let _ = s.exec_admin("DROP PROCEDURE IF EXISTS paging_proc").await;
+    let _ = s.exec_admin(&format!("DROP TABLE {}", t)).await;
+}
+
+#[tokio::test]
+async fn p1_1_kasus_bersih_tetap_dipaginasi() {
+    let Some((s, t)) = setup_paging("SQLSAN_TEST_MYSQL", "p1b").await else {
+        return;
+    };
+    assert_paged_distinct(&s, &format!("SELECT id FROM {} ORDER BY id", t)).await;
+    assert_paged_distinct(&s, &format!("SELECT id FROM {} AS x ORDER BY id", t)).await;
+    assert_paged_distinct(
+        &s,
+        &format!(
+            "WITH x AS (SELECT id FROM {}) SELECT id FROM x ORDER BY id",
+            t
+        ),
+    )
+    .await;
+    assert_paged_distinct(&s, &format!("TABLE {}", t)).await;
+
+    // LIMIT di subkueri (derived table) bukan LIMIT tingkat atas
+    assert_paged_distinct(
+        &s,
+        &format!(
+            "SELECT a.id FROM {} AS a JOIN (SELECT id FROM {} LIMIT 10) AS z ON z.id = a.id ORDER BY a.id",
+            t, t
+        ),
+    )
+    .await;
+
+    // LIMIT milik pengguna: tidak dipaginasi, dan tidak ditambahi LIMIT kedua
+    let own = format!("SELECT id FROM {} ORDER BY id LIMIT 5", t);
+    let rs = query::run(&s, &own, &page_opts(2, 5), true).await.unwrap();
+    assert!(!rs.pageable);
+    assert_eq!(rs.rows.len(), 5);
+
+    let _ = s.exec_admin(&format!("DROP TABLE {}", t)).await;
+}
+
+#[tokio::test]
+async fn p1_2_komentar_di_ujung_tidak_menelan_limit() {
+    let Some((s, t)) = setup_paging("SQLSAN_TEST_MYSQL", "p2").await else {
+        return;
+    };
+    // komentar baris "--": LIMIT harus mendarat SEBELUM komentar
+    let sql = format!("SELECT id FROM {} ORDER BY id -- semua baris", t);
+    let built = query::build_paged_sql(&sql, 2, 5);
+    assert!(built.paginated);
+    assert!(
+        built.sql.ends_with("-- semua baris"),
+        "komentar harus tetap di ujung: {}",
+        built.sql
+    );
+    assert!(built.sql.contains("LIMIT 5 OFFSET 5 -- semua baris"));
+    assert_paged_distinct(&s, &sql).await;
+
+    // komentar "#"
+    let sql = format!("SELECT id FROM {} ORDER BY id # semua baris", t);
+    assert_paged_distinct(&s, &sql).await;
+
+    // komentar blok yang ditutup di ujung
+    let sql = format!("SELECT id FROM {} ORDER BY id /* catatan */", t);
+    assert_paged_distinct(&s, &sql).await;
+
+    // komentar blok yang TIDAK ditutup: tidak boleh dijalankan tanpa batas
+    let sql = format!("SELECT id FROM {} ORDER BY id /* belum ditutup", t);
+    let built = query::build_paged_sql(&sql, 2, 5);
+    assert!(built.comment_blocks_clause);
+    assert!(!built.paginated);
+    let err = query::run(&s, &sql, &page_opts(2, 5), true)
+        .await
+        .expect_err("komentar blok tak tertutup harus jadi galat, bukan kueri tanpa batas");
+    assert!(
+        err.to_string().to_lowercase().contains("unterminated"),
+        "pesan galat harus menyebut komentar: {err}"
+    );
+
+    // batas baris (max_rows) juga tidak boleh ditempel setelah komentar
+    let sql = format!("SELECT id FROM {} ORDER BY id -- batasi", t);
+    let rs = query::run(
+        &s,
+        &sql,
+        &query::QueryOptions {
+            page: 0,
+            page_size: 0,
+            max_rows: 4,
+            key: String::new(),
+        },
+        true,
+    )
+    .await
+    .unwrap();
+    assert_eq!(rs.rows.len(), 4, "batas baris harus berlaku");
+
+    let _ = s.exec_admin(&format!("DROP TABLE {}", t)).await;
+}
+
+#[tokio::test]
+async fn p2_3_backtick_di_dalam_literal_tidak_menyembunyikan_limit() {
+    let Some((s, t)) = setup_paging("SQLSAN_TEST_MYSQL", "p3").await else {
+        return;
+    };
+    // backtick di dalam literal dulu membuat LIMIT tidak terdeteksi, sehingga
+    // SQL menjadi "... LIMIT 5 LIMIT 200 OFFSET 0" (galat sintaks).
+    let sql = format!(
+        "SELECT id, '`' AS tanda FROM {} WHERE nama <> 'zzz' ORDER BY id LIMIT 5",
+        t
+    );
+    let built = query::build_paged_sql(&sql, 2, 5);
+    assert!(
+        !built.paginated,
+        "LIMIT pengguna harus terdeteksi: {}",
+        built.sql
+    );
+    assert_eq!(built.sql, sql.trim_end());
+    let rs = query::run(&s, &sql, &page_opts(2, 5), true).await.unwrap();
+    assert_eq!(rs.rows.len(), 5);
+    assert!(!rs.pageable);
+
+    // identifier backtick asli tetap tidak dianggap LIMIT
+    assert_paged_distinct(&s, &format!("SELECT id AS `LIMIT` FROM {} ORDER BY id", t)).await;
+
+    let _ = s.exec_admin(&format!("DROP TABLE {}", t)).await;
+}
+
+#[tokio::test]
+async fn paging_mariadb_kasus_utama() {
+    let Some((s, t)) = setup_paging("SQLSAN_TEST_MARIADB", "pm").await else {
+        return;
+    };
+    assert_paged_distinct(&s, &format!("SELECT id FROM {} ORDER BY id", t)).await;
+    assert_paged_distinct(&s, &format!("SELECT id FROM {} ORDER BY id -- komentar", t)).await;
+    assert_not_paged(&s, &format!("SELECT id FROM {} ORDER BY id FOR UPDATE", t)).await;
+    assert_not_paged(
+        &s,
+        &format!("SELECT id FROM {} ORDER BY id LOCK IN SHARE MODE", t),
+    )
+    .await;
+    assert_not_paged(&s, "SHOW TABLES").await;
+    assert_paged_distinct(
+        &s,
+        &format!("SELECT id, 'FOR UPDATE' AS x FROM {} ORDER BY id", t),
+    )
+    .await;
+    let _ = s.exec_admin(&format!("DROP TABLE {}", t)).await;
+}

@@ -102,6 +102,8 @@ export type ResultSet = {
   last_insert_id: number;
   elapsed_ms: number;
   truncated: boolean;
+  /** Backend bisa memaginasi kueri ini; UI tidak menghitung ulang aturannya. */
+  pageable?: boolean;
   sql: string;
   database: string;
 };
@@ -184,6 +186,8 @@ export type BackupJob = {
   include_data: boolean;
   last_run: string | null;
   last_result: string | null;
+  /** False: folder tujuan perlu dipilih ulang lewat dialog sebelum jadwal jalan. */
+  folder_approved?: boolean;
 };
 
 export type SchemaDiff = {
@@ -238,12 +242,14 @@ export const api = {
   sessionInfo: () => call<{ server: ServerInfo; connection: ConnectionConfig } | null>("app_session_info"),
   // Koneksi dari argumen baris perintah (dipakai aplikasi lain, mis. Larasan).
   startupRequest: () => call<StartupRequest | null>("app_startup_request"),
-  startupConnect: () => call<{ server: ServerInfo; databases: DatabaseInfo[] }>("app_startup_connect"),
+  startupConnect: () =>
+    call<{ server: ServerInfo; databases: DatabaseInfo[]; warning?: string | null }>("app_startup_connect"),
   // Dialog berkas dibuka dari sisi Rust: path hasilnya dicatat sebagai satu-satunya
   // path yang boleh dipakai perintah ekspor/dump/restore/impor.
   pickSavePath: (title: string, defaultName: string) =>
     call<string | null>("app_pick_save_path", { title, defaultName }),
   pickOpenPath: (title: string) => call<string | null>("app_pick_open_path", { title }),
+  pickFolder: (title: string) => call<string | null>("app_pick_folder", { title }),
 
   // metadata
   listDatabases: () => call<DatabaseInfo[]>("db_list_databases"),

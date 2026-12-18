@@ -3450,7 +3450,7 @@ dependencies = [
 
 [[package]]
 name = "sqlsan"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "chrono",
  "keyring",
@@ -3464,11 +3464,12 @@ dependencies = [
  "tauri-plugin-process",
  "tauri-plugin-updater",
  "tokio",
+ "windows",
 ]
 
 [[package]]
 name = "sqlsan-db"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "chrono",
  "futures-util",

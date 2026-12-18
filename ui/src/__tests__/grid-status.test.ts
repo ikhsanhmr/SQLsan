@@ -66,7 +66,7 @@ describe("bilah status grid", () => {
 });
 
 describe("sortir per halaman", () => {
-  it("bilah status menyebut sortir hanya berlaku di halaman ini", async () => {
+  it("penanda sortir per halaman ada di kepala kolom, bukan di bilah status", async () => {
     document.body.innerHTML = "";
     const grid = new ResultGrid({ onPage: () => {}, getEditable: () => false, keyColumns: async () => [] });
     document.body.append(grid.root);
@@ -74,6 +74,11 @@ describe("sortir per halaman", () => {
     const header = document.querySelectorAll(".grid-head .grid-cell");
     // klik kepala kolom pertama (setelah kolom nomor & centang)
     (header[2] as HTMLElement).click();
-    expect(document.querySelector(".grid-status")?.textContent).toContain("sorted on this page only");
+    const sorted = document.querySelector(".grid-head .grid-cell.sorted") as HTMLElement;
+    expect(sorted).not.toBeNull();
+    // paging hidup (pageSize > 0), jadi penandanya harus terlihat di kepala kolom
+    expect(sorted.className).toContain("sorted-paged");
+    expect(sorted.title).toContain("sorted within this page only");
+    expect(document.querySelector(".grid-status")?.textContent).not.toContain("sorted on this page only");
   });
 });

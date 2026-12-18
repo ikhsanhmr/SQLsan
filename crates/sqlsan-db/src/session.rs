@@ -42,6 +42,20 @@ impl ServerInfo {
     }
 }
 
+/// Slot kueri yang dilepas saat di-drop. Dipakai query.rs supaya jalur galat
+/// (termasuk galat callback ekspor) tidak meninggalkan id koneksi di slot, yang
+/// membuat tombol Cancel menembak koneksi yang salah.
+pub struct QuerySlotGuard<'a> {
+    session: &'a Session,
+    key: String,
+}
+
+impl Drop for QuerySlotGuard<'_> {
+    fn drop(&mut self) {
+        self.session.set_current_query(&self.key, None);
+    }
+}
+
 /// Penanda pekerjaan admin yang aktif; dilepas saat di-drop.
 pub struct AdminWorkGuard<'a> {
     session: &'a Session,
@@ -197,6 +211,16 @@ impl Session {
             .lock()
             .map(|guard| guard.len())
             .unwrap_or(0)
+    }
+
+    /// Isi slot kueri untuk `key` dan kembalikan penjaga yang membersihkannya
+    /// saat di-drop.
+    pub fn hold_query_slot(&self, key: &str, id: Option<u64>) -> QuerySlotGuard<'_> {
+        self.set_current_query(key, id);
+        QuerySlotGuard {
+            session: self,
+            key: key.to_string(),
+        }
     }
 
     /// Tandai pekerjaan admin sedang berjalan. Penanda dilepas oleh `Drop`,

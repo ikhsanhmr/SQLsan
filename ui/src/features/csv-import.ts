@@ -2,7 +2,17 @@
 // lalu masukkan. Semua baris masuk dalam satu transaksi (batal semua kalau
 // satu gagal) kecuali pengguna memilih untuk melanjutkan baris yang berhasil.
 import { api, type ColumnInfo, type DatabaseInfo } from "../api";
-import { decodeCsvBytes, detectDelimiter, normalizeRows, parseCsv } from "../csv";
+import {
+  decodeCsvBytes,
+  detectDelimiter,
+  defaultMapping,
+  duplicateTargets,
+  normalizeRows,
+  parseCsv,
+  summarizeImport,
+  type ImportFailure,
+  type Mapping,
+} from "../csv";
 import { el, errorModal, modal, toast } from "../dialogs";
 import { rawErrorText } from "../errors";
 import type { Cell } from "../lib";
@@ -12,8 +22,6 @@ const PREVIEW_ROWS = 8;
 const BIG_IMPORT = 5000;
 /** Batas keras: berkas dibaca di UI, jadi jumlah barisnya harus tetap wajar. */
 const MAX_IMPORT = 20000;
-
-type Mapping = { source: number; target: string };
 
 function dbSelect(databases: DatabaseInfo[], initial?: string): HTMLSelectElement {
   const sel = el("select", { "aria-label": "Database" }) as HTMLSelectElement;
@@ -70,11 +78,9 @@ export function importCsvDialog(databases: DatabaseInfo[], db?: string, table?: 
 
   function buildMapping() {
     const names = sourceNames();
-    const targets = columns.map((c) => c.name);
-    mapping = names.map((name, i) => {
-      const exact = targets.find((t) => t.toLowerCase() === name.trim().toLowerCase());
-      return { source: i, target: exact ?? (targets.length === names.length ? targets[i] : targets[0] ?? "") };
-    });
+    const targets = columns.length ? columns.map((c) => c.name) : names;
+    // Tanpa nama yang cocok, kolom itu dilewati - bukan diarahkan ke kolom pertama.
+    mapping = defaultMapping(names, targets);
     renderMapping();
     renderPreview();
   }
@@ -193,11 +199,10 @@ export function importCsvDialog(databases: DatabaseInfo[], db?: string, table?: 
     el("label", { class: "check" }, [headerBox, el("span", { text: "First row contains column names" })]),
     el("label", { class: "check" }, [nullBox, el("span", { text: "Empty field means NULL" })]),
     el("label", { class: "check" }, [abortBox, el("span", { text: "Cancel everything if one row fails (one transaction)" })]),
-    el("h3", { class: "pref-head", text: "Column mapping" }),
-    mapHost,
-    el("h3", { class: "pref-head", text: "Preview" }),
-    previewHost,
-    summary,
+    el("div", { class: "csv-grid" }, [
+      el("div", { class: "csv-col" }, [el("h3", { class: "pref-head", text: "Column mapping" }), mapHost]),
+      el("div", { class: "csv-col" }, [el("h3", { class: "pref-head", text: "Preview" }), previewHost, summary]),
+    ]),
   ]);
 
   modal({
@@ -222,6 +227,11 @@ export function importCsvDialog(databases: DatabaseInfo[], db?: string, table?: 
           const mapped = mapping.filter((m) => m.target);
           if (!mapped.length) {
             toast("Map at least one column.", "err");
+            return false;
+          }
+          const double = duplicateTargets(mapping);
+          if (double.length) {
+            toast(`Two source columns point at "${double[0]}". Give each target one source column, or skip one.`, "err");
             return false;
           }
           const data = dataRows();
@@ -255,20 +265,18 @@ export function importCsvDialog(databases: DatabaseInfo[], db?: string, table?: 
               toast(`${edits.length} row(s) imported in one transaction.`);
             } else {
               let done = 0;
-              const failed: string[] = [];
-              for (const edit of edits) {
+              const failures: ImportFailure[] = [];
+              for (let i = 0; i < edits.length; i++) {
                 try {
-                  await api.applyEdit(edit);
+                  await api.applyEdit(edits[i]);
                   done++;
                 } catch (e) {
-                  failed.push(`${done + 1}: ${String((e as { message?: string })?.message ?? e)}`);
+                  // Nomor baris mengikuti posisi di berkas, bukan jumlah baris
+                  // yang sudah berhasil, supaya dua kegagalan tidak tertukar.
+                  failures.push({ row: i + 1, message: rawErrorText(e) });
                 }
               }
-              if (failed.length) {
-                toast(`${done} row(s) imported, ${failed.length} failed. First failure at row ${failed[0]}.`, "err");
-              } else {
-                toast(`${done} row(s) imported.`);
-              }
+              toast(summarizeImport(done, failures), failures.length ? "err" : "ok");
             }
             close();
           } catch (e) {
