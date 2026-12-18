@@ -240,6 +240,11 @@ export const api = {
     call<{ server: ServerInfo; databases: DatabaseInfo[] }>("app_connect", { id }),
   disconnect: () => call<void>("app_disconnect"),
   sessionInfo: () => call<{ server: ServerInfo; connection: ConnectionConfig } | null>("app_session_info"),
+  // Penjagaan tutup jendela: UI memutuskan, lalu memberi tahu backend.
+  closeWindow: () => call<void>("app_close_window"),
+  cancelClose: () => call<void>("app_cancel_close"),
+  // Kegagalan pembaruan dicatat ke <data_dir>/logs/update.log.
+  logUpdate: (line: string) => call<void>("app_log_update", { line }),
   // Koneksi dari argumen baris perintah (dipakai aplikasi lain, mis. Larasan).
   startupRequest: () => call<StartupRequest | null>("app_startup_request"),
   startupConnect: () =>

@@ -74,15 +74,24 @@ export class SqlEditor {
   private completer: () => string[] = () => [];
   /** true setelah Escape: Tab berikutnya memindahkan fokus keluar editor. */
   private tabEscape = false;
+  /** true setelah Shift+Escape: Shift+Tab berikutnya memindahkan fokus ke kontrol sebelumnya. */
+  private tabEscapeBack = false;
   onRun?: (sql: string, selectionOnly: boolean) => void;
   onTabsChanged?: () => void;
   onCursor?: (line: number, col: number) => void;
+  /** Dipanggil saat editor mendapat fokus: dipakai bilah status untuk menulis
+   *  jalan keluar Tab, supaya pengguna papan ketik tidak terjebak di editor. */
+  onFocusHint?: () => void;
 
   constructor() {
     this.root = el("div", { class: "editor" });
     this.tabBar = el("div", { class: "tabbar" });
     this.host = el("div", { class: "editor-host" });
     this.root.append(this.tabBar, this.host);
+    this.root.addEventListener("focusin", (ev) => {
+      const target = ev.target as HTMLElement | null;
+      if (target?.closest(".cm-content")) this.onFocusHint?.();
+    });
   }
 
   /** Wadah tempat EditorView hidup (dipakai mengatur tinggi dari main.ts). */
@@ -104,6 +113,15 @@ export class SqlEditor {
     const nodes = Array.from(document.querySelectorAll<HTMLElement>(FOCUSABLE));
     const next = nodes.find((n) => this.root.compareDocumentPosition(n) & Node.DOCUMENT_POSITION_FOLLOWING);
     (next ?? nodes[0])?.focus?.();
+  }
+
+  /** Pindahkan fokus ke kontrol sebelum editor (dipakai Shift+Escape lalu Shift+Tab). */
+  focusPrev() {
+    const nodes = Array.from(document.querySelectorAll<HTMLElement>(FOCUSABLE));
+    const before = nodes.filter(
+      (n) => this.root.compareDocumentPosition(n) & Node.DOCUMENT_POSITION_PRECEDING,
+    );
+    (before[before.length - 1] ?? nodes[nodes.length - 1])?.focus?.();
   }
 
   private makeState(doc: string): EditorState {
@@ -151,12 +169,32 @@ export class SqlEditor {
               return false;
             },
           },
+          // Shift+Escape lalu Shift+Tab: jalan keluar ke arah sebaliknya.
+          {
+            key: "Shift-Escape",
+            run: () => {
+              this.tabEscapeBack = true;
+              window.setTimeout(() => {
+                this.tabEscapeBack = false;
+              }, 2000);
+              return false;
+            },
+          },
           {
             key: "Tab",
             run: () => {
               if (!this.tabEscape) return false;
               this.tabEscape = false;
               this.focusOut();
+              return true;
+            },
+          },
+          {
+            key: "Shift-Tab",
+            run: () => {
+              if (!this.tabEscapeBack) return false;
+              this.tabEscapeBack = false;
+              this.focusPrev();
               return true;
             },
           },

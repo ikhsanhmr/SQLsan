@@ -83,7 +83,14 @@ export function createAutoUpdater(options: {
   /** Apakah ada pekerjaan yang tidak boleh dipotong oleh pemasangan. */
   isBusy: () => Promise<boolean>;
   onState: (snapshot: AutoUpdateSnapshot) => void;
+  /** Catat kegagalan agar bisa diperiksa kemudian (berkas log di folder data).
+   *  Tanpa ini, kegagalan hanya masuk console dan hilang saat jendela ditutup. */
+  logFailure?: (message: string) => void;
 }): AutoUpdater {
+  const logFailure = (message: string): void => {
+    if (options.logFailure) options.logFailure(message);
+    else console.warn(`SQLsan: ${message}`);
+  };
   let snapshot: AutoUpdateSnapshot = { ...EMPTY };
   let pending: Update | null = null;
   let working = false;
@@ -120,7 +127,15 @@ export function createAutoUpdater(options: {
     working = true;
     emit({ phase: "checking", error: null, downloaded: 0, total: null });
     try {
-      const found = await check();
+      let found: Update | null = null;
+      try {
+        found = await check();
+      } catch (error) {
+        // Pemeriksaan dan unduhan dibedakan di log: "tidak pernah jalan" dan
+        // "gagal mengunduh" dua masalah yang berbeda.
+        logFailure(`update check failed: ${String(error).slice(0, 200)}`);
+        throw error;
+      }
       if (found === null) {
         return emit({ phase: "uptodate", version: null, downloaded: 0, total: null });
       }
@@ -147,7 +162,7 @@ export function createAutoUpdater(options: {
       // berikutnya.
       await releasePending();
       const message = String(error).slice(0, 200);
-      console.warn(`SQLsan: the update download failed: ${message}`);
+      logFailure(`update download failed: ${message}`);
       return emit({ phase: "failed", error: message });
     } finally {
       working = false;
@@ -174,7 +189,7 @@ export function createAutoUpdater(options: {
       return { ok: true };
     } catch (error) {
       const message = String(error).slice(0, 200);
-      console.warn(`SQLsan: the update install failed: ${message}`);
+      logFailure(`update install failed: ${message}`);
       emit({ phase: "failed", error: message });
       return { ok: false, reason: "failed", message };
     }

@@ -29,6 +29,10 @@ fn err<E: std::fmt::Display>(e: E) -> String {
 pub struct AppState {
     session: Mutex<Option<Arc<Session>>>,
     data_dir: PathBuf,
+    /// true kalau UI sudah menjawab permintaan tutup (tutup atau batal). Dipakai
+    /// pengawas di handler CloseRequested: jendela tidak boleh menggantung
+    /// selamanya kalau UI tidak menjawab.
+    close_answered: std::sync::atomic::AtomicBool,
     /// Koneksi dari argumen baris perintah (kalau ada).
     startup: Option<cli::StartupArgs>,
     /// Berkas yang dipilih pengguna lewat dialog. Perintah ekspor/dump/restore/
@@ -44,6 +48,7 @@ impl AppState {
         let state = AppState {
             session: Mutex::new(None),
             data_dir,
+            close_answered: std::sync::atomic::AtomicBool::new(true),
             startup,
             paths: paths::ApprovedPaths::new(),
         };
@@ -1335,6 +1340,59 @@ async fn app_run_backup_job(state: State<'_, Arc<AppState>>, id: String) -> CmdR
 
 // ---------------------------------------------------------------- aplikasi
 
+/// Tutup jendela setelah UI memutuskan (mis. pengguna memilih tutup tanpa
+/// menyimpan). `destroy` melewati handler CloseRequested, jadi tidak memicu
+/// pertanyaan kedua.
+#[tauri::command]
+async fn app_close_window(app: tauri::AppHandle, state: State<'_, Arc<AppState>>) -> CmdResult<()> {
+    state
+        .close_answered
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    match app.get_webview_window("main") {
+        Some(w) => w.destroy().map_err(err),
+        None => Ok(()),
+    }
+}
+
+/// UI memutuskan jendela tetap terbuka (tombol Cancel).
+#[tauri::command]
+async fn app_cancel_close(state: State<'_, Arc<AppState>>) -> CmdResult<()> {
+    state
+        .close_answered
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    Ok(())
+}
+
+/// Catat kegagalan pembaruan ke `<data_dir>/logs/update.log`.
+///
+/// Sebelumnya kegagalan hanya `console.warn`, jadi laporan "pembaruan tidak
+/// pernah jalan" tidak meninggalkan berkas apa pun untuk diperiksa. Baris baru
+/// di pesan diganti spasi supaya satu kegagalan tetap satu baris log.
+#[tauri::command]
+async fn app_log_update(state: State<'_, Arc<AppState>>, line: String) -> CmdResult<()> {
+    use std::io::Write;
+    let dir = state.data_dir.join("logs");
+    std::fs::create_dir_all(&dir).map_err(err)?;
+    let path = dir.join("update.log");
+    // Batas ukuran: berkas lama dipindah ke update.log.1, bukan dibiarkan
+    // tumbuh tanpa batas selama bertahun-tahun.
+    if let Ok(meta) = std::fs::metadata(&path) {
+        if meta.len() > 512 * 1024 {
+            let _ = std::fs::rename(&path, dir.join("update.log.1"));
+        }
+    }
+    let stamp = chrono::Local::now().format("%Y-%m-%dT%H:%M:%S%:z");
+    let clean = line.replace(['\r', '\n'], " ");
+    let text = format!("{stamp} {clean}\n");
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .map_err(err)?;
+    f.write_all(text.as_bytes()).map_err(err)?;
+    Ok(())
+}
+
 pub fn run(startup: Option<cli::StartupArgs>) {
     let state = Arc::new(AppState::new(startup));
     let scheduler_state = state.clone();
@@ -1346,6 +1404,34 @@ pub fn run(startup: Option<cli::StartupArgs>) {
         .plugin(tauri_plugin_clipboard_manager::init())
         .manage(state)
         .setup(move |_app| {
+            // Penjagaan tutup: jendela tidak pernah ditutup diam-diam. UI yang
+            // tahu ada tab belum tersimpan atau tidak, jadi penutupan ditahan
+            // dan UI diminta memutuskan. Pengawas 5 detik menjaga agar jendela
+            // tidak menggantung selamanya kalau UI tidak menjawab.
+            if let Some(window) = _app.get_webview_window("main") {
+                use tauri::{Emitter, Manager};
+                let state_for_close = _app.state::<Arc<AppState>>().inner().clone();
+                let win = window.clone();
+                window.on_window_event(move |event| {
+                    if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                        api.prevent_close();
+                        state_for_close
+                            .close_answered
+                            .store(false, std::sync::atomic::Ordering::SeqCst);
+                        let _ = win.emit("close-requested", ());
+                        let watched = state_for_close.clone();
+                        let target = win.clone();
+                        tauri::async_runtime::spawn(async move {
+                            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                            if !watched.close_answered.load(std::sync::atomic::Ordering::SeqCst) {
+                                // UI tidak menjawab: jangan biarkan jendela
+                                // menggantung tanpa bisa ditutup.
+                                let _ = target.destroy();
+                            }
+                        });
+                    }
+                });
+            }
             tauri::async_runtime::spawn(async move {
                 loop {
                     tokio::time::sleep(std::time::Duration::from_secs(60)).await;
@@ -1383,6 +1469,9 @@ pub fn run(startup: Option<cli::StartupArgs>) {
             app_disconnect,
             app_session_info,
             app_info,
+            app_close_window,
+            app_cancel_close,
+            app_log_update,
             app_busy,
             app_startup_request,
             app_startup_connect,

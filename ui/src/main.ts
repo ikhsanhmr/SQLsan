@@ -2,6 +2,7 @@
 // docs/ui-sqlyog-reference.md: bilah judul, bilah menu, bilah alat + kombo database,
 // tab koneksi, panel kiri (filter + pohon objek), panel kanan (tab Query di atas,
 // tab hasil di bawah), bilah status berbagian.
+import { listen } from "@tauri-apps/api/event";
 import { api, inTauri, type ColumnInfo, type ConnectionConfig, type DatabaseInfo } from "./api";
 import appIcon from "./assets/app-icon.png";
 import { renderQueryTabStrip } from "./query-tabs";
@@ -151,6 +152,13 @@ const titleText = el("span", { class: "title", text: "SQLsan" });
 let updaterControl: ReturnType<typeof createUpdaterControl> | null = null;
 let announcedUpdate: string | null = null;
 const autoUpdater = createAutoUpdater({
+  // Kegagalan pembaruan juga ditulis ke <data_dir>/logs/update.log lewat backend,
+  // supaya laporan "pembaruan tidak pernah jalan" meninggalkan jejak yang bisa
+  // diperiksa, bukan hanya baris console yang hilang saat jendela ditutup.
+  logFailure: (message) => {
+    if (inTauri()) void api.logUpdate(message).catch(() => {});
+    else console.warn(`SQLsan: ${message}`);
+  },
   isBusy: async () => {
     if (!inTauri()) return false;
     try {
@@ -1854,9 +1862,79 @@ renderResultTabs();
 ensureEditorTab(editor);
 renderQueryTabs();
 syncReadOnlyCombo();
+/**
+ * Penjagaan tutup jendela.
+ *
+ * Backend menahan CloseRequested dan meminta UI memutuskan. Kalau ada tab yang
+ * belum tersimpan (penanda dirty), jendela tidak ditutup sebelum pengguna
+ * memilih. Bawaannya AMAN: permintaan tutup dibatalkan lebih dulu, jadi Escape
+ * atau klik di luar dialog berarti batal, bukan "tutup tanpa menyimpan".
+ */
+function guardWindowClose() {
+  if (!inTauri()) return;
+  void listen("close-requested", () => {
+    void handleCloseRequest();
+  });
+}
+
+async function handleCloseRequest(): Promise<void> {
+  // Batal dulu: apa pun yang terjadi setelah ini (Escape, klik overlay, galat),
+  // jendela tetap terbuka. Hanya tombol tutup yang benar-benar menutup.
+  try {
+    await api.cancelClose();
+  } catch {
+    // Backend sudah tidak menunggu; lanjut saja.
+  }
+  const dirty = editor.tabsList().filter((t) => t.dirty);
+  if (dirty.length === 0) {
+    persistTabs();
+    await api.closeWindow();
+    return;
+  }
+  const names = dirty.map((t) => t.title).slice(0, 3).join(", ");
+  const more = dirty.length > 3 ? ` and ${dirty.length - 3} more` : "";
+  modal({
+    title: dirty.length === 1 ? "1 tab has unsaved changes" : `${dirty.length} tabs have unsaved changes`,
+    body: el("div", {}, [
+      el("p", { class: "hint", text: `${names}${more}.` }),
+      el("p", {
+        class: "hint",
+        text:
+          "Saving here means keeping the SQL so the tab opens again next time. " +
+          "Closing without saving discards what you typed in those tabs.",
+      }),
+    ]),
+    buttons: [
+      { label: "Cancel" },
+      {
+        label: "Close without saving",
+        onClick: () => {
+          void api.closeWindow();
+        },
+      },
+      {
+        label: "Save and close",
+        primary: true,
+        onClick: () => {
+          persistTabs();
+          void api.closeWindow();
+        },
+      },
+    ],
+  });
+}
+
 syncRowButtons();
 updateTitle();
 // Saat start tinggi jendela belum tentu terukur; hitung sekali setelah tata letak.
 if (typeof requestAnimationFrame === "function") requestAnimationFrame(fitPanes);
 else fitPanes();
+// Jalan keluar Tab ditulis di bilah status saat editor mendapat fokus: Tab
+// memasukkan indentasi (konvensi editor kode), jadi pengguna papan ketik harus
+// tahu cara keluar tanpa mencoba-coba.
+editor.onFocusHint = () =>
+  setStatus(
+    "Tab memasukkan indentasi. Escape lalu Tab pindah ke kontrol berikutnya, Shift+Escape lalu Shift+Tab ke sebelumnya.",
+  );
+guardWindowClose();
 setStatus(inTauri() ? "Ready. Choose a connection to start." : "Preview mode without backend.");

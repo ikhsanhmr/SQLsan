@@ -649,6 +649,29 @@ export class ResultGrid {
       void this.deleteSelected();
       return;
     }
+    // WCAG 2.1.1: menu baris harus bisa dibuka tanpa mouse.
+    if (ev.key === "ContextMenu" || (ev.shiftKey && ev.key === "F10")) {
+      const rows = this.view();
+      if (!rows.length || !this.rs) return;
+      const row = rows.find((r) => this.idOf(r) === this.selectedId) ?? rows[0];
+      const col = this.selectedCol ?? 0;
+      const column = this.rs.columns[col]?.name ?? "";
+      const cell = row[col];
+      const rowEl =
+        (document.activeElement as HTMLElement | null)?.closest<HTMLElement>(".grid-row") ??
+        this.body.querySelector<HTMLElement>(".grid-row");
+      if (!rowEl) return;
+      ev.preventDefault();
+      const rect = rowEl.getBoundingClientRect();
+      this.openCellMenu(
+        { clientX: rect.left + 40, clientY: rect.bottom, target: rowEl } as unknown as MouseEvent,
+        row,
+        column,
+        cell,
+        this.canEdit(),
+      );
+      return;
+    }
     if (ev.key === "ArrowDown" || ev.key === "ArrowUp") {
       const rows = this.view();
       if (!rows.length) return;

@@ -84,7 +84,9 @@ export function createUpdaterControl(updater: AutoUpdater): UpdaterControl {
         return;
       case "ready":
         status.textContent = `Version ${snapshot.version ?? "?"} is downloaded and ready to install.`;
-        detail.textContent = "Installing is up to you: the app never installs an update by itself.";
+        detail.textContent =
+          "Installing is up to you: the app never installs an update by itself. " +
+          "Installing closes SQLsan first, so save what you need before you press Install now.";
         setActions([
           { label: "Install now", primary: true, onClick: () => void install() },
           { label: "Later", onClick: close },

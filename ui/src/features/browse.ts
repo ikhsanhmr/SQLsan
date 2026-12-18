@@ -1,6 +1,6 @@
 // Object browser: database → tabel/view/procedure/function/trigger/event.
 import { api, type DatabaseObjects, type ObjectInfo } from "../api";
-import { el, errorModal, modal, placeMenu } from "../dialogs";
+import { el, errorModal, menuKeyboard, modal, placeMenu } from "../dialogs";
 
 export type BrowseActions = {
   openTable: (db: string, table: string) => void;
@@ -60,6 +60,11 @@ export function renderTree(host: HTMLElement, databases: string[], actions: Brow
             };
             rowEl.onkeydown = (ev) => {
               if (ev.key === "Enter") rowEl.click();
+              // WCAG 2.1.1: aksi baris juga harus bisa dicapai tanpa mouse.
+              if (ev.key === "ContextMenu" || (ev.shiftKey && ev.key === "F10")) {
+                ev.preventDefault();
+                openContextMenuAt(rowEl, db, it.name, s.kind, actions);
+              }
             };
             rowEl.oncontextmenu = (ev) => {
               ev.preventDefault();
@@ -86,9 +91,36 @@ export function renderTree(host: HTMLElement, databases: string[], actions: Brow
   }
 }
 
-function openContextMenu(ev: MouseEvent, db: string, name: string, kind: string, actions: BrowseActions) {
+/** Menu baris pohon dari papan ketik: diposisikan di bawah baris, dan Escape
+ *  mengembalikan fokus ke baris itu. */
+function openContextMenuAt(
+  row: HTMLElement,
+  db: string,
+  name: string,
+  kind: string,
+  actions: BrowseActions,
+) {
+  const rect = row.getBoundingClientRect();
+  openContextMenu(
+    { clientX: rect.left + 24, clientY: rect.bottom } as MouseEvent,
+    db,
+    name,
+    kind,
+    actions,
+    row,
+  );
+}
+
+function openContextMenu(
+  ev: MouseEvent,
+  db: string,
+  name: string,
+  kind: string,
+  actions: BrowseActions,
+  opener: HTMLElement | null = null,
+) {
   document.querySelectorAll(".ctxmenu").forEach((n) => n.remove());
-  const menu = el("div", { class: "ctxmenu" });
+  const menu = el("div", { class: "ctxmenu", role: "menu" });
   const add = (label: string, fn: () => void) => {
     const b = el("button", { text: label });
     b.onclick = () => {
@@ -109,6 +141,7 @@ function openContextMenu(ev: MouseEvent, db: string, name: string, kind: string,
     menu.remove();
     document.removeEventListener("click", close);
   };
+  menuKeyboard(menu, opener, close);
   setTimeout(() => document.addEventListener("click", close), 0);
 }
 
