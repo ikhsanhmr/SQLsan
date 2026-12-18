@@ -125,3 +125,48 @@ export async function showDdl(db: string, name: string, kind: string) {
     errorModal("Failed to fetch DDL", e);
   }
 }
+
+/**
+ * Saring pohon yang SUDAH dirender, pada tingkat objek - bukan hanya nama
+ * database. Tidak membangun ulang pohon, jadi database yang sedang dibuka tetap
+ * terbuka. Database yang punya objek cocok dibuka supaya hasilnya terlihat.
+ * Mengembalikan jumlah objek yang cocok.
+ */
+export function filterTree(host: HTMLElement, query: string): number {
+  const q = query.trim().toLowerCase();
+  host.querySelector(".tree-nomatch")?.remove();
+  let matched = 0;
+  for (const group of Array.from(host.querySelectorAll<HTMLElement>(".tree-db"))) {
+    const dbName = (group.querySelector(".tree-row.db")?.textContent ?? "").toLowerCase();
+    const dbHit = q !== "" && dbName.includes(q);
+    let groupHits = 0;
+    for (const section of Array.from(group.querySelectorAll<HTMLElement>(".tree-section"))) {
+      let sectionHits = 0;
+      for (const item of Array.from(section.querySelectorAll<HTMLElement>(".tree-row.item"))) {
+        const hit = q === "" || dbHit || (item.textContent ?? "").toLowerCase().includes(q);
+        item.style.display = hit ? "" : "none";
+        if (hit) sectionHits++;
+      }
+      section.style.display = sectionHits ? "" : "none";
+      groupHits += sectionHits;
+    }
+    const show = q === "" || dbHit || groupHits > 0;
+    group.style.display = show ? "" : "none";
+    if (show && q !== "" && groupHits > 0) {
+      // Hasil pencarian harus terlihat. Database yang sudah terbuka tidak
+      // ditutup; yang tertutup dibuka supaya objek yang cocok tampil.
+      const body = group.querySelector<HTMLElement>(".tree-body");
+      if (body && body.style.display === "none") {
+        body.style.display = "block";
+        group.setAttribute("aria-expanded", "true");
+        const caret = group.querySelector<HTMLElement>(".caret");
+        if (caret) caret.textContent = "▾";
+      }
+    }
+    matched += dbHit ? Math.max(1, groupHits) : groupHits;
+  }
+  if (q !== "" && matched === 0) {
+    host.append(el("p", { class: "hint tree-nomatch", text: `No object matches "${query.trim()}".` }));
+  }
+  return matched;
+}

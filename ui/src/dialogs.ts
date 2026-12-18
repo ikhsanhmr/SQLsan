@@ -245,14 +245,20 @@ export function errorModal(title: string, err: unknown, opts: ErrorModalOptions 
   // Akibat dari kegagalan ini, kalau pemanggil tahu: pengguna perlu tahu apa yang
   // TIDAK terjadi, bukan hanya pesan servernya.
   if (opts.consequence) body.append(el("p", { class: "err-consequence", text: opts.consequence }));
-  const message = el("pre", { class: "code err-message" });
+  // Ringkasan bahasa manusia tampil sebagai baris judul polos di ATAS kotak
+  // pesan server. Pesan server sendiri adalah kutipan, bukan bidang isian:
+  // kotak berbingkai penuh membuatnya terlihat seperti kolom yang bisa diketik.
+  const summary = info.suggestion ? (info.suggestion.match(/^[^.]+\./)?.[0] ?? info.suggestion) : "";
+  if (summary) body.append(el("p", { class: "err-summary", text: summary }));
+  const message = el("blockquote", { class: "err-quote" });
   message.textContent = info.message;
   body.append(message);
-  if (info.suggestion) {
+  const rest = info.suggestion.slice(summary.length).trim();
+  if (rest) {
     body.append(
       el("div", { class: "err-next" }, [
         el("strong", { text: "What to do next" }),
-        el("p", { text: info.suggestion }),
+        el("p", { text: rest }),
       ]),
     );
   }

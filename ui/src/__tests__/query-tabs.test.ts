@@ -91,3 +91,75 @@ describe("bilah tab query", () => {
     expect(a.activate).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("roda dan papan tunjuk di bilah tab", () => {
+  function withScroll(strip: HTMLElement) {
+    let pos = 0;
+    Object.defineProperty(strip, "scrollLeft", {
+      configurable: true,
+      get: () => pos,
+      set: (v: number) => {
+        pos = v;
+      },
+    });
+    return () => pos;
+  }
+
+  it("roda vertikal menggeser bilah mendatar, dan halaman tidak ikut tergulir", () => {
+    renderQueryTabStrip(host, nineTabs(), "t1", actions(), "/icon.png");
+    const strip = host.querySelector(".qtabs-scroll") as HTMLElement;
+    const pos = withScroll(strip);
+    const ev = new WheelEvent("wheel", { deltaY: 120, deltaX: 0, bubbles: true, cancelable: true });
+    strip.dispatchEvent(ev);
+    expect(pos()).toBe(120);
+    expect(ev.defaultPrevented).toBe(true);
+    // Roda mendatar asli (deltaX) tidak diubah: biarkan perilaku bawaan.
+    const ev2 = new WheelEvent("wheel", { deltaY: 0, deltaX: 40, bubbles: true, cancelable: true });
+    strip.dispatchEvent(ev2);
+    expect(pos()).toBe(120);
+    expect(ev2.defaultPrevented).toBe(false);
+  });
+
+  it("tab aktif bisa difokus, tab lain -1, panah/Home/End berpindah fokus", () => {
+    renderQueryTabStrip(host, nineTabs(), "t5", actions(), "/icon.png");
+    const tabs = [...host.querySelectorAll<HTMLElement>(".qtab")];
+    expect(tabs.filter((t) => t.tabIndex === 0).length).toBe(1);
+    const active = host.querySelector(".qtab.active") as HTMLElement;
+    expect(active.tabIndex).toBe(0);
+    active.focus();
+    expect(document.activeElement).toBe(active);
+
+    active.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true }));
+    expect(document.activeElement).toBe(tabs[5]);
+    expect(tabs[5].tabIndex).toBe(0);
+    expect(tabs[4].tabIndex).toBe(-1);
+
+    tabs[5].dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true, cancelable: true }));
+    expect(document.activeElement).toBe(tabs[8]);
+
+    tabs[8].dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true, cancelable: true }));
+    expect(document.activeElement).toBe(tabs[0]);
+  });
+
+  it("fokus yang berpindah menggulir tab tujuan ke tampilan", () => {
+    const spy = vi.fn();
+    (Element.prototype as unknown as { scrollIntoView: () => void }).scrollIntoView = spy;
+    renderQueryTabStrip(host, nineTabs(), "t1", actions(), "/icon.png");
+    const tabs = [...host.querySelectorAll<HTMLElement>(".qtab")];
+    tabs[0].focus();
+    spy.mockClear();
+    tabs[0].dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true }));
+    expect(spy).toHaveBeenCalled();
+    expect(spy.mock.contexts[0]).toBe(tabs[1]);
+  });
+
+  it("Enter mengaktifkan tab yang sedang difokus", () => {
+    const a = actions();
+    renderQueryTabStrip(host, nineTabs(), "t1", a, "/icon.png");
+    const tabs = [...host.querySelectorAll<HTMLElement>(".qtab")];
+    tabs[0].focus();
+    tabs[0].dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true }));
+    tabs[1].dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    expect(a.activate).toHaveBeenCalledWith("t2");
+  });
+});

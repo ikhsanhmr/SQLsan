@@ -24,7 +24,7 @@ const designerMod = () => import("./features/designer");
 const toolsMod = () => import("./features/tools");
 const prefsMod = () => import("./features/preferences");
 
-import { renderTree, showDdl } from "./features/browse";
+import { filterTree, renderTree, showDdl } from "./features/browse";
 import { connectionDialog, emptyConnection, renderConnectionList } from "./features/connections";
 import { formatSql, statementCount } from "./format";
 import { ResultGrid } from "./grid";
@@ -203,7 +203,9 @@ const stopBtn = tbBtn(
   async () => {
     try {
       await api.cancelQuery(editor.activeTab()?.id);
-      setStatus("Cancel request sent.");
+      // Permintaan pembatalan bukan hasil: server bisa butuh waktu menghentikan
+      // kueri, jadi jangan mengaku sudah berhenti.
+      setStatus("Cancelling… asked the server to stop the query; it may take a moment.");
     } catch (e) {
       errorModal("Cannot cancel", e);
     }
@@ -271,7 +273,9 @@ const filterInput = el("input", {
   title: "Search objects (Ctrl+Shift+B)",
   "aria-label": "Search objects",
 }) as HTMLInputElement;
-filterInput.oninput = () => refreshTree(filterInput.value);
+// Menyaring pohon yang sudah dirender, bukan membangun ulang: mengetik tidak
+// boleh menutup database yang sedang dibuka.
+filterInput.oninput = () => applyTreeFilter(filterInput.value);
 const tree = el("div", { class: "tree", role: "tree" });
 const sidebar = el("aside", { class: "sidebar" }, [
   connList,
@@ -306,7 +310,7 @@ const emptyNewTab = el("button", { type: "button", class: "empty-action", text: 
 emptyNewTab.onclick = () => newQueryTab();
 const editorEmpty = el("div", { class: "empty-state editor-empty" }, [
   el("strong", { text: "No query tab open" }),
-  el("span", { text: "Press ＋ in the tab strip, or Window ▸ New query tab." }),
+  el("span", { text: "Create one to start typing SQL." }),
   emptyNewTab,
 ]);
 editor.root.append(editorEmpty);
@@ -761,7 +765,7 @@ function clearConnectionView() {
 /// Terapkan hasil sambungan ke seluruh tampilan. Dipakai `connect()` dan jalur
 /// koneksi dari argumen baris perintah.
 function applyConnected(
-  res: { server: { version: string }; databases: DatabaseInfo[] },
+  res: { server: { version: string; flavor?: "my_sql" | "maria_db" }; databases: DatabaseInfo[] },
   id: string,
   cfg: ConnectionConfig | null,
   preferredDb = "",
@@ -790,7 +794,10 @@ function applyConnected(
   refreshTree(filterInput.value);
   renderConnTabs();
   updateTitle();
-  setStatus(`Connected to ${res.server.version}`);
+  // Nama koneksi dan host disebut: dengan dua koneksi, versi saja tidak
+  // memberi tahu server mana yang sedang dipakai.
+  const flavor = res.server.flavor === "maria_db" ? "MariaDB" : "MySQL";
+  setStatus(`Connected to ${state.connectionName || "this connection"} (${cfg?.host ?? "?"}) · ${flavor} ${res.server.version}`);
   ensureEditorTab(editor);
   syncReadOnlyCombo();
   renderQueryTabs();
@@ -923,11 +930,7 @@ function completions(): string[] {
 
 /// UI-13: filter pohon menyembunyikan seluruh grup database, bukan hanya judulnya.
 function applyTreeFilter(filter: string) {
-  const q = filter.trim().toLowerCase();
-  for (const group of Array.from(tree.querySelectorAll<HTMLElement>(".tree-db"))) {
-    const label = (group.querySelector(".tree-row.db")?.textContent ?? "").toLowerCase();
-    group.style.display = !q || label.includes(q) ? "" : "none";
-  }
+  filterTree(tree, filter);
 }
 
 function refreshTree(filter = "") {
@@ -938,7 +941,7 @@ function refreshTree(filter = "") {
     exportTable: (db, table) => void exportTable(db, table),
     importCsv: (db, table) => openImportCsv(state.databases, db, table),
   });
-  applyTreeFilter(filter);
+  applyTreeFilter(filter || filterInput.value);
 }
 
 async function openTable(db: string, table: string) {
@@ -1587,11 +1590,13 @@ async function about() {
 
 /// Satu sumber anggaran tinggi panel: dipakai fitPanes dan splitter, bukan
 /// angka-angka tersebar. CSS tidak punya lantai tinggi sendiri.
-// Lantai panel editor: di jendela 560 px editor tetap dapat sekitar tujuh baris
-// SQL, bukan lima. Panel hasil punya lantai sendiri (bottomMin di bawah).
-const TOP_MIN = 140;
+/// Lantai panel editor tumbuh bersama jendela, tanpa ambang yang melompat:
+/// 120 px di jendela minimum, 34% ruang di jendela besar.
+const EDITOR_MIN = 120;
+const EDITOR_MAX = 260;
+const EDITOR_SHARE = 0.34;
 // Lantai panel hasil dihitung, bukan ditebak: tinggi tetap panel (strip tab, bilah
-// alat, kepala kolom + baris filter, bilah status) ditambah tiga baris data.
+// alat, kepala kolom + baris filter, bilah status) ditambah baris data.
 const RESULT_CHROME_FALLBACK = 184; // hasil ukur saat panel hasil belum ada di DOM
 const MIN_DATA_ROWS = 3;
 
@@ -1619,23 +1624,26 @@ function bottomMin(): number {
   // +4: garis panel dan pembulatan subpiksel, supaya baris ketiga tidak terpotong.
   return Math.round(resultChromeHeight() + MIN_DATA_ROWS * rowHeight() + 4);
 }
-const BOTTOM_HARD_MIN = 200;
 const SPLITTER_H = 6;
+
+/** Lantai panel editor untuk ruang yang tersedia; naik mulus, tanpa ambang. */
+function editorMinFor(usable: number): number {
+  return Math.max(EDITOR_MIN, Math.min(EDITOR_MAX, Math.round(usable * EDITOR_SHARE)));
+}
 
 function paneBudget(total: number, preferredBottom: number): { top: number; bottom: number } {
   const usable = Math.max(0, total - SPLITTER_H);
-  const maxBottom = Math.max(0, usable - TOP_MIN); // panel atas tidak pernah di bawah TOP_MIN
-  // Tanpa pilihan pengguna: beri panel hasil porsi yang cukup untuk delapan
-  // baris data di jendela besar, dan 260 px di jendela pendek.
-  const fallback = window.innerHeight <= 720 ? 260 : Math.round(usable * 0.68);
-  let bottom = preferredBottom > 0 ? preferredBottom : fallback;
-  // Jangan pernah mengecilkan panel hasil di bawah 220 selama masih muat.
   const minBottom = bottomMin();
+  const editorMin = editorMinFor(usable);
+  // Panel hasil tidak boleh melebihi ruang yang menyisakan lantai editor.
+  const maxBottom = Math.max(0, usable - editorMin);
+  // Tanpa pilihan pengguna: 66% ruang untuk panel hasil, sisanya editor.
+  const fallback = Math.round(usable * (1 - EDITOR_SHARE));
+  let bottom = preferredBottom > 0 ? preferredBottom : fallback;
+  // Hormati minimum panel hasil selama masih muat; kalau tidak muat, panel hasil
+  // mendapat sisa ruang setelah lantai editor, bukan angka minimum yang bohong.
   bottom = Math.max(bottom, Math.min(minBottom, maxBottom));
-  // Kalau total tidak cukup untuk kedua minimum, panel hasil turun lebih dulu,
-  // tidak pernah di bawah 180, dan jumlah keduanya tidak boleh melebihi total.
-  if (maxBottom < minBottom) bottom = Math.max(Math.min(bottom, maxBottom), Math.min(BOTTOM_HARD_MIN, maxBottom));
-  bottom = Math.max(0, Math.min(bottom, maxBottom));
+  bottom = Math.min(bottom, maxBottom);
   return { top: usable - bottom, bottom };
 }
 

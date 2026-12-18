@@ -54,8 +54,22 @@ describe("bilah tab query", () => {
 
 describe("tinggi panel editor", () => {
   it("punya lantai yang wajar untuk jendela kecil", () => {
-    const m = mainSrc.match(/const TOP_MIN = (\d+);/);
-    expect(m, "TOP_MIN harus ada").toBeTruthy();
-    expect(Number(m![1])).toBeGreaterThanOrEqual(140);
+    const min = mainSrc.match(/const EDITOR_MIN = (\d+);/);
+    expect(min, "EDITOR_MIN harus ada").toBeTruthy();
+    expect(Number(min![1])).toBeGreaterThanOrEqual(120);
+  });
+
+  it("lantai editor tumbuh mulus, tanpa ambang tinggi jendela", () => {
+    // Dulu ada `window.innerHeight <= 720` yang membuat panel hasil melompat
+    // dari 260 px ke 68% ruang, sehingga editor mengecil saat jendela dibesarkan.
+    expect(mainSrc).not.toMatch(/innerHeight\s*<=\s*720/);
+    expect(mainSrc).toMatch(/const EDITOR_SHARE = 0\.\d+;/);
+    expect(mainSrc).toContain("usable * EDITOR_SHARE");
+  });
+
+  it("konstanta baris data yang dijanjikan tetap 3 dan dipakai anggaran", () => {
+    expect(mainSrc).toMatch(/const MIN_DATA_ROWS = (\d+);/);
+    expect(Number(mainSrc.match(/const MIN_DATA_ROWS = (\d+);/)![1])).toBe(3);
+    expect(mainSrc).toContain("MIN_DATA_ROWS * rowHeight()");
   });
 });

@@ -138,14 +138,14 @@ Batasan versi 0.1:
 
 Diukur di mesin pengembangan (Linux, 1 vCPU, RAM 2 GB, tanpa mesin Windows):
 
-- `cargo test -p sqlsan-db --lib`: **135 tes lulus**.
+- `cargo test -p sqlsan-db --lib`: **143 tes lulus**.
 - `cargo test -p sqlsan-db --test edge_cases`: **6 tes lulus**.
 - `cargo test -p sqlsan-db --test integration`: **55 tes**; semuanya hanya
   berjalan kalau `SQLSAN_TEST_MYSQL`/`SQLSAN_TEST_MARIADB` diset ke server
   sungguhan. Tanpa variabel itu tes GAGAL dengan pesan jelas (dulu dilaporkan
   "lulus dalam 0,00 detik" padahal tidak dijalankan); lihat
   `docs/build-dependencies.md`.
-- Frontend: `tsc --noEmit` bersih, `vitest` **189 tes lulus** (26 berkas),
+- Frontend: `tsc --noEmit` bersih, `vitest` **241 tes lulus** (32 berkas),
   `vite build` menghasilkan JS 448,74 kB (147,30 kB gzip) dan CSS 5,72 kB.
 
 Prasyarat kompilasi per bagian (toolchain, WebKitGTK/GTK untuk crate
