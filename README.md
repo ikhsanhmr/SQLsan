@@ -12,16 +12,16 @@ Installer selalu ada di halaman rilis terbaru:
 
 | Berkas | Isi |
 | --- | --- |
-| `SQLsan_0.1.1_x64-setup.exe` | installer NSIS (disarankan, paling kecil) |
-| `SQLsan_0.1.1_x64.msi` | installer MSI untuk pemasangan lewat GPO/manual |
-| `SQLsan_0.1.1_x64-setup.exe.sha256` | checksum SHA256 berkas .exe |
-| `SQLsan_0.1.1_x64.msi.sha256` | checksum SHA256 berkas .msi |
+| `SQLsan_0.1.2_x64-setup.exe` | installer NSIS (disarankan, paling kecil) |
+| `SQLsan_0.1.2_x64.msi` | installer MSI untuk pemasangan lewat GPO/manual |
+| `SQLsan_0.1.2_x64-setup.exe.sha256` | checksum SHA256 berkas .exe |
+| `SQLsan_0.1.2_x64.msi.sha256` | checksum SHA256 berkas .msi |
 
 Cara pasang:
 
-1. Buka halaman rilis di atas, unduh `SQLsan_0.1.1_x64-setup.exe`.
+1. Buka halaman rilis di atas, unduh `SQLsan_0.1.2_x64-setup.exe`.
 2. Verifikasi checksum (opsional, PowerShell):
-   `Get-FileHash .\SQLsan_0.1.1_x64-setup.exe -Algorithm SHA256`
+   `Get-FileHash .\SQLsan_0.1.2_x64-setup.exe -Algorithm SHA256`
    lalu bandingkan dengan isi berkas `.sha256`.
 3. Jalankan installer.
 
@@ -34,7 +34,7 @@ tangan.
 Yang bekerja adalah menghapus Mark of the Web pada berkas installer:
 
 - Cara 1: klik kanan installer, pilih **Properties**, centang **Unblock**, lalu **OK**.
-- Cara 2 (PowerShell): `Unblock-File .\SQLsan_0.1.1_x64-setup.exe`
+- Cara 2 (PowerShell): `Unblock-File .\SQLsan_0.1.2_x64-setup.exe`
 
 Setelah itu jalankan installer seperti biasa. Kalau installer dijalankan dari
 sesi PowerShell, pemeriksaan SmartScreen juga tidak berjalan.

@@ -88,7 +88,7 @@ function tbBtn(path: string, title: string, fn: () => void | Promise<void>) {
   return b;
 }
 
-const titleText = el("span", { text: "SQLsan 0.1.1 - [not connected]" });
+const titleText = el("span", { text: "SQLsan 0.1.2 - [not connected]" });
 const titlebar = el("div", { class: "titlebar" }, [
   titleText,
   el("div", { class: "titlebar-right" }, [createUpdaterControl()]),
