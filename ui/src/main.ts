@@ -91,10 +91,7 @@ function tbBtn(path: string, title: string, fn: () => void | Promise<void>) {
 const titleText = el("span", { text: "SQLsan 0.1.1 - [not connected]" });
 const titlebar = el("div", { class: "titlebar" }, [
   titleText,
-  el("div", { class: "titlebar-right" }, [
-    createUpdaterControl(),
-    el("div", { class: "win-btns" }, [el("span", { text: "–" }), el("span", { text: "□" }), el("span", { text: "✕" })]),
-  ]),
+  el("div", { class: "titlebar-right" }, [createUpdaterControl()]),
 ]);
 
 const menuNames = ["File", "Edit", "Favorites", "Database", "Table", "Others", "Tools", "Window", "Help"];
@@ -219,7 +216,9 @@ const resultToolbar = el("div", { class: "result-toolbar" }, [
   el("span", { class: "sep" }),
   tbBtn(icons.explain, "EXPLAIN & profiler", () => explainDialog(editor.activeSql())),
   tbBtn(icons.sync, "Sync data of this table", () =>
-    dataSyncDialog(state.currentTable || "products", state.currentDb, state.connections),
+    state.currentTable
+        ? dataSyncDialog(state.currentTable, state.currentDb, state.connections)
+        : toast("Select a table in the left panel first.", "err"),
   ),
 ]);
 
@@ -374,7 +373,9 @@ function openMenu(name: string) {
     item("Export table…", () => void exportTable(state.currentDb, state.currentTable));
     item("Import CSV…", () => importCsvDialog(state.databases, state.currentDb, state.currentTable));
     item("Sync data of this table…", () =>
-      dataSyncDialog(state.currentTable || "products", state.currentDb, state.connections),
+      state.currentTable
+        ? dataSyncDialog(state.currentTable, state.currentDb, state.connections)
+        : toast("Select a table in the left panel first.", "err"),
     );
   } else if (name === "Others") {
     item("Users & privileges…", () => usersDialog());

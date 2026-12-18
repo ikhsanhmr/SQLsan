@@ -18,6 +18,7 @@ pub mod query;
 pub mod schedule;
 pub mod session;
 pub mod sqltext;
+pub mod store;
 pub mod sync;
 pub mod tunnel;
 pub mod value;

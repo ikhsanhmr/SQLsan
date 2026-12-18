@@ -42,8 +42,18 @@ pub async fn explain(session: &Session, sql: &str) -> DbResult<ExplainResult> {
 
 /// EXPLAIN ANALYZE: MySQL 8.0.18+ mengembalikan teks, MariaDB memakai
 /// `ANALYZE FORMAT=JSON`.
-pub async fn analyze(session: &Session, sql: &str) -> DbResult<ExplainResult> {
+pub async fn analyze(session: &Session, sql: &str, confirmed: bool) -> DbResult<ExplainResult> {
     let body = trim_trailing_semicolon(sql);
+    // ANALYZE/EXPLAIN ANALYZE menjalankan pernyataannya, jadi guard yang sama
+    // dengan jalur eksekusi wajib berlaku di sini.
+    crate::guard::enforce_read_only(&session.cfg, body)?;
+    crate::guard::enforce_confirmation(body, confirmed)?;
+    if session.is_mariadb() && !crate::guard::is_read_statement(body) {
+        return Err(crate::error::DbError::Denied(
+            "ANALYZE on MariaDB executes the statement, so only read statements (SELECT/SHOW/...) are allowed here. Run the statement in the editor with confirmation instead."
+                .to_string(),
+        ));
+    }
     if session.is_mariadb() {
         let rs = session
             .fetch_admin(&format!("ANALYZE FORMAT=JSON {}", body), 50)
@@ -78,7 +88,11 @@ pub async fn profile(
     session: &Session,
     sql: &str,
     max_rows: u32,
+    confirmed: bool,
 ) -> DbResult<(ResultSet, QueryTiming)> {
+    // profile menjalankan SQL apa adanya; guard wajib sama seperti run biasa.
+    crate::guard::enforce_read_only(&session.cfg, sql)?;
+    crate::guard::enforce_confirmation(sql, confirmed)?;
     let start = Instant::now();
     let mut first: Option<u64> = None;
     let mut timing = QueryTiming::default();

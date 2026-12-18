@@ -534,9 +534,9 @@ async fn mysql_admin_and_explain() {
     let sql = format!("SELECT * FROM `{}`.`barang` WHERE harga > 1000", c.db);
     let ex = explain::explain(&c.s, &sql).await.unwrap();
     assert!(ex.body.contains("query_block"), "EXPLAIN JSON: {}", &ex.body[..ex.body.len().min(120)]);
-    let an = explain::analyze(&c.s, &sql).await.unwrap();
+    let an = explain::analyze(&c.s, &sql, false).await.unwrap();
     assert!(!an.body.trim().is_empty());
-    let (rs, timing) = explain::profile(&c.s, &sql, 100).await.unwrap();
+    let (rs, timing) = explain::profile(&c.s, &sql, 100, false).await.unwrap();
     assert!(rs.rows.len() >= 1);
     assert!(timing.total_ms <= 60_000);
     println!("profil: {:?}", timing);
@@ -635,6 +635,30 @@ async fn mysql_query_builder_runs() {
     assert_eq!(rs.rows.len(), 2, "sql: {}", sql);
     assert_eq!(rs.rows[0][1].to_display(), "meja lipat");
     teardown(&c).await;
+}
+
+#[tokio::test]
+async fn analyze_menolak_dml_di_mariadb() {
+    let Some(c) = setup("SQLSAN_TEST_MARIADB", "anadm").await else { return };
+    // MariaDB benar-benar menjalankan pernyataan di dalam ANALYZE, jadi DML harus ditolak lebih dulu.
+    let err = explain::analyze(&c.s, "DELETE FROM `x`.`t` WHERE id = 1", false)
+        .await
+        .expect_err("ANALYZE pada DELETE harus ditolak");
+    let msg = err.to_string().to_lowercase();
+    assert!(
+        msg.contains("read statement") || msg.contains("read-only") || msg.contains("confirmation"),
+        "pesan tidak menjelaskan penolakan: {msg}"
+    );
+}
+
+#[tokio::test]
+async fn analyze_menolak_dml_di_read_only() {
+    let Some(mut c) = setup("SQLSAN_TEST_MYSQL", "anaro").await else { return };
+    c.s.cfg.read_only = true;
+    let err = explain::analyze(&c.s, "DELETE FROM `x`.`t` WHERE id = 1", false)
+        .await
+        .expect_err("koneksi read-only harus menolak");
+    assert!(err.to_string().to_lowercase().contains("read-only"));
 }
 
 #[tokio::test]
@@ -738,7 +762,7 @@ async fn mariadb_full_features() {
     assert!(!admin::process_list(&c.s).await.unwrap().is_empty());
     let ex = explain::explain(&c.s, &format!("SELECT * FROM `{}`.`barang`", c.db)).await.unwrap();
     assert!(ex.body.contains("query_block"));
-    let an = explain::analyze(&c.s, &format!("SELECT * FROM `{}`.`barang`", c.db)).await.unwrap();
+    let an = explain::analyze(&c.s, &format!("SELECT * FROM `{}`.`barang`", c.db), false).await.unwrap();
     assert!(!an.body.trim().is_empty());
 
     // desain tabel

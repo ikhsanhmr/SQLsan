@@ -12,7 +12,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use sqlsan_db::config::ConnectionConfig;
 use sqlsan_db::value::ResultSet;
-use sqlsan_db::{admin, builder, ddl, dump, edit, explain, export, introspect, query, schedule, sync, Session};
+use sqlsan_db::{admin, builder, ddl, dump, edit, explain, export, introspect, query, schedule, store, sync, Session};
 use tauri::State;
 use tokio::sync::Mutex;
 
@@ -45,18 +45,20 @@ impl AppState {
         self.data_dir.join("backup-jobs.json")
     }
 
-    fn load_connections(&self) -> Vec<ConnectionConfig> {
-        let p = self.connections_path();
-        match std::fs::read_to_string(&p) {
-            Ok(t) if !t.trim().is_empty() => serde_json::from_str(&t).unwrap_or_default(),
-            _ => Vec::new(),
+    /// Baca daftar koneksi. Berkas yang rusak TIDAK pernah dianggap "kosong":
+    /// salinannya disimpan sebagai .rusak-<timestamp> dan galatnya dikembalikan,
+    /// supaya penyimpanan berikutnya tidak menimpa konfigurasi pengguna.
+    fn load_connections(&self) -> CmdResult<Vec<ConnectionConfig>> {
+        match store::read_json::<Vec<ConnectionConfig>>(&self.connections_path()) {
+            Ok(list) => Ok(list),
+            Err(e) if e == "missing" => Ok(Vec::new()),
+            Err(e) => Err(e),
         }
     }
 
     fn save_connections(&self, list: &[ConnectionConfig]) -> CmdResult<()> {
-        let _ = std::fs::create_dir_all(&self.data_dir);
         let text = serde_json::to_string_pretty(list).map_err(err)?;
-        std::fs::write(self.connections_path(), text).map_err(err)
+        store::write_atomic(&self.connections_path(), text.as_bytes()).map_err(err)
     }
 
     /// Jalankan closure dengan sesi aktif.
@@ -84,7 +86,7 @@ impl AppState {
             _ => return Ok(None),
         };
         let cfg = self
-            .load_connections()
+            .load_connections()?
             .into_iter()
             .find(|c| c.id == id)
             .ok_or_else(|| format!("Connection {} not found", id))?;
@@ -282,7 +284,7 @@ impl JobInput {
 
 #[tauri::command]
 async fn app_list_connections(state: State<'_, Arc<AppState>>) -> CmdResult<Vec<ConnectionConfig>> {
-    Ok(state.load_connections())
+    state.load_connections()
 }
 
 #[tauri::command]
@@ -300,7 +302,7 @@ async fn app_save_connection(
             credential::save(&cfg.id, &pw)?;
         }
     }
-    let mut list = state.load_connections();
+    let mut list = state.load_connections()?;
     match list.iter_mut().find(|c| c.id == cfg.id) {
         Some(existing) => *existing = cfg.clone(),
         None => list.push(cfg.clone()),
@@ -311,7 +313,7 @@ async fn app_save_connection(
 
 #[tauri::command]
 async fn app_delete_connection(state: State<'_, Arc<AppState>>, id: String) -> CmdResult<()> {
-    let mut list = state.load_connections();
+    let mut list = state.load_connections()?;
     list.retain(|c| c.id != id);
     state.save_connections(&list)?;
     let _ = credential::delete(&id);
@@ -332,7 +334,7 @@ async fn app_test_connection(
 #[tauri::command]
 async fn app_connect(state: State<'_, Arc<AppState>>, id: String) -> CmdResult<ConnectResult> {
     let cfg = state
-        .load_connections()
+        .load_connections()?
         .into_iter()
         .find(|c| c.id == id)
         .ok_or_else(|| format!("Connection {} not found", id))?;
@@ -798,11 +800,15 @@ async fn db_explain(state: State<'_, Arc<AppState>>, sql: String) -> CmdResult<e
 }
 
 #[tauri::command]
-async fn db_analyze(state: State<'_, Arc<AppState>>, sql: String) -> CmdResult<explain::ExplainResult> {
+async fn db_analyze(
+    state: State<'_, Arc<AppState>>,
+    sql: String,
+    confirmed: bool,
+) -> CmdResult<explain::ExplainResult> {
     state
         .with_session(|s| async move {
             let s = s.as_ref();
-            explain::analyze(s, &sql).await.map_err(err)
+            explain::analyze(s, &sql, confirmed).await.map_err(err)
         })
         .await
 }
@@ -818,11 +824,12 @@ async fn db_profile(
     state: State<'_, Arc<AppState>>,
     sql: String,
     max_rows: u32,
+    confirmed: bool,
 ) -> CmdResult<ProfileDto> {
     state
         .with_session(|s| async move {
             let s = s.as_ref();
-            let (result, timing) = explain::profile(s, &sql, max_rows).await.map_err(err)?;
+            let (result, timing) = explain::profile(s, &sql, max_rows, confirmed).await.map_err(err)?;
             Ok(ProfileDto { result, timing })
         })
         .await
@@ -946,7 +953,7 @@ async fn run_job(state: &AppState, id: &str) -> CmdResult<String> {
         .cloned()
         .ok_or_else(|| format!("Schedule {} not found", id))?;
     let cfg = state
-        .load_connections()
+        .load_connections()?
         .into_iter()
         .find(|c| c.id == job.connection_id)
         .ok_or_else(|| "The connection for this schedule is missing".to_string())?;

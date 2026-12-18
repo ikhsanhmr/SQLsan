@@ -14,11 +14,45 @@ pub struct SafetyVerdict {
     pub risky_statements: Vec<String>,
 }
 
+/// Kata kunci inti sebuah pernyataan: klausa `WITH ...` (CTE) dilewati lebih dulu.
+///
+/// `WITH x AS (SELECT 1) DELETE FROM t` punya kata kunci pertama WITH tetapi
+/// intinya DELETE. Tanpa ini, pernyataan seperti itu lolos di koneksi read-only.
+pub fn core_keyword(sql: &str) -> String {
+    let stripped = strip_literals(sql);
+    if first_keyword(&stripped) != "WITH" {
+        return first_keyword(&stripped);
+    }
+    let chars: Vec<char> = stripped.chars().collect();
+    let mut depth = 0i32;
+    let mut i = 0usize;
+    while i < chars.len() {
+        match chars[i] {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    let rest: String = chars[i + 1..].iter().collect();
+                    let rest_trim = rest.trim_start();
+                    if rest_trim.starts_with(',') {
+                        i += 1;
+                        continue;
+                    }
+                    return first_keyword(rest_trim);
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    first_keyword(&stripped)
+}
+
 /// Pernyataan yang boleh jalan pada koneksi read-only.
 pub fn is_read_statement(sql: &str) -> bool {
     matches!(
-        first_keyword(sql).as_str(),
-        "SELECT" | "SHOW" | "EXPLAIN" | "DESC" | "DESCRIBE" | "WITH" | "TABLE" | "USE"
+        core_keyword(sql).as_str(),
+        "SELECT" | "SHOW" | "EXPLAIN" | "DESC" | "DESCRIBE" | "TABLE" | "USE"
     )
 }
 
@@ -26,7 +60,7 @@ pub fn classify(sql: &str) -> SafetyVerdict {
     let mut v = SafetyVerdict::default();
     for stmt in split_statements(sql) {
         let stripped = strip_literals(&stmt);
-        let kw = first_keyword(&stmt);
+        let kw = core_keyword(&stmt);
         let reason = match kw.as_str() {
             "DROP" => Some("DROP removes objects permanently".to_string()),
             "TRUNCATE" => Some("TRUNCATE empties the whole table".to_string()),
@@ -57,7 +91,7 @@ pub fn enforce_read_only(cfg: &ConnectionConfig, sql: &str) -> DbResult<()> {
             return Err(DbError::Denied(format!(
                 "connection \"{}\" is read-only; statement {} was not executed",
                 cfg.name,
-                first_keyword(&stmt)
+                core_keyword(&stmt)
             )));
         }
     }
@@ -133,5 +167,54 @@ mod tests {
     fn confirmation_required_returns_error() {
         assert!(enforce_confirmation("DROP TABLE t", false).is_err());
         assert!(enforce_confirmation("DROP TABLE t", true).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod with_tests {
+    use super::*;
+
+    fn ro() -> ConnectionConfig {
+        let mut cfg = ConnectionConfig::new("test", "127.0.0.1", 3306, "u");
+        cfg.read_only = true;
+        cfg
+    }
+
+    #[test]
+    fn with_delete_ditolak_di_read_only() {
+        let sql = "WITH x AS (SELECT 1) DELETE FROM t WHERE id = 1";
+        assert_eq!(core_keyword(sql), "DELETE");
+        assert!(enforce_read_only(&ro(), sql).is_err());
+    }
+
+    #[test]
+    fn with_delete_butuh_konfirmasi() {
+        let sql = "WITH x AS (SELECT 1) DELETE FROM t";
+        let v = classify(sql);
+        assert!(v.requires_confirmation, "WITH ... DELETE harus minta konfirmasi");
+        assert!(enforce_confirmation(sql, false).is_err());
+        assert!(enforce_confirmation(sql, true).is_ok());
+    }
+
+    #[test]
+    fn with_select_tetap_boleh_di_read_only() {
+        let sql = "WITH x AS (SELECT 1 AS n) SELECT * FROM x";
+        assert_eq!(core_keyword(sql), "SELECT");
+        assert!(enforce_read_only(&ro(), sql).is_ok());
+        assert!(!classify(sql).requires_confirmation);
+    }
+
+    #[test]
+    fn beberapa_cte_lalu_delete() {
+        let sql = "WITH a AS (SELECT 1), b AS (SELECT 2) DELETE FROM t";
+        assert_eq!(core_keyword(sql), "DELETE");
+        assert!(enforce_read_only(&ro(), sql).is_err());
+    }
+
+    #[test]
+    fn with_update_tanpa_where_butuh_konfirmasi() {
+        let sql = "WITH x AS (SELECT 1) UPDATE t SET a = 1";
+        assert_eq!(core_keyword(sql), "UPDATE");
+        assert!(classify(sql).requires_confirmation);
     }
 }

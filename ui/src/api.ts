@@ -289,11 +289,11 @@ export const api = {
 
   // explain
   explain: (sql: string) => call<{ kind: string; body: string }>("db_explain", { sql }),
-  analyze: (sql: string) => call<{ kind: string; body: string }>("db_analyze", { sql }),
-  profile: (sql: string, maxRows: number) =>
+  analyze: (sql: string, confirmed = false) => call<{ kind: string; body: string }>("db_analyze", { sql, confirmed }),
+  profile: (sql: string, maxRows: number, confirmed = false) =>
     call<{ result: ResultSet; timing: { first_row_ms: number; total_ms: number; rows: number } }>(
       "db_profile",
-      { sql, maxRows },
+      { sql, maxRows, confirmed },
     ),
 
   // query builder

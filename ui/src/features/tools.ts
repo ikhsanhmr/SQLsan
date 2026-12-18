@@ -2,7 +2,7 @@
 import { save } from "@tauri-apps/plugin-dialog";
 import { api, type BackupJob, type DatabaseInfo, type QuerySpec, type SchemaDiff } from "../api";
 import { confirmDialog, el, errorModal, modal, toast } from "../dialogs";
-import { buildErd, erdSize } from "../lib";
+import { buildErd, erdSize, needsConfirmation } from "../lib";
 
 export async function explainDialog(sql: string) {
   const pre = el("pre", { class: "code" });
@@ -11,12 +11,23 @@ export async function explainDialog(sql: string) {
   const load = async (mode: "explain" | "analyze" | "profile") => {
     pre.textContent = "Loading…";
     try {
+      // ANALYZE dan profile MENJALANKAN pernyataannya; guard yang sama dengan
+      // eksekusi biasa berlaku, jadi minta konfirmasi lebih dulu di klien.
+      let confirmed = false;
+      const reasons = needsConfirmation(sql);
+      if (mode !== "explain" && reasons.length) {
+        confirmed = await confirmDialog("Confirm destructive statement", reasons.join("\n") + "\n\n" + sql, true);
+        if (!confirmed) {
+          pre.textContent = "Cancelled.";
+          return;
+        }
+      }
       if (mode === "profile") {
-        const { timing: t } = await api.profile(sql, 5000);
+        const { timing: t } = await api.profile(sql, 5000, confirmed);
         timing.textContent = `First row ${t.first_row_ms} ms · total ${t.total_ms} ms · ${t.rows} rows`;
         pre.textContent = (await api.explain(sql)).body;
       } else {
-        const r = mode === "explain" ? await api.explain(sql) : await api.analyze(sql);
+        const r = mode === "explain" ? await api.explain(sql) : await api.analyze(sql, confirmed);
         pre.textContent = r.body;
         timing.textContent = mode === "explain" ? "EXPLAIN FORMAT=JSON" : "EXPLAIN ANALYZE";
       }
