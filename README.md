@@ -145,7 +145,7 @@ Diukur di mesin pengembangan (Linux, 1 vCPU, RAM 2 GB, tanpa mesin Windows):
   sungguhan. Tanpa variabel itu tes GAGAL dengan pesan jelas (dulu dilaporkan
   "lulus dalam 0,00 detik" padahal tidak dijalankan); lihat
   `docs/build-dependencies.md`.
-- Frontend: `tsc --noEmit` bersih, `vitest` **180 tes lulus** (25 berkas),
+- Frontend: `tsc --noEmit` bersih, `vitest` **188 tes lulus** (26 berkas),
   `vite build` menghasilkan JS 448,74 kB (147,30 kB gzip) dan CSS 5,72 kB.
 
 Prasyarat kompilasi per bagian (toolchain, WebKitGTK/GTK untuk crate
