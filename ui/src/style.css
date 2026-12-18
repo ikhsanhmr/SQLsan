@@ -129,13 +129,6 @@ body {
   display: flex; align-items: flex-end; flex-wrap: wrap; gap: 10px 16px; padding: 6px 12px 8px;
   background: var(--surface); border-bottom: 1px solid var(--border);
 }
-/* Layar pendek: editor tidak boleh memakan ruang panel hasil. */
-@media (max-height: 720px) {
-  .pane-top { max-height: 38vh; }
-  .pane-bottom { min-height: 260px; }
-  .grid-status { padding: 3px 8px; }
-  .result-toolbar { padding: 4px 8px; }
-}
 /* Di layar sempit grup turun ke baris kedua; kombo database tidak boleh hilang. */
 @media (max-width: 1320px) {
   .tb-group { padding-right: 12px; }
@@ -706,3 +699,11 @@ input, select, textarea { background: var(--surface); color: var(--text); border
 :root[data-theme="dark"] .cm-scroller { background: var(--surface); color: var(--text); }
 :root[data-theme="dark"] .cm-gutters { background: var(--gutter-bg); color: var(--gutter-text); border-right-color: var(--border); }
 :root[data-theme="blue"] .cm-editor, :root[data-theme="blue"] .cm-content, :root[data-theme="blue"] .cm-scroller { background: var(--surface); color: var(--text); }
+
+/* Layar pendek: editor tidak boleh memakan ruang panel hasil. */
+@media (max-height: 720px) {
+  .pane-top { max-height: 34vh; }
+  .pane-bottom { min-height: 300px; }
+  .grid-status { padding: 3px 8px; }
+  .result-toolbar { padding: 4px 8px; }
+}

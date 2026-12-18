@@ -1435,6 +1435,34 @@ async function about() {
   });
 }
 
+/// Tinggi panel hasil dihitung ulang dari ukuran jendela. Splitter menulis tinggi
+/// inline, jadi CSS saja tidak cukup: di jendela pendek panel hasil bisa tinggal
+/// beberapa piksel dan grid tidak punya ruang untuk satu baris pun.
+function fitPanes() {
+  const total = split.clientHeight - 12; // padding .split
+  if (total <= 0) return;
+  const gap = 6;
+  const short = window.innerHeight <= 720;
+  const maxTop = short ? Math.round(window.innerHeight * 0.38) : total;
+  const current = bottomPane.getBoundingClientRect().height || total * 0.46;
+  let bottom = current;
+  // Jendela pendek: panel hasil minimal 300 px supaya kepala kolom, baris
+  // filter, dan minimal empat baris data tetap terlihat.
+  if (short) bottom = Math.max(300, Math.min(bottom, total - maxTop - gap));
+  bottom = Math.max(180, Math.min(bottom, total - 140));
+  bottomPane.style.height = `${Math.round(bottom)}px`;
+  grid.redraw();
+}
+
+let fitTimer: number | null = null;
+window.addEventListener("resize", () => {
+  if (fitTimer !== null) window.clearTimeout(fitTimer);
+  fitTimer = window.setTimeout(() => {
+    fitTimer = null;
+    fitPanes();
+  }, 120);
+});
+
 // UI-12: splitter benar-benar bisa ditarik untuk mengubah tinggi panel hasil.
 let draggingSplit = false;
 splitter.addEventListener("pointerdown", (ev) => {
@@ -1518,6 +1546,7 @@ function restoreLayout(layout: Layout) {
   }
   if (layout.splitHeight > 90) bottomPane.style.height = `${layout.splitHeight}px`;
   grid.setColumnWidths(layout.columnWidths);
+  fitPanes();
   updateTitle();
 }
 
@@ -1566,4 +1595,5 @@ renderQueryTabs();
 syncReadOnlyCombo();
 syncRowButtons();
 updateTitle();
+fitPanes();
 setStatus(inTauri() ? "Ready. Choose a connection to start." : "Preview mode without backend.");
