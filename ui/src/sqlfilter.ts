@@ -1,10 +1,7 @@
-// Menyisipkan klausa filter ke dalam kueri yang sudah ada, di tempat yang benar:
-// WHERE sebelum GROUP BY/HAVING/ORDER BY/LIMIT, dan digabung dengan AND kalau
-// WHERE sudah ada. Bentuk yang tidak bisa dikenali dengan aman ditolak, bukan
-// ditebak - tebakan menghasilkan 1064 yang membingungkan pengguna.
-export type MergeResult =
-  | { ok: true; sql: string; droppedOrderBy: boolean }
-  | { ok: false; reason: string };
+// Menerapkan filter grid ke kueri pengguna dengan membungkusnya sebagai tabel
+// turunan. WHERE di luar selalu berbicara tentang kolom hasil, jadi alias,
+// CAST, alias tabel, dan nama kolom apa pun sah tanpa menebak apa pun.
+export type WrapResult = { ok: true; sql: string } | { ok: false; reason: string };
 
 type Hit = { keyword: string; start: number };
 
@@ -73,7 +70,7 @@ export function scanTopLevel(sql: string): { hits: Hit[]; semicolons: number; fi
     if (depth === 0 && /[A-Za-z_]/.test(ch) && (i === 0 || !/[\w$]/.test(sql[i - 1]))) {
       const upper = sql.slice(i, i + 12).toUpperCase();
       const two = TWO_WORD.find((k) => upper.startsWith(k) && !/[\w$]/.test(sql[i + k.length] ?? ""));
-      const one = ["WHERE", "HAVING", "LIMIT", "UNION", "SELECT"].find(
+      const one = ["WHERE", "HAVING", "LIMIT", "UNION", "SELECT", "INTO"].find(
         (k) => upper.startsWith(k) && !/[\w$]/.test(sql[i + k.length] ?? ""),
       );
       const keyword = two ?? one;
@@ -89,7 +86,15 @@ export function scanTopLevel(sql: string): { hits: Hit[]; semicolons: number; fi
   return { hits, semicolons, first };
 }
 
-function splitClause(clause: string): { where: string; order: string } {
+/** Buang titik koma di ujung (dan spasi sesudahnya). */
+export function stripTrailingSemicolons(sql: string): string {
+  let out = sql.trimEnd();
+  while (out.endsWith(";")) out = out.slice(0, -1).trimEnd();
+  return out;
+}
+
+/** Pecah klausa grid menjadi bagian WHERE dan ORDER BY. */
+export function splitClause(clause: string): { where: string; order: string } {
   const text = clause.trim();
   const at = text.search(/\bORDER BY\b/i);
   if (at < 0) return { where: text, order: "" };
@@ -97,13 +102,22 @@ function splitClause(clause: string): { where: string; order: string } {
 }
 
 /**
- * Gabungkan klausa dari grid ("WHERE ... ORDER BY ...") ke dalam SQL pengguna.
- * Mengembalikan { ok: false, reason } kalau bentuk kuerinya tidak aman ditebak.
+ * Bungkus kueri pengguna sebagai tabel turunan lalu terapkan filter di luarnya:
+ *
+ *   SELECT * FROM (
+ *   <kueri pengguna>
+ *   ) AS filtered
+ *   WHERE <kondisi>
+ *   ORDER BY <sortir>
+ *
+ * Kueri pengguna tidak diubah sama sekali: LIMIT, ORDER BY, dan GROUP BY miliknya
+ * tetap di dalam. Baris baru sebelum ")" menutup komentar di ujung kueri supaya
+ * tanda kurung penutup tidak ikut menjadi komentar.
  */
-export function mergeFilter(sql: string, clause: string): MergeResult {
-  const trimmed = sql.trim().replace(/;+\s*$/, "").trim();
-  if (!trimmed) return { ok: false, reason: "The editor is empty. Write a SELECT first." };
-  const scan = scanTopLevel(trimmed);
+export function buildFilteredQuery(sql: string, clause: string): WrapResult {
+  const body = stripTrailingSemicolons(sql);
+  if (!body) return { ok: false, reason: "The editor is empty. Write a SELECT first." };
+  const scan = scanTopLevel(body);
   if (scan.semicolons > 0) {
     return {
       ok: false,
@@ -113,62 +127,27 @@ export function mergeFilter(sql: string, clause: string): MergeResult {
   if (scan.first !== "SELECT") {
     return {
       ok: false,
-      reason: "Only a single SELECT can take a filter automatically. Edit the SQL and add the condition yourself.",
+      reason: "Only a single SELECT can take a filter. Edit the SQL and add the condition yourself.",
     };
   }
-  if (scan.hits.some((h) => h.keyword === "UNION")) {
+  if (scan.hits.some((h) => h.keyword === "INTO")) {
     return {
       ok: false,
-      reason: "This query uses UNION, so a filter would only apply to its last part. Add the condition in the SQL instead.",
+      reason: "This SELECT writes into a file or variable, so it cannot be wrapped. Add the condition in the SQL.",
     };
   }
-  const { where: whereClause, order: orderClause } = splitClause(clause);
-  const condition = whereClause.replace(/^WHERE\s+/i, "").trim();
-  if (!condition && !orderClause) return { ok: true, sql: `${trimmed};`, droppedOrderBy: false };
-
-  const at = (keyword: string) => scan.hits.find((h) => h.keyword === keyword)?.start ?? -1;
-  const whereAt = at("WHERE");
-  const orderAt = at("ORDER BY");
-  const limitAt = at("LIMIT");
-
-  // Urutan sisip: bagian yang lebih belakang dulu supaya posisi sebelumnya tetap sah.
-  let out = trimmed;
-  let droppedOrderBy = false;
-  if (orderClause) {
-    if (orderAt >= 0) {
-      // ORDER BY pengguna dipertahankan; sortir grid hanya berlaku di layar.
-      droppedOrderBy = true;
-    } else {
-      const pos = limitAt >= 0 ? limitAt : out.length;
-      out = `${out.slice(0, pos).trimEnd()}\n${orderClause}\n${out.slice(pos)}`;
-    }
-  }
-  if (condition) {
-    // Posisi WHERE dihitung ulang: penyisipan ORDER BY di atas menggeser teks.
-    const scan2 = scanTopLevel(out);
-    const whereAt2 = scan2.hits.find((h) => h.keyword === "WHERE")?.start ?? -1;
-    const anchor =
-      scan2.hits.find((h) => ["GROUP BY", "HAVING", "ORDER BY", "LIMIT"].includes(h.keyword))?.start ?? out.length;
-    if (whereAt2 >= 0) {
-      // WHERE sudah ada: gabung dengan AND, jangan menambah WHERE kedua.
-      const before = out.slice(0, anchor).trimEnd();
-      const after = out.slice(anchor);
-      out = `${before} AND (${condition})\n${after}`.replace(/\n\s*$/, "\n");
-    } else {
-      const before = out.slice(0, anchor).trimEnd();
-      const after = out.slice(anchor);
-      out = `${before}\nWHERE ${condition}\n${after}`.replace(/\n\s*$/, "\n");
-    }
-  }
-  return { ok: true, sql: `${out.trimEnd().replace(/;+\s*$/, "")};`, droppedOrderBy };
+  const { where, order } = splitClause(clause);
+  const condition = where.replace(/^WHERE\s+/i, "").trim();
+  if (!condition && !order) return { ok: true, sql: `${body};` };
+  const lines = ["SELECT * FROM (", body, ") AS filtered"];
+  if (condition) lines.push(`WHERE ${condition}`);
+  if (order) lines.push(order);
+  return { ok: true, sql: `${lines.join("\n")};` };
 }
 
-/** Nama kolom yang muncul sebagai alias di daftar SELECT ("AS nama"). */
-export function aliasedColumns(sql: string): string[] {
-  const names: string[] = [];
-  const re = /\bAS\s+(`[^`]+`|[A-Za-z_][\w$]*)/gi;
-  for (const m of sql.matchAll(re)) {
-    names.push(m[1].replace(/`/g, "").toLowerCase());
-  }
-  return names;
+/** Nama kolom hasil yang muncul lebih dari sekali (tabel turunan menolak 1060). */
+export function duplicateColumns(names: string[]): string[] {
+  const seen = new Map<string, number>();
+  for (const name of names) seen.set(name.toLowerCase(), (seen.get(name.toLowerCase()) ?? 0) + 1);
+  return [...seen.entries()].filter(([, n]) => n > 1).map(([name]) => name);
 }

@@ -270,7 +270,7 @@ export function renderConnectionList(
       class: "conn-main",
       role: "button",
       tabindex: "0",
-      title: `Connect to ${c.name}`,
+      title: `Connect to ${c.name} (${c.user}@${c.host}:${c.port})`,
     });
     main.append(
       el("strong", { class: "name", text: c.name }),

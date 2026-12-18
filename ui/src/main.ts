@@ -8,7 +8,7 @@ import { confirmDialog, describeError, el, errorModal, modal, promptDialog, toas
 import { createDebugBar } from "./debugbar";
 import { isConnectionLost, setConnectionSettingsHandler } from "./errors";
 import { loadLayout, saveLayout, type Layout } from "./layout";
-import { mergeFilter } from "./sqlfilter";
+import { buildFilteredQuery, duplicateColumns } from "./sqlfilter";
 import { loadPrefs } from "./prefs";
 import { lastQuery, listSaved, deleteSaved, saveQuery, setLastQuery } from "./saved-queries";
 import { SqlEditor, ensureEditorTab } from "./editor";
@@ -272,6 +272,11 @@ const sidebar = el("aside", { class: "sidebar" }, [
 ]);
 
 const editor = new SqlEditor();
+// Tombol Use as WHERE dibuat setelah grid, jadi pegangan ini dipakai handler grid.
+let whereButtonEl: HTMLButtonElement | null = null;
+function syncWhereButton() {
+  if (whereButtonEl) whereButtonEl.disabled = !grid.canUseWhere();
+}
 const grid = new ResultGrid({
   onPage: (p) => void runCurrent(false, p),
   getEditable: () => !state.readOnly && state.editAllowed,
@@ -280,6 +285,7 @@ const grid = new ResultGrid({
   onUseWhere: (clause) => applyWhereToEditor(clause),
   onLoadMore: () => void loadMoreRows(),
   onWidthsChanged: (widths) => saveLayout({ columnWidths: widths }),
+  onFilterChange: () => syncWhereButton(),
   onRunRequest: () => void runCurrent(true),
 });
 
@@ -360,6 +366,7 @@ const whereButton = tbBtn("filter", "Write the active filters into the editor as
   if (!clause) return toast("Set a filter or sort a column first.", "err");
   applyWhereToEditor(clause);
 });
+whereButtonEl = whereButton;
 whereButton.disabled = true;
 
 const resultToolbar = el("div", { class: "result-toolbar" }, [
@@ -1220,22 +1227,28 @@ function applyWhereToEditor(clause: string) {
     toast("Filter written into the editor. Run it with F9.");
     return;
   }
-  // Sisipkan di tempat yang benar (sebelum GROUP BY/HAVING/ORDER BY/LIMIT, dan
-  // gabung dengan AND kalau WHERE sudah ada). Bentuk yang tidak dikenali ditolak
-  // dengan pesan, bukan ditebak.
-  const merged = mergeFilter(current, clause);
-  if (!merged.ok) {
-    toast(merged.reason, "err");
+  // Kolom hasil dengan nama kembar tanpa alias akan ditolak MySQL (1060) saat
+  // dibungkus, jadi pengguna diberi tahu lebih dulu, bukan dibiarkan menebak.
+  const dupes = duplicateColumns(grid.columnNames());
+  if (dupes.length) {
+    toast(
+      `This result has more than one column named "${dupes[0]}". Give them different aliases (AS ...) in the query, run it again, then use the filter.`,
+      "err",
+      9000,
+    );
     return;
   }
-  editor.setSql(`${merged.sql}\n`);
+  // Bungkus kueri pengguna sebagai tabel turunan: WHERE di luar selalu berbicara
+  // tentang kolom hasil, jadi alias dan nama kolom apa pun sah.
+  const wrapped = buildFilteredQuery(current, clause);
+  if (!wrapped.ok) {
+    toast(wrapped.reason, "err", 9000);
+    return;
+  }
+  editor.setSql(`${wrapped.sql}\n`);
   renderQueryTabs();
   persistTabs();
-  toast(
-    merged.droppedOrderBy
-      ? "Filter written into the editor. The query already has ORDER BY, so the grid sort was left out."
-      : "Filter written into the editor. Run it with F9.",
-  );
+  toast("Filter written into the editor. Run it with F9.");
 }
 
 /// Menu salin: CSV, JSON, atau INSERT untuk baris yang dipilih.

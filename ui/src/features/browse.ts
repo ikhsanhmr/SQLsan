@@ -49,7 +49,7 @@ export function renderTree(host: HTMLElement, databases: string[], actions: Brow
           const sec = el("div", { class: "tree-section" });
           sec.append(el("div", { class: "tree-row section", text: `${s.label} (${items.length})` }));
           for (const it of items) {
-            const rowEl = el("div", { class: "tree-row item", role: "treeitem", tabindex: "0" });
+            const rowEl = el("div", { class: "tree-row item", role: "treeitem", tabindex: "0", title: it.name });
             rowEl.append(el("span", { class: "obj", text: it.name }));
             if (it.row_estimate !== null && it.kind === "table") {
               rowEl.append(el("span", { class: "hint", text: ` ~${it.row_estimate}` }));

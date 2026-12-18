@@ -9,7 +9,6 @@ import { confirmDialog, describeError, el, errorModal, modal, toast } from "./di
 import { ROW_HEIGHT, cellText, filterRows, isNull, resultTable, sortRows, visibleRange, type Cell, type SortSpec } from "./lib";
 import { copyText, rowsToText, type CopyFormat } from "./copy";
 import { buildWhere } from "./where";
-import { aliasedColumns } from "./sqlfilter";
 
 export { ROW_HEIGHT };
 
@@ -28,6 +27,8 @@ export type GridHandlers = {
   onWidthsChanged?: (widths: Record<string, number>) => void;
   /** Keadaan kosong: satu langkah berikutnya yang bisa diklik. */
   onRunRequest?: () => void;
+  /** Filter atau sortir berubah (tombol Use as WHERE ikut aktif/nonaktif). */
+  onFilterChange?: () => void;
 };
 
 export class ResultGrid {
@@ -64,8 +65,6 @@ export class ResultGrid {
   private colWidths: Record<string, number> = {};
   private loadMoreBtn!: HTMLButtonElement;
   private clickTimer: number | null = null;
-  /** Nama kolom yang merupakan alias di SQL hasil: tidak aman untuk WHERE. */
-  private aliased = new Set<string>();
 
   constructor(private handlers: GridHandlers) {
     this.root = el("div", { class: "grid", role: "grid" });
@@ -186,11 +185,15 @@ export class ResultGrid {
     this.rowIds.clear();
     rs.rows.forEach((row, i) => this.rowIds.set(row, i));
     this.editTarget = resultTable(rs.columns, rs.database);
-    this.aliased = new Set(aliasedColumns(rs.sql));
     this.keys = [];
     this.buildHead();
     this.renderRows();
     this.updateStatus();
+    this.handlers.onFilterChange?.();
+    // Tampilan mungkin belum selesai ditata saat hasil tiba (panel baru diubah
+    // ukurannya), dan render virtual menghitung baris dari tinggi tampak. Gambar
+    // ulang sekali setelah tata letak selesai supaya baris tidak kosong.
+    if (typeof requestAnimationFrame === "function") requestAnimationFrame(() => this.redraw());
     void this.loadKeys();
   }
 
@@ -205,6 +208,7 @@ export class ResultGrid {
     this.keys = [];
     this.resetSelection();
     this.renderEmpty();
+    this.handlers.onFilterChange?.();
   }
 
   /** Muat kolom kunci untuk tabel hasil (bukan tabel yang terakhir dibuka). */
@@ -362,18 +366,13 @@ export class ResultGrid {
         title: `Filter ${c.name}: type text, or a comparison such as >10`,
       }) as HTMLInputElement;
       input.value = this.colFilters[i] ?? "";
-      if (this.aliased.has(c.name.toLowerCase())) {
-        // Alias kolom tidak bisa dipakai di WHERE tanpa nama aslinya (1054).
-        input.disabled = true;
-        input.placeholder = "alias";
-        input.title = `${c.name} is an alias in this query, so it cannot be filtered here. Add the condition in SQL.`;
-      }
       input.oninput = () => {
         this.colFilters[i] = input.value;
         this.scroll.scrollTop = 0;
         this.resetSelection();
         this.renderRows();
         this.updateStatus();
+        this.handlers.onFilterChange?.();
       };
       wrap.append(input);
       wrap.dataset.col = String(i);
@@ -428,6 +427,7 @@ export class ResultGrid {
     this.updateHeadSort();
     this.renderRows();
     this.updateStatus();
+    this.handlers.onFilterChange?.();
   }
 
   private updateHeadSort() {
@@ -442,8 +442,11 @@ export class ResultGrid {
   }
 
   private onScroll() {
-    // kepala kolom mengikuti geseran horizontal badan grid
-    this.headRow.style.transform = `translateX(${-this.scroll.scrollLeft}px)`;
+    // Kepala kolom DAN baris filter harus ikut geseran horizontal badan grid,
+    // kalau tidak kotak filter tampak di bawah kolom yang salah.
+    const shift = `translateX(${-this.scroll.scrollLeft}px)`;
+    this.headRow.style.transform = shift;
+    this.filterRow.style.transform = shift;
     this.renderRows();
   }
 
@@ -476,6 +479,16 @@ export class ResultGrid {
             : "Run a different query to see rows here.",
         }),
       );
+      // Setiap keadaan kosong harus punya satu langkah yang bisa diklik.
+      const action = filtering
+        ? el("button", { type: "button", class: "empty-action", text: "Clear filters" })
+        : el("button", { type: "button", class: "empty-action", text: "Run the query again" });
+      if (filtering) {
+        action.onclick = () => this.clearFilters();
+      } else {
+        action.onclick = () => this.handlers.onRunRequest?.();
+      }
+      this.noRows.append(action);
       this.updateStatus();
       return;
     }
@@ -648,11 +661,27 @@ export class ResultGrid {
     if (!this.rs) return "";
     return buildWhere({
       columns: this.rs.columns.map((c) => ({ name: c.name, type_name: c.type_name })),
-      // Kolom alias dilewati: WHERE dengan nama alias ditolak MySQL (1054).
-      filters: this.colFilters.map((v, i) => (this.aliased.has(this.rs!.columns[i]?.name.toLowerCase() ?? "") ? "" : v)),
+      filters: this.colFilters,
       global: this.filter,
       sort: this.sort,
     });
+  }
+
+  /** Buang semua filter (kolom dan kotak cari) lalu tampilkan semua baris. */
+  clearFilters() {
+    this.filter = "";
+    this.filterInput.value = "";
+    this.colFilters = (this.rs?.columns ?? []).map(() => "");
+    for (const input of Array.from(this.filterRow.querySelectorAll<HTMLInputElement>(".col-filter"))) input.value = "";
+    this.resetSelection();
+    this.renderRows();
+    this.updateStatus();
+    this.handlers.onFilterChange?.();
+  }
+
+  /** Ada filter atau sortir yang bisa ditulis menjadi WHERE? */
+  canUseWhere(): boolean {
+    return this.activeFilterCount() > 0 || this.sort !== null;
   }
 
   /** Jumlah filter kolom + kotak cari yang aktif (untuk label tombol). */

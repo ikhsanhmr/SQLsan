@@ -115,6 +115,30 @@ export function parseCsv(text: string, delimiter = ",", maxRecordBytes = MAX_CSV
   return rows;
 }
 
+export type Mapping = { source: number; target: string };
+
+/**
+ * Pemetaan awal: hanya nama yang sama persis (tanpa beda huruf besar/kecil) yang
+ * dipetakan. Sisanya "Skip", bukan menebak ke kolom pertama - menebak membuat
+ * beberapa kolom sumber menulis ke satu kolom tujuan.
+ */
+export function defaultMapping(sourceNames: string[], targets: string[]): Mapping[] {
+  return sourceNames.map((name, i) => {
+    const exact = targets.find((t) => t.toLowerCase() === name.trim().toLowerCase());
+    return { source: i, target: exact ?? "" };
+  });
+}
+
+/** Tujuan yang dipakai lebih dari satu kolom sumber. */
+export function duplicateTargets(mapping: Mapping[]): string[] {
+  const seen = new Map<string, number>();
+  for (const m of mapping) {
+    if (!m.target) continue;
+    seen.set(m.target, (seen.get(m.target) ?? 0) + 1);
+  }
+  return [...seen.entries()].filter(([, n]) => n > 1).map(([t]) => t);
+}
+
 export type ImportFailure = { row: number; message: string };
 
 /** Ringkasan hasil impor yang bisa dibaca, dengan nomor baris asli. */
