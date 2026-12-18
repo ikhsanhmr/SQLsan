@@ -1,6 +1,6 @@
 // Manajemen user, process list, dan variabel server.
 import { api } from "../api";
-import { confirmDialog, el, errorModal, modal, promptDialog, toast } from "../dialogs";
+import { confirmDialog, describeError, el, errorModal, modal, promptDialog, toast } from "../dialogs";
 
 export async function usersDialog() {
   const list = el("div", { class: "rows" });
@@ -17,13 +17,13 @@ export async function usersDialog() {
           try {
             grants.textContent = (await api.grants(u.user, u.host)).join("\n");
           } catch (e) {
-            grants.textContent = String(e);
+            grants.textContent = describeError(e);
           }
         };
         list.append(r);
       }
     } catch (e) {
-      list.append(el("p", { class: "danger", text: String(e) }));
+      list.append(el("p", { class: "danger", text: describeError(e) }));
     }
   };
   void load();
@@ -38,7 +38,7 @@ export async function usersDialog() {
     if (!(await confirmDialog("Confirm", sql))) return;
     try {
       await api.adminSql(sql, true);
-      toast("User dibuat.");
+      toast("User created.");
       void load();
     } catch (e) {
       errorModal("Failed to create user", e);
@@ -112,7 +112,7 @@ export async function variablesDialog() {
         if (val === null) return;
         try {
           await api.setVariable(v.name, val, global.checked);
-          toast(`${v.name} diubah.`);
+          toast(`${v.name} updated.`);
           await load();
         } catch (e) {
           errorModal("Failed to change variable", e);
