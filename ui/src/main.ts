@@ -722,6 +722,9 @@ function applyConnected(
   renderQueryTabs();
   renderResultTabs();
   syncRowButtons();
+  // Tata letak baru selesai berubah (pohon, tab, panel); hitung tinggi panel.
+  if (typeof requestAnimationFrame === "function") requestAnimationFrame(fitPanes);
+  else fitPanes();
 }
 
 /// Koneksi dari argumen baris perintah (dipakai tombol "Open in SQLsan" di Larasan).
@@ -1446,10 +1449,13 @@ function fitPanes() {
   const maxTop = short ? Math.round(window.innerHeight * 0.38) : total;
   const current = bottomPane.getBoundingClientRect().height || total * 0.46;
   let bottom = current;
-  // Jendela pendek: panel hasil minimal 300 px supaya kepala kolom, baris
-  // filter, dan minimal empat baris data tetap terlihat.
-  if (short) bottom = Math.max(300, Math.min(bottom, total - maxTop - gap));
-  bottom = Math.max(180, Math.min(bottom, total - 140));
+  // Jendela pendek: panel editor minimal 140 px (3-4 baris SQL) dan panel hasil
+  // minimal 260 px (kepala kolom, baris filter, dan empat baris data). Keduanya
+  // batas bawah, bukan tinggi tetap.
+  // Jendela pendek: editor tepat di batas bawahnya (140 px), sisanya untuk panel
+  // hasil. Keduanya batas bawah; sisa ruang diberikan ke grid.
+  if (short) bottom = Math.max(260, total - 140 - gap);
+  bottom = Math.max(160, Math.min(bottom, total - 140));
   bottomPane.style.height = `${Math.round(bottom)}px`;
   grid.redraw();
 }
@@ -1595,5 +1601,7 @@ renderQueryTabs();
 syncReadOnlyCombo();
 syncRowButtons();
 updateTitle();
-fitPanes();
+// Saat start tinggi jendela belum tentu terukur; hitung sekali setelah tata letak.
+if (typeof requestAnimationFrame === "function") requestAnimationFrame(fitPanes);
+else fitPanes();
 setStatus(inTauri() ? "Ready. Choose a connection to start." : "Preview mode without backend.");

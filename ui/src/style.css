@@ -702,8 +702,18 @@ input, select, textarea { background: var(--surface); color: var(--text); border
 
 /* Layar pendek: editor tidak boleh memakan ruang panel hasil. */
 @media (max-height: 720px) {
-  .pane-top { max-height: 34vh; }
-  .pane-bottom { min-height: 300px; }
+  .pane-top { max-height: 34vh; min-height: 140px; }
+  /* Rantai height:100% CodeMirror bisa runtuh saat panel editor dipaksa pendek;
+     min-height menjaga 3-4 baris SQL tetap terlihat. */
+  .editor-host { min-height: 84px; }
+  .cm-editor, .cm-scroller { min-height: 84px; }
+  .pane-bottom { min-height: 260px; }
+  .grid-filter-row { height: 26px; }
+  .col-filter { height: 19px; }
+  .rtabs { padding: 3px 6px 0; }
+  .rtab { padding: 3px 8px; }
+  .grid-status { padding: 2px 8px; }
+  .pane-top .qtabs { padding: 4px 6px; }
   .grid-status { padding: 3px 8px; }
   .result-toolbar { padding: 4px 8px; }
 }
