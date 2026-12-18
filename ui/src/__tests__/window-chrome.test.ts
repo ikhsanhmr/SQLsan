@@ -8,6 +8,7 @@ const conf = JSON.parse(readFileSync(resolve(__dirname, "../../../src-tauri/taur
   app?: { windows?: { width?: number; height?: number; minWidth?: number; minHeight?: number; resizable?: boolean }[] };
 };
 const mainSrc = readFileSync(resolve(__dirname, "../main.ts"), "utf8");
+const css = readFileSync(resolve(__dirname, "../style.css"), "utf8");
 
 describe("jendela utama", () => {
   const win = conf.app?.windows?.[0] ?? {};
@@ -32,5 +33,29 @@ describe("penanda merek", () => {
 
   it("ikon tab query memakai aset yang sama", () => {
     expect(mainSrc).toContain('class: "ico tab-ico", src: appIcon');
+  });
+});
+
+describe("bilah tab query", () => {
+  it("tab digulir di wadahnya sendiri, di luar tombol tambah dan tombol alat", () => {
+    expect(css).toMatch(/\.qtabs-scroll\s*\{[^}]*overflow-x:\s*auto/);
+    expect(css).toMatch(/\.qtabs\s*\{[^}]*overflow:\s*hidden/);
+    // Tab masuk ke wadah gulir; tombol tambah dan alat tetap di .qtabs.
+    expect(mainSrc).toContain("strip.append(tab)");
+    expect(mainSrc).toContain("queryTabs.append(strip)");
+    expect(mainSrc).toContain("queryTabs.append(add)");
+    expect(mainSrc).toContain("queryTabs.append(builder, designerBtn)");
+  });
+
+  it("tombol tambah dan tombol alat tidak ikut menyusut", () => {
+    expect(css).toMatch(/\.qtab-add, \.qtab-tool\s*\{[^}]*flex:\s*0 0 22px/);
+  });
+});
+
+describe("tinggi panel editor", () => {
+  it("punya lantai yang wajar untuk jendela kecil", () => {
+    const m = mainSrc.match(/const TOP_MIN = (\d+);/);
+    expect(m, "TOP_MIN harus ada").toBeTruthy();
+    expect(Number(m![1])).toBeGreaterThanOrEqual(140);
   });
 });

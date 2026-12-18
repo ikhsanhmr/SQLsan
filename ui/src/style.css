@@ -200,18 +200,28 @@ body {
 }
 
 /* tab query */
-.qtabs { display: flex; align-items: center; gap: 4px; background: var(--surface); padding: 6px 8px; border-bottom: 1px solid var(--border-soft); }
+/* Bilah tab: tab digulir di dalam wadahnya sendiri; tombol tambah dan tombol
+   alat tab tetap di luar wadah gulir, jadi selalu terlihat dan bisa diklik. */
+.qtabs { display: flex; align-items: center; gap: 4px; overflow: hidden; background: var(--surface); padding: 6px 8px; border-bottom: 1px solid var(--border-soft); }
+.qtabs-scroll {
+  display: flex; align-items: center; gap: 4px; flex: 1 1 auto; min-width: 0;
+  overflow-x: auto; overflow-y: hidden; scrollbar-width: thin;
+}
+.qtabs-scroll::-webkit-scrollbar { height: 6px; }
+.qtabs-scroll::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
 .qtab {
   display: flex; align-items: center; gap: 6px; padding: 4px 9px; background: transparent; color: var(--tab-text);
   border: 1px solid transparent; border-radius: 7px; font-size: 12px; cursor: pointer; max-width: 220px;
+  /* Menyusut dulu sampai batas ini, baru bilahnya menggulir. */
+  flex: 0 1 auto; min-width: 84px;
 }
 .qtab:hover { background: var(--surface-sunken); }
 .qtab.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; border-color: var(--accent-line); }
-.qtab .label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.qtab .label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .qtab .x { border: none; background: transparent; font-size: 10px; padding: 0 1px; color: var(--tab-x-text); min-width: 0; }
 .qtab-add, .qtab-tool {
   border: 1px solid var(--border); background: var(--surface); color: var(--text);
-  width: 22px; height: 22px; padding: 0; border-radius: 7px;
+  width: 22px; height: 22px; padding: 0; border-radius: 7px; flex: 0 0 22px;
 }
 .qtab-tool { margin-left: 2px; }
 .qtab-add:hover, .qtab-tool:hover { background: var(--accent-soft); color: var(--accent); }
