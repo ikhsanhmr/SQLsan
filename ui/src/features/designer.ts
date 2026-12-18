@@ -10,6 +10,36 @@ function textInput(value: string, placeholder = ""): HTMLInputElement {
   return i;
 }
 
+/** Aturan validasi desain tabel; dipakai sebelum pratinjau maupun penerapan. */
+export function validateDesign(design: TableDesign): string[] {
+  const problems: string[] = [];
+  if (!design.name.trim()) problems.push("Table name is required.");
+  if (!design.columns.length) problems.push("A table needs at least one column.");
+  const seen = new Set<string>();
+  for (const c of design.columns) {
+    const name = c.name.trim();
+    if (!name) problems.push("Every column needs a name.");
+    else if (seen.has(name.toLowerCase())) problems.push(`Duplicate column name: ${name}.`);
+    if (name) seen.add(name.toLowerCase());
+    if (!c.data_type.trim()) problems.push(`Column ${name || "(unnamed)"} needs a data type.`);
+  }
+  for (const ix of design.indexes) {
+    if (!ix.columns.length) problems.push(`Index ${ix.name || "(unnamed)"} needs at least one column.`);
+    for (const col of ix.columns) {
+      if (!seen.has(col.toLowerCase())) problems.push(`Index ${ix.name || "(unnamed)"} refers to unknown column ${col}.`);
+    }
+  }
+  for (const fk of design.foreign_keys) {
+    if (!fk.name.trim()) problems.push("Every foreign key needs a name.");
+    if (!fk.columns.length) problems.push(`Foreign key ${fk.name || "(unnamed)"} needs at least one column.`);
+    if (!fk.ref_table.trim()) problems.push(`Foreign key ${fk.name || "(unnamed)"} needs a referenced table.`);
+    if (fk.ref_columns.length !== fk.columns.length) {
+      problems.push(`Foreign key ${fk.name || "(unnamed)"} must map the same number of columns on both sides.`);
+    }
+  }
+  return problems;
+}
+
 const blankColumn = (n: number): TableDesign["columns"][number] => ({
   name: `column_${n}`,
   data_type: "VARCHAR(100)",
@@ -195,6 +225,11 @@ export async function designTableDialog(db: string, table: string | null, onDone
       {
         label: "Preview SQL",
         onClick: async () => {
+          const problems = validateDesign(design);
+          if (problems.length) {
+            errorModal("Check the table design", problems.join("\n"));
+            return false;
+          }
           try {
             // Pratinjau TIDAK boleh mengeksekusi apa pun: pakai perintah preview.
             const sqls = existing
@@ -213,6 +248,11 @@ export async function designTableDialog(db: string, table: string | null, onDone
         label: existing ? "Apply ALTER" : "Create table",
         primary: true,
         onClick: async () => {
+          const problems = validateDesign(design);
+          if (problems.length) {
+            errorModal("Check the table design", problems.join("\n"));
+            return false;
+          }
           const preview = existing
             ? await api.previewAlterTable(existing, design).catch(() => [])
             : [await api.previewCreateTable(design).catch(() => "")];
