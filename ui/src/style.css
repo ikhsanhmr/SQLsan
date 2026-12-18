@@ -228,6 +228,8 @@ body {
   color: var(--muted); font-size: 12px; pointer-events: none;
 }
 .grid-norows strong { color: var(--text); font-size: 12.5px; }
+/* N18: pemberitahuan hasil yang dipotong batas baris, di bilah hasil */
+.truncation-note { color: var(--danger); font-size: 11.5px; }
 .grid-row { display: flex; height: var(--row-h, 26px); width: max-content; min-width: 100%; }
 .grid-row.head-row { background: linear-gradient(var(--grid-head-a), var(--grid-head-b)); }
 .grid-body .grid-row:nth-child(even) { background: var(--grid-even); }

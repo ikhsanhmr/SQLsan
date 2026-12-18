@@ -24,6 +24,7 @@ import { addEntry, clearHistory, listEntries } from "./history";
 import { cellText, needsConfirmation } from "./lib";
 import { largeExportMessage, planColumns, shouldWarnLargeExport, type ColumnPlan } from "./rowplan";
 import { planStartup } from "./startup";
+import { truncationInfo } from "./truncation";
 import { applyReadOnlyCombo, editAllowedFromCombo } from "./readonly-combo";
 
 type State = {
@@ -280,6 +281,27 @@ limitRowsToggle.onchange = () => {
   if (state.connected) void runCurrent(true);
 };
 
+// N18: hasil yang dipotong batas baris diberitahukan di bilah hasil, dengan
+// tombol untuk menjelajah sisanya lewat paging.
+const truncationNote = el("span", { class: "hint truncation-note" });
+truncationNote.style.display = "none";
+const pageResultsButton = el("button", { type: "button", class: "tb-btn", text: "Page results" }) as HTMLButtonElement;
+pageResultsButton.style.display = "none";
+pageResultsButton.onclick = () => {
+  // paging dinyalakan lalu query yang sama dijalankan lagi dari halaman 1
+  limitRowsToggle.checked = true;
+  grid.setPageSize(Math.max(1, Number(rowLimit.value) || 200));
+  pageResultsButton.style.display = "none";
+  void runCurrent(true);
+};
+
+function showTruncation(rs: { truncated: boolean; rows: unknown[] }) {
+  const info = truncationInfo(rs.truncated, rs.rows.length, grid.getPageSize());
+  truncationNote.textContent = info.message;
+  truncationNote.style.display = info.message ? "" : "none";
+  pageResultsButton.style.display = info.canPage ? "" : "none";
+}
+
 const deleteButton = tbBtn("trash", "Delete selected rows", () => grid.deleteSelected());
 const addRowButton = tbBtn("table", "Add row", () => void addRowDialog());
 deleteButton.disabled = true;
@@ -289,6 +311,8 @@ const resultToolbar = el("div", { class: "result-toolbar" }, [
   tbBtn("export", "Export results", () => exportCurrent()),
   addRowButton,
   deleteButton,
+  truncationNote,
+  pageResultsButton,
   el("span", { class: "sep" }),
   readOnlyCombo,
   limitRowsToggle,
@@ -812,6 +836,7 @@ async function runSql(sql: string, db?: string, table?: string) {
         grid.setPage(1);
         grid.setResult(last);
         syncRowButtons();
+        if (last) showTruncation(last);
       }
       toast(`${results.length} statements executed.`);
       setStatus(`${results.length} statements executed.`);
@@ -828,12 +853,15 @@ async function runSql(sql: string, db?: string, table?: string) {
     statusExec.textContent = `Exec: ${(rs.elapsed_ms / 1000).toFixed(3)} sec`;
     statusTotal.textContent = `Total: ${(total / 1000).toFixed(3)} sec`;
     statusRows.textContent = `${rs.rows.length} row(s)${rs.truncated ? " (truncated)" : ""}`;
+    showTruncation(rs);
     setStatus("Query batch completed successfully");
     editor.markClean();
     renderResultTabs();
   } catch (e) {
     // S6: hasil lama tidak boleh tampak seperti hasil query yang baru gagal.
     grid.markStale("last query failed");
+    truncationNote.style.display = "none";
+    pageResultsButton.style.display = "none";
     setStatus("Query failed.");
     statusRows.textContent = "0 row(s)";
     errorModal("Query failed", e);
@@ -852,6 +880,7 @@ async function runCurrent(resetPage: boolean, page?: number) {
       grid.setPage(page);
       grid.setResult(rs);
       syncRowButtons();
+      showTruncation(rs);
       firstRow.value = String(page);
       setStatus(`page ${page} · ${rs.rows.length} rows`);
     } catch (e) {
