@@ -21,6 +21,7 @@ import { formatSql, statementCount } from "./format";
 import { ResultGrid } from "./grid";
 import { addEntry, clearHistory, listEntries } from "./history";
 import { needsConfirmation } from "./lib";
+import { applyReadOnlyCombo, editAllowedFromCombo } from "./readonly-combo";
 
 type State = {
   connections: ConnectionConfig[];
@@ -215,15 +216,10 @@ for (const [v, l] of [["readonly", "Read-Only"], ["edit", "Editable"]])
   readOnlyCombo.append(el("option", { value: v, text: l }) as HTMLOptionElement);
 
 // S5: kombo harus mengikuti setelan koneksi, dan koneksi read-only tidak boleh
-// bisa "dibuat editable" dari toolbar.
+// bisa "dibuat editable" dari toolbar. Logikanya ada di readonly-combo.ts supaya
+// bisa diuji sebagai perilaku, bukan sebagai teks sumber.
 function syncReadOnlyCombo() {
-  const editOption = readOnlyCombo.querySelector('option[value="edit"]') as HTMLOptionElement | null;
-  if (editOption) editOption.disabled = state.readOnly;
-  readOnlyCombo.value = state.readOnly || !state.editAllowed ? "readonly" : "edit";
-  readOnlyCombo.title = state.readOnly
-    ? "This connection is read-only; editing is disabled in the connection settings."
-    : "Allow row editing? (a primary key is required)";
-  grid.setEditable(!state.readOnly && state.editAllowed);
+  applyReadOnlyCombo(readOnlyCombo, state, (editable) => grid.setEditable(editable));
 }
 
 readOnlyCombo.onchange = () => {
@@ -232,7 +228,7 @@ readOnlyCombo.onchange = () => {
     toast("This connection is read-only. Change it in the connection settings.", "err");
     return;
   }
-  state.editAllowed = readOnlyCombo.value === "edit";
+  state.editAllowed = editAllowedFromCombo(readOnlyCombo.value);
   syncReadOnlyCombo();
   setStatus(state.editAllowed ? "Grid is editable (a primary key is required)." : "Grid is read-only.");
 };
