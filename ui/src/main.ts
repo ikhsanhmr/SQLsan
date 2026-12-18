@@ -6,14 +6,17 @@ import { api, inTauri, type ConnectionConfig, type DatabaseInfo } from "./api";
 import { initTheme } from "./theme";
 import { confirmDialog, el, errorModal, modal, toast } from "./dialogs";
 import { SqlEditor } from "./editor";
-import { processListDialog, usersDialog, variablesDialog } from "./features/admin";
-import { preferencesDialog } from "./features/preferences";
 import { createUpdaterControl } from "./features/updater";
-import { dumpDialog, importCsvDialog, restoreDialog } from "./features/backup";
+
+// Modul dialog dimuat saat dipakai: startup hanya memuat shell + editor.
+const adminMod = () => import("./features/admin");
+const backupMod = () => import("./features/backup");
+const designerMod = () => import("./features/designer");
+const toolsMod = () => import("./features/tools");
+const prefsMod = () => import("./features/preferences");
+
 import { renderTree, showDdl } from "./features/browse";
 import { connectionDialog, renderConnectionList } from "./features/connections";
-import { designTableDialog } from "./features/designer";
-import { builderDialog, dataSyncDialog, erdDialog, explainDialog, scheduleDialog, syncDialog } from "./features/tools";
 import { formatSql } from "./format";
 import { ResultGrid } from "./grid";
 import { addEntry, clearHistory, listEntries } from "./history";
@@ -132,28 +135,28 @@ const toolbar = el("div", { class: "toolbar" }, [
   el("span", { class: "sep" }),
   tbBtn(icons.table, "Table designer", () => {
     if (!state.currentDb) return toast("Select a database first.", "err");
-    void designTableDialog(state.currentDb, state.currentTable || null, () => refreshTree());
+    void void designerMod().then((m) => m.designTableDialog(state.currentDb, state.currentTable || null, () => refreshTree()));
   }),
-  tbBtn(icons.backup, "Backup (SQL dump)", () => dumpDialog(state.databases)),
-  tbBtn(icons.restore, "Restore / execute script", () => restoreDialog(() => refreshTree())),
-  tbBtn(icons.import, "Import CSV", () => importCsvDialog(state.databases, state.currentDb, state.currentTable)),
+  tbBtn(icons.backup, "Backup (SQL dump)", () => void backupMod().then((m) => m.dumpDialog(state.databases))),
+  tbBtn(icons.restore, "Restore / execute script", () => void backupMod().then((m) => m.restoreDialog(() => refreshTree()))),
+  tbBtn(icons.import, "Import CSV", () => void backupMod().then((m) => m.importCsvDialog(state.databases, state.currentDb, state.currentTable))),
   el("span", { class: "sep" }),
-  tbBtn(icons.user, "Users & privileges", () => usersDialog()),
-  tbBtn(icons.process, "Process list", () => processListDialog()),
-  tbBtn(icons.variable, "Server variables", () => variablesDialog()),
+  tbBtn(icons.user, "Users & privileges", () => void adminMod().then((m) => m.usersDialog())),
+  tbBtn(icons.process, "Process list", () => void adminMod().then((m) => m.processListDialog())),
+  tbBtn(icons.variable, "Server variables", () => void adminMod().then((m) => m.variablesDialog())),
   el("span", { class: "sep" }),
   tbBtn(icons.explain, "EXPLAIN & profiler", () => {
     const sql = editor.activeSql().trim();
     if (!sql) return toast("No SQL in the editor.", "err");
-    void explainDialog(sql);
+    void void toolsMod().then((m) => m.explainDialog(sql));
   }),
-  tbBtn(icons.builder, "Query builder", () => builderDialog(state.databases, state.currentDb, (s) => editor.setSql(s))),
+  tbBtn(icons.builder, "Query builder", () => void toolsMod().then((m) => m.builderDialog(state.databases, state.currentDb, (s) => editor.setSql(s)))),
   tbBtn(icons.erd, "Diagram ER", () => {
     if (!state.currentDb) return toast("Select a database first.", "err");
-    void erdDialog(state.currentDb);
+    void void toolsMod().then((m) => m.erdDialog(state.currentDb));
   }),
-  tbBtn(icons.sync, "Compare & sync schema/data", () => syncDialog(state.databases, state.connections, state.currentDb)),
-  tbBtn(icons.clock, "Scheduled backups", () => scheduleDialog(state.connections, state.currentDb)),
+  tbBtn(icons.sync, "Compare & sync schema/data", () => void toolsMod().then((m) => m.syncDialog(state.databases, state.connections, state.currentDb))),
+  tbBtn(icons.clock, "Scheduled backups", () => void toolsMod().then((m) => m.scheduleDialog(state.connections, state.currentDb))),
   el("span", { class: "sep" }),
   dbCombo,
   tbBtn(icons.refresh, "Reload database list", () => void refreshDatabases()),
@@ -220,10 +223,10 @@ const resultToolbar = el("div", { class: "result-toolbar" }, [
   el("label", {}, [el("span", { text: "First row" }), firstRow]),
   el("label", {}, [el("span", { text: "of rows" }), rowLimit]),
   el("span", { class: "sep" }),
-  tbBtn(icons.explain, "EXPLAIN & profiler", () => explainDialog(editor.activeSql())),
+  tbBtn(icons.explain, "EXPLAIN & profiler", () => void toolsMod().then((m) => m.explainDialog(editor.activeSql()))),
   tbBtn(icons.sync, "Sync data of this table", () =>
     state.currentTable
-        ? dataSyncDialog(state.currentTable, state.currentDb, state.connections)
+        ? void toolsMod().then((m) => m.dataSyncDialog(state.currentTable as string, state.currentDb, state.connections))
         : toast("Select a table in the left panel first.", "err"),
   ),
 ]);
@@ -275,9 +278,9 @@ function renderQueryTabs() {
   };
   const first = editor.tabsList()[0];
   queryTabs.append(mk(active ? active.title : "Query", true, first ? () => editor.activate(first.id) : undefined));
-  queryTabs.append(mk("Query Builder", false, () => builderDialog(state.databases, state.currentDb, (s) => editor.setSql(s))));
+  queryTabs.append(mk("Query Builder", false, () => void toolsMod().then((m) => m.builderDialog(state.databases, state.currentDb, (s) => editor.setSql(s)))));
   queryTabs.append(
-    mk("Schema Designer", false, () => designTableDialog(state.currentDb, state.currentTable || null, () => refreshTree())),
+    mk("Schema Designer", false, () => void designerMod().then((m) => m.designTableDialog(state.currentDb, state.currentTable || null, () => refreshTree()))),
   );
   const add = el("button", { class: "qtab-add", text: "＋", title: "New query tab" });
   add.onclick = () => {
@@ -299,7 +302,7 @@ function renderResultTabs() {
   for (const [num, label, enabled] of items) {
     const t = el("div", { class: `rtab${label === "Result" ? " active" : ""}${enabled ? "" : " disabled"}` });
     t.append(el("span", { class: "num", text: num }), el("span", { text: label }));
-    if (label === "Profiler") t.onclick = () => explainDialog(editor.activeSql());
+    if (label === "Profiler") t.onclick = () => void toolsMod().then((m) => m.explainDialog(editor.activeSql()));
     if (label === "History") t.onclick = () => historyDialog();
     if (label === "Table Data" && state.currentTable) t.onclick = () => void openTable(state.currentDb, state.currentTable);
     if (label === "Messages") t.onclick = () => sessionLogDialog();
@@ -369,29 +372,29 @@ function openMenu(name: string) {
   } else if (name === "Favorites") {
     item("Query history…", () => historyDialog());
   } else if (name === "Database") {
-    item("Create table…", () => designTableDialog(state.currentDb, null, () => refreshTree()));
-    item("Backup database…", () => dumpDialog(state.databases));
-    item("Restore…", () => restoreDialog(() => refreshTree()));
+    item("Create table…", () => void designerMod().then((m) => m.designTableDialog(state.currentDb, null, () => refreshTree())));
+    item("Backup database…", () => void backupMod().then((m) => m.dumpDialog(state.databases)));
+    item("Restore…", () => void backupMod().then((m) => m.restoreDialog(() => refreshTree())));
   } else if (name === "Table") {
-    item("Table designer…", () => designTableDialog(state.currentDb, state.currentTable || null, () => refreshTree()));
+    item("Table designer…", () => void designerMod().then((m) => m.designTableDialog(state.currentDb, state.currentTable || null, () => refreshTree())));
     item("Export table…", () => void exportTable(state.currentDb, state.currentTable));
-    item("Import CSV…", () => importCsvDialog(state.databases, state.currentDb, state.currentTable));
+    item("Import CSV…", () => void backupMod().then((m) => m.importCsvDialog(state.databases, state.currentDb, state.currentTable)));
     item("Sync data of this table…", () =>
       state.currentTable
-        ? dataSyncDialog(state.currentTable, state.currentDb, state.connections)
+        ? void toolsMod().then((m) => m.dataSyncDialog(state.currentTable, state.currentDb, state.connections))
         : toast("Select a table in the left panel first.", "err"),
     );
   } else if (name === "Others") {
-    item("Users & privileges…", () => usersDialog());
-    item("Process list…", () => processListDialog());
-    item("Server variables…", () => variablesDialog());
+    item("Users & privileges…", () => void adminMod().then((m) => m.usersDialog()));
+    item("Process list…", () => void adminMod().then((m) => m.processListDialog()));
+    item("Server variables…", () => void adminMod().then((m) => m.variablesDialog()));
   } else if (name === "Tools") {
-    item("EXPLAIN & profiler…", () => explainDialog(editor.activeSql()));
-    item("Query builder…", () => builderDialog(state.databases, state.currentDb, (s) => editor.setSql(s)));
-    item("Diagram ER…", () => erdDialog(state.currentDb));
-    item("Compare schema…", () => syncDialog(state.databases, state.connections, state.currentDb));
-    item("Scheduled backups…", () => scheduleDialog(state.connections, state.currentDb));
-    item("Preferences…", () => preferencesDialog());
+    item("EXPLAIN & profiler…", () => void toolsMod().then((m) => m.explainDialog(editor.activeSql())));
+    item("Query builder…", () => void toolsMod().then((m) => m.builderDialog(state.databases, state.currentDb, (s) => editor.setSql(s))));
+    item("Diagram ER…", () => void toolsMod().then((m) => m.erdDialog(state.currentDb)));
+    item("Compare schema…", () => void toolsMod().then((m) => m.syncDialog(state.databases, state.connections, state.currentDb)));
+    item("Scheduled backups…", () => void toolsMod().then((m) => m.scheduleDialog(state.connections, state.currentDb)));
+    item("Preferences…", () => void prefsMod().then((m) => m.preferencesDialog()));
   } else if (name === "Window") {
     item("New query tab", () => {
       editor.addTab(`Query ${editor.tabsList().length + 1}`);
@@ -477,9 +480,9 @@ function refreshTree(filter = "") {
   renderTree(tree, state.databases.map((d) => d.name), {
     openTable: (db, table) => void openTable(db, table),
     showDdl: (db, name, kind) => void showDdl(db, name, kind),
-    designTable: (db, table) => designTableDialog(db, table, () => refreshTree()),
+    designTable: (db, table) => void designerMod().then((m) => m.designTableDialog(db, table, () => refreshTree())),
     exportTable: (db, table) => void exportTable(db, table),
-    importCsv: (db, table) => importCsvDialog(state.databases, db, table),
+    importCsv: (db, table) => void backupMod().then((m) => m.importCsvDialog(state.databases, db, table)),
   });
   if (filter.trim()) {
     const q = filter.toLowerCase();

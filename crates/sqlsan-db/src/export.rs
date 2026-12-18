@@ -110,11 +110,7 @@ pub async fn export<W: Write>(
     match opts.format {
         ExportFormat::Json => writer.write_all(b"[\n")?,
         ExportFormat::SqlInsert => {
-            writeln!(
-                writer,
-                "-- SQLsan export: {} rows from {}",
-                "query result", target
-            )?;
+            writeln!(writer, "-- SQLsan export from {}", target)?;
         }
         ExportFormat::Csv => {}
     }

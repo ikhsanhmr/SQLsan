@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::sqltext::{quote_string, quote_ident};
+use crate::sqltext::{quote_ident, quote_string};
 
 /// Satu sel hasil query. BLOB dikirim sebagai hex supaya aman di JSON.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

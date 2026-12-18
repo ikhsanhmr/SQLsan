@@ -191,7 +191,10 @@ mod with_tests {
     fn with_delete_butuh_konfirmasi() {
         let sql = "WITH x AS (SELECT 1) DELETE FROM t";
         let v = classify(sql);
-        assert!(v.requires_confirmation, "WITH ... DELETE harus minta konfirmasi");
+        assert!(
+            v.requires_confirmation,
+            "WITH ... DELETE harus minta konfirmasi"
+        );
         assert!(enforce_confirmation(sql, false).is_err());
         assert!(enforce_confirmation(sql, true).is_ok());
     }

@@ -36,7 +36,10 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 }
 
 fn tmp_path(path: &Path) -> PathBuf {
-    let mut name = path.file_name().map(|s| s.to_os_string()).unwrap_or_default();
+    let mut name = path
+        .file_name()
+        .map(|s| s.to_os_string())
+        .unwrap_or_default();
     name.push(".tmp");
     path.with_file_name(name)
 }
@@ -75,7 +78,10 @@ pub fn read_json<T: DeserializeOwned>(path: &Path) -> Result<T, String> {
 
 fn backup_path(path: &Path) -> PathBuf {
     let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
-    let mut name = path.file_name().map(|s| s.to_os_string()).unwrap_or_default();
+    let mut name = path
+        .file_name()
+        .map(|s| s.to_os_string())
+        .unwrap_or_default();
     name.push(format!(".rusak-{}", stamp));
     path.with_file_name(name)
 }
@@ -123,7 +129,11 @@ mod tests {
             .filter_map(|e| e.ok())
             .filter(|e| e.file_name().to_string_lossy().contains(".rusak-"))
             .collect();
-        assert_eq!(backups.len(), 1, "harus ada satu cadangan .rusak-<timestamp>");
+        assert_eq!(
+            backups.len(),
+            1,
+            "harus ada satu cadangan .rusak-<timestamp>"
+        );
     }
 
     #[test]

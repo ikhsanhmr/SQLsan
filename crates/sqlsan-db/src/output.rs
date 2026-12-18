@@ -63,7 +63,10 @@ impl Drop for OutputFile {
 }
 
 fn part_path(path: &Path) -> PathBuf {
-    let mut name = path.file_name().map(|s| s.to_os_string()).unwrap_or_default();
+    let mut name = path
+        .file_name()
+        .map(|s| s.to_os_string())
+        .unwrap_or_default();
     name.push(".part");
     path.with_file_name(name)
 }
@@ -86,7 +89,11 @@ mod tests {
         fs::write(&f, b"lama").unwrap();
         let err = OutputFile::create(f.to_str().unwrap(), false).unwrap_err();
         assert!(err.contains("already exists"), "pesan: {err}");
-        assert_eq!(fs::read(&f).unwrap(), b"lama", "berkas lama tidak boleh tersentuh");
+        assert_eq!(
+            fs::read(&f).unwrap(),
+            b"lama",
+            "berkas lama tidak boleh tersentuh"
+        );
     }
 
     #[test]

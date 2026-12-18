@@ -31,10 +31,7 @@ pub fn strip_literals(sql: &str) -> String {
                 } else if c == '`' {
                     st = St::Backtick;
                     out.push('`');
-                } else if c == '#' {
-                    st = St::Line;
-                    out.push(' ');
-                } else if c == '-' && i + 1 < b.len() && b[i + 1] == '-' {
+                } else if c == '#' || (c == '-' && i + 1 < b.len() && b[i + 1] == '-') {
                     st = St::Line;
                     out.push(' ');
                 } else if c == '/' && i + 1 < b.len() && b[i + 1] == '*' {

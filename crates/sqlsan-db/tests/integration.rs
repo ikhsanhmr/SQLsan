@@ -8,8 +8,11 @@
 use std::io::Cursor;
 
 use sqlsan_db::config::{ConnectionConfig, SslMode};
-use sqlsan_db::{admin, builder, ddl, dump, edit, explain, export, guard, introspect, query, schedule, sync, Session};
 use sqlsan_db::value::Cell;
+use sqlsan_db::{
+    admin, builder, ddl, dump, edit, explain, export, guard, introspect, query, schedule, sync,
+    Session,
+};
 
 fn parse_env(name: &str) -> Option<ConnectionConfig> {
     let v = std::env::var(name).ok()?;
@@ -51,12 +54,9 @@ async fn setup(env: &str, tag: &str) -> Option<Ctx> {
     s.exec_admin(&format!("DROP DATABASE IF EXISTS `{}`", db))
         .await
         .unwrap();
-    s.exec_admin(&format!(
-        "CREATE DATABASE `{}` CHARACTER SET utf8mb4",
-        db
-    ))
-    .await
-    .unwrap();
+    s.exec_admin(&format!("CREATE DATABASE `{}` CHARACTER SET utf8mb4", db))
+        .await
+        .unwrap();
     s.exec_admin(&format!(
         "CREATE TABLE `{}`.`kategori` (`id` INT NOT NULL AUTO_INCREMENT PRIMARY KEY, `nama` VARCHAR(50) NOT NULL) ENGINE=InnoDB",
         db
@@ -101,19 +101,14 @@ async fn setup(env: &str, tag: &str) -> Option<Ctx> {
     ))
     .await
     .unwrap();
-    let flavor = format!(
-        "{} {}",
-        s.info().flavor_label(),
-        s.info().version
-    );
+    let flavor = format!("{} {}", s.info().flavor_label(), s.info().version);
     Some(Ctx { s, db, flavor })
 }
 
 async fn teardown(c: &Ctx) {
-    let _ = c
-        .s
-        .exec_admin(&format!("DROP DATABASE IF EXISTS `{}`", c.db))
-        .await;
+    let _ =
+        c.s.exec_admin(&format!("DROP DATABASE IF EXISTS `{}`", c.db))
+            .await;
 }
 
 fn cell_of<'a>(rs: &'a sqlsan_db::value::ResultSet, row: usize, col: &str) -> &'a Cell {
@@ -148,17 +143,25 @@ async fn mysql_introspection_and_query() {
     let idx = introspect::indexes(&c.s, &c.db, "barang").await.unwrap();
     assert!(idx.iter().any(|i| i.name == "PRIMARY"));
     assert!(idx.iter().any(|i| i.name == "idx_nama"));
-    let fks = introspect::foreign_keys(&c.s, &c.db, "barang").await.unwrap();
+    let fks = introspect::foreign_keys(&c.s, &c.db, "barang")
+        .await
+        .unwrap();
     assert_eq!(fks.len(), 1);
     assert_eq!(fks[0].ref_table, "kategori");
     assert_eq!(fks[0].on_delete, "SET NULL");
     // key columns
-    let keys = introspect::key_columns(&c.s, &c.db, "barang").await.unwrap();
+    let keys = introspect::key_columns(&c.s, &c.db, "barang")
+        .await
+        .unwrap();
     assert_eq!(keys, vec!["id".to_string()]);
     // DDL
-    let ddl_sql = introspect::create_statement(&c.s, &c.db, "barang").await.unwrap();
+    let ddl_sql = introspect::create_statement(&c.s, &c.db, "barang")
+        .await
+        .unwrap();
     assert!(ddl_sql.contains("CREATE TABLE"));
-    let view_ddl = introspect::create_statement(&c.s, &c.db, "v_barang_mahal").await.unwrap();
+    let view_ddl = introspect::create_statement(&c.s, &c.db, "v_barang_mahal")
+        .await
+        .unwrap();
     assert!(view_ddl.to_uppercase().contains("VIEW"));
     teardown(&c).await;
 }
@@ -184,7 +187,11 @@ async fn mysql_paging_and_truncation() {
     let p1 = query::run(
         &c.s,
         &sql,
-        &query::QueryOptions { page: 1, page_size: 10, max_rows: 1000 },
+        &query::QueryOptions {
+            page: 1,
+            page_size: 10,
+            max_rows: 1000,
+        },
         true,
     )
     .await
@@ -193,7 +200,11 @@ async fn mysql_paging_and_truncation() {
     let p2 = query::run(
         &c.s,
         &sql,
-        &query::QueryOptions { page: 2, page_size: 10, max_rows: 1000 },
+        &query::QueryOptions {
+            page: 2,
+            page_size: 10,
+            max_rows: 1000,
+        },
         true,
     )
     .await
@@ -204,7 +215,11 @@ async fn mysql_paging_and_truncation() {
     let capped = query::run(
         &c.s,
         &sql,
-        &query::QueryOptions { page: 0, page_size: 0, max_rows: 4 },
+        &query::QueryOptions {
+            page: 0,
+            page_size: 0,
+            max_rows: 4,
+        },
         true,
     )
     .await
@@ -215,7 +230,10 @@ async fn mysql_paging_and_truncation() {
     // tipe data terbaca benar
     let rs = query::run(
         &c.s,
-        &format!("SELECT id, nama, harga, catatan FROM `{}`.`barang` WHERE id = 1", c.db),
+        &format!(
+            "SELECT id, nama, harga, catatan FROM `{}`.`barang` WHERE id = 1",
+            c.db
+        ),
         &query::QueryOptions::default(),
         true,
     )
@@ -255,7 +273,10 @@ async fn mysql_cancel_running_query() {
     let err = res.expect_err("query harus gagal setelah dibatalkan");
     let msg = err.to_string().to_lowercase();
     assert!(
-        msg.contains("interrupt") || msg.contains("killed") || msg.contains("1317") || msg.contains("3024"),
+        msg.contains("interrupt")
+            || msg.contains("killed")
+            || msg.contains("1317")
+            || msg.contains("3024"),
         "pesan tidak menyebut pembatalan: {}",
         msg
     );
@@ -335,9 +356,11 @@ async fn mysql_row_edit_and_safety() {
 
     // DROP tanpa konfirmasi ditolak, dengan konfirmasi jalan
     let drop_sql = format!("DROP TABLE `{}`.`tanpa_pk`", c.db);
-    assert!(query::run(&c.s, &drop_sql, &query::QueryOptions::default(), false)
-        .await
-        .is_err());
+    assert!(
+        query::run(&c.s, &drop_sql, &query::QueryOptions::default(), false)
+            .await
+            .is_err()
+    );
     let verdict = guard::classify(&drop_sql);
     assert!(verdict.requires_confirmation);
     query::run(&c.s, &drop_sql, &query::QueryOptions::default(), true)
@@ -347,13 +370,25 @@ async fn mysql_row_edit_and_safety() {
     // read-only menolak tulis
     let mut cfg = c.s.cfg.clone();
     cfg.read_only = true;
-    let ro = Session::connect(&cfg, &password("SQLSAN_TEST_MYSQL")).await.unwrap();
-    assert!(query::run(&ro, "INSERT INTO barang (nama) VALUES ('x')", &query::QueryOptions::default(), true)
+    let ro = Session::connect(&cfg, &password("SQLSAN_TEST_MYSQL"))
         .await
-        .is_err());
-    assert!(query::run(&ro, &format!("SELECT COUNT(*) FROM `{}`.`barang`", c.db), &query::QueryOptions::default(), true)
-        .await
-        .is_ok());
+        .unwrap();
+    assert!(query::run(
+        &ro,
+        "INSERT INTO barang (nama) VALUES ('x')",
+        &query::QueryOptions::default(),
+        true
+    )
+    .await
+    .is_err());
+    assert!(query::run(
+        &ro,
+        &format!("SELECT COUNT(*) FROM `{}`.`barang`", c.db),
+        &query::QueryOptions::default(),
+        true
+    )
+    .await
+    .is_ok());
     teardown(&c).await;
 }
 
@@ -363,13 +398,18 @@ async fn mysql_export_all_formats() {
         Some(c) => c,
         None => return,
     };
-    let sql = format!("SELECT id, nama, harga, catatan FROM `{}`.`barang` ORDER BY id", c.db);
+    let sql = format!(
+        "SELECT id, nama, harga, catatan FROM `{}`.`barang` ORDER BY id",
+        c.db
+    );
 
     let mut csv = Vec::new();
     let mut opts = export::ExportOptions::new(export::ExportFormat::Csv, &sql);
     opts.database = c.db.clone();
     opts.table = "barang".into();
-    let st = export::export(&c.s, &opts, &mut csv, &mut |_| {}).await.unwrap();
+    let st = export::export(&c.s, &opts, &mut csv, &mut |_| {})
+        .await
+        .unwrap();
     assert_eq!(st.rows, 3);
     let text = String::from_utf8(csv).unwrap();
     assert!(text.starts_with("id,nama,harga,catatan"));
@@ -379,7 +419,9 @@ async fn mysql_export_all_formats() {
     let mut json = Vec::new();
     let mut o2 = opts.clone();
     o2.format = export::ExportFormat::Json;
-    export::export(&c.s, &o2, &mut json, &mut |_| {}).await.unwrap();
+    export::export(&c.s, &o2, &mut json, &mut |_| {})
+        .await
+        .unwrap();
     let parsed: serde_json::Value = serde_json::from_slice(&json).unwrap();
     assert_eq!(parsed.as_array().unwrap().len(), 3);
     assert_eq!(parsed[0]["nama"], "meja lipat");
@@ -389,7 +431,9 @@ async fn mysql_export_all_formats() {
     let mut o3 = opts.clone();
     o3.format = export::ExportFormat::SqlInsert;
     o3.batch_rows = 2;
-    export::export(&c.s, &o3, &mut sqldump, &mut |_| {}).await.unwrap();
+    export::export(&c.s, &o3, &mut sqldump, &mut |_| {})
+        .await
+        .unwrap();
     let sqltext = String::from_utf8(sqldump).unwrap();
     assert_eq!(sqltext.matches("INSERT INTO").count(), 2);
     teardown(&c).await;
@@ -407,9 +451,14 @@ async fn mysql_backup_restore_roundtrip() {
     let objs0 = introspect::load_objects(&c.s, &c.db).await.unwrap();
     eprintln!(
         "DEBUG dump: tables={} views={} triggers={} events={}",
-        objs0.tables.len(), objs0.views.len(), objs0.triggers.len(), objs0.events.len()
+        objs0.tables.len(),
+        objs0.views.len(),
+        objs0.triggers.len(),
+        objs0.events.len()
     );
-    let stats = dump::dump(&c.s, &opts, &mut buf, &mut |_, _, _| {}).await.unwrap();
+    let stats = dump::dump(&c.s, &opts, &mut buf, &mut |_, _, _| {})
+        .await
+        .unwrap();
     assert_eq!(stats.tables, 3, "2 tabel + 1 view");
     // 3 baris barang + 2 baris kategori
     assert_eq!(stats.rows, before as u64 + 2);
@@ -419,12 +468,16 @@ async fn mysql_backup_restore_roundtrip() {
     assert!(script.contains("SQLSAN-OBJECT-BEGIN"), "trigger harus ikut");
 
     // hapus semua lalu restore
-    c.s.exec_admin(&format!("DROP DATABASE `{}`", c.db)).await.unwrap();
+    c.s.exec_admin(&format!("DROP DATABASE `{}`", c.db))
+        .await
+        .unwrap();
     c.s.exec_admin(&format!("CREATE DATABASE `{}` CHARACTER SET utf8mb4", c.db))
         .await
         .unwrap();
     let mut reader = Cursor::new(script.into_bytes());
-    let r = dump::restore(&c.s, &mut reader, &mut |_, _| {}).await.unwrap();
+    let r = dump::restore(&c.s, &mut reader, &mut |_, _| {})
+        .await
+        .unwrap();
     assert!(r.statements > 3);
     let after = scalar_i64(&c.s, &format!("SELECT COUNT(*) FROM `{}`.`barang`", c.db)).await;
     assert_eq!(before, after);
@@ -457,11 +510,16 @@ async fn mysql_import_csv() {
         has_header: true,
         batch_rows: 50,
     };
-    let st = dump::import_csv(&c.s, &opts, &mut reader, &mut |_| {}).await.unwrap();
+    let st = dump::import_csv(&c.s, &opts, &mut reader, &mut |_| {})
+        .await
+        .unwrap();
     assert_eq!(st.rows, 2);
     let rs = query::run(
         &c.s,
-        &format!("SELECT nama, catatan FROM `{}`.`barang` WHERE nama LIKE 'rak%'", c.db),
+        &format!(
+            "SELECT nama, catatan FROM `{}`.`barang` WHERE nama LIKE 'rak%'",
+            c.db
+        ),
         &query::QueryOptions::default(),
         true,
     )
@@ -498,7 +556,8 @@ async fn mysql_table_designer() {
     assert!(loaded.indexes.iter().any(|i| i.name == "idx_nama"));
 
     let mut want = loaded.clone();
-    want.columns.push(ddl::ColumnDef::new("lokasi", "VARCHAR(50)"));
+    want.columns
+        .push(ddl::ColumnDef::new("lokasi", "VARCHAR(50)"));
     want.columns[1].data_type = "VARCHAR(120)".into();
     want.indexes.push(ddl::IndexDef {
         name: "idx_lokasi".into(),
@@ -528,16 +587,22 @@ async fn mysql_admin_and_explain() {
     assert!(!pl.is_empty());
     let vars = admin::variables(&c.s, false).await.unwrap();
     assert!(vars.iter().any(|v| v.name == "sql_mode"));
-    let set = admin::set_variable(&c.s, "sort_buffer_size", "1048576", false).await.unwrap();
+    let set = admin::set_variable(&c.s, "sort_buffer_size", "1048576", false)
+        .await
+        .unwrap();
     assert!(set.contains("SET SESSION"));
 
     let sql = format!("SELECT * FROM `{}`.`barang` WHERE harga > 1000", c.db);
     let ex = explain::explain(&c.s, &sql).await.unwrap();
-    assert!(ex.body.contains("query_block"), "EXPLAIN JSON: {}", &ex.body[..ex.body.len().min(120)]);
+    assert!(
+        ex.body.contains("query_block"),
+        "EXPLAIN JSON: {}",
+        &ex.body[..ex.body.len().min(120)]
+    );
     let an = explain::analyze(&c.s, &sql, false).await.unwrap();
     assert!(!an.body.trim().is_empty());
     let (rs, timing) = explain::profile(&c.s, &sql, 100, false).await.unwrap();
-    assert!(rs.rows.len() >= 1);
+    assert!(!rs.rows.is_empty());
     assert!(timing.total_ms <= 60_000);
     println!("profil: {:?}", timing);
     teardown(&c).await;
@@ -550,8 +615,15 @@ async fn mysql_schema_and_data_sync() {
         None => return,
     };
     let target = format!("{}_t", c.db);
-    c.s.exec_admin(&format!("DROP DATABASE IF EXISTS `{}`", target)).await.unwrap();
-    c.s.exec_admin(&format!("CREATE DATABASE `{}` CHARACTER SET utf8mb4", target)).await.unwrap();
+    c.s.exec_admin(&format!("DROP DATABASE IF EXISTS `{}`", target))
+        .await
+        .unwrap();
+    c.s.exec_admin(&format!(
+        "CREATE DATABASE `{}` CHARACTER SET utf8mb4",
+        target
+    ))
+    .await
+    .unwrap();
     // target: barang tanpa kolom catatan, plus tabel ekstra
     c.s.exec_admin(&format!(
         "CREATE TABLE `{}`.`barang` (`id` INT NOT NULL AUTO_INCREMENT PRIMARY KEY, \
@@ -562,28 +634,46 @@ async fn mysql_schema_and_data_sync() {
     c.s.exec_admin(&format!(
         "CREATE TABLE `{}`.`usang` (`id` INT PRIMARY KEY) ENGINE=InnoDB",
         target
-    )).await.unwrap();
+    ))
+    .await
+    .unwrap();
 
-    let diff = sync::compare_schema(&c.s, &c.db, &c.s, &target).await.unwrap();
+    let diff = sync::compare_schema(&c.s, &c.db, &c.s, &target)
+        .await
+        .unwrap();
     let changed = diff.changed_tables();
     assert!(changed.iter().any(|t| t.table == "barang"));
-    assert!(changed.iter().any(|t| t.table == "usang" && t.only_in_target));
+    assert!(changed
+        .iter()
+        .any(|t| t.table == "usang" && t.only_in_target));
     let script = sync::schema_sync_script(&c.s, &c.s, &diff).await.unwrap();
     assert!(script.contains("ALTER TABLE"), "script: {}", script);
     assert!(script.contains("DROP TABLE"), "script: {}", script);
     if let Err(e) = sync::apply_script(&c.s, &script).await {
         panic!("apply_script gagal: {}\nscript:\n{}", e, script);
     }
-    let diff2 = sync::compare_schema(&c.s, &c.db, &c.s, &target).await.unwrap();
+    let diff2 = sync::compare_schema(&c.s, &c.db, &c.s, &target)
+        .await
+        .unwrap();
     assert!(
         diff2.changed_tables().is_empty(),
         "masih ada beda: {:?}",
-        diff2.changed_tables().iter().map(|t| t.table.clone()).collect::<Vec<_>>()
+        diff2
+            .changed_tables()
+            .iter()
+            .map(|t| t.table.clone())
+            .collect::<Vec<_>>()
     );
 
     // sinkronkan dulu tabel induk (kategori) supaya foreign key target terpenuhi
-    let dk = sync::compare_data(&c.s, &c.db, &c.s, &target, "kategori", 1000).await.unwrap();
-    assert_eq!(dk.only_in_source.len(), 2, "kategori target harus kosong dulu");
+    let dk = sync::compare_data(&c.s, &c.db, &c.s, &target, "kategori", 1000)
+        .await
+        .unwrap();
+    assert_eq!(
+        dk.only_in_source.len(),
+        2,
+        "kategori target harus kosong dulu"
+    );
     sync::apply_script(&c.s, &dk.script).await.unwrap();
 
     // data sync: ubah satu baris di target, hapus satu, tambah satu
@@ -591,19 +681,28 @@ async fn mysql_schema_and_data_sync() {
         "INSERT INTO `{}`.`barang` (`id`,`kategori_id`,`nama`,`harga`) VALUES (1,1,'meja lipat',1),(2,2,'kursi',90000),(99,1,'hantu',1)",
         target
     )).await.unwrap();
-    let dd = sync::compare_data(&c.s, &c.db, &c.s, &target, "barang", 1000).await.unwrap();
-    assert!(dd.different.iter().any(|k| k == "1"), "baris 1 harus terdeteksi beda");
+    let dd = sync::compare_data(&c.s, &c.db, &c.s, &target, "barang", 1000)
+        .await
+        .unwrap();
+    assert!(
+        dd.different.iter().any(|k| k == "1"),
+        "baris 1 harus terdeteksi beda"
+    );
     assert!(dd.only_in_target.iter().any(|k| k == "99"));
     assert!(dd.only_in_source.iter().any(|k| k == "3"));
     assert!(dd.script.contains("UPDATE `"));
     assert!(dd.script.contains("DELETE FROM"));
     assert!(dd.script.contains("INSERT INTO"));
     sync::apply_script(&c.s, &dd.script).await.unwrap();
-    let dd2 = sync::compare_data(&c.s, &c.db, &c.s, &target, "barang", 1000).await.unwrap();
+    let dd2 = sync::compare_data(&c.s, &c.db, &c.s, &target, "barang", 1000)
+        .await
+        .unwrap();
     assert!(dd2.different.is_empty());
     assert!(dd2.only_in_source.is_empty());
     assert!(dd2.only_in_target.is_empty());
-    c.s.exec_admin(&format!("DROP DATABASE `{}`", target)).await.unwrap();
+    c.s.exec_admin(&format!("DROP DATABASE `{}`", target))
+        .await
+        .unwrap();
     teardown(&c).await;
 }
 
@@ -626,12 +725,17 @@ async fn mysql_query_builder_runs() {
             raw: true,
         }],
         joins: Vec::new(),
-        order: vec![builder::OrderTerm { column: "harga".into(), descending: true }],
+        order: vec![builder::OrderTerm {
+            column: "harga".into(),
+            descending: true,
+        }],
         limit: Some(5),
         offset: None,
     };
     let sql = builder::build(&spec).unwrap();
-    let rs = query::run(&c.s, &sql, &query::QueryOptions::default(), true).await.unwrap();
+    let rs = query::run(&c.s, &sql, &query::QueryOptions::default(), true)
+        .await
+        .unwrap();
     assert_eq!(rs.rows.len(), 2, "sql: {}", sql);
     assert_eq!(rs.rows[0][1].to_display(), "meja lipat");
     teardown(&c).await;
@@ -639,7 +743,9 @@ async fn mysql_query_builder_runs() {
 
 #[tokio::test]
 async fn analyze_menolak_dml_di_mariadb() {
-    let Some(c) = setup("SQLSAN_TEST_MARIADB", "anadm").await else { return };
+    let Some(c) = setup("SQLSAN_TEST_MARIADB", "anadm").await else {
+        return;
+    };
     // MariaDB benar-benar menjalankan pernyataan di dalam ANALYZE, jadi DML harus ditolak lebih dulu.
     let err = explain::analyze(&c.s, "DELETE FROM `x`.`t` WHERE id = 1", false)
         .await
@@ -653,7 +759,9 @@ async fn analyze_menolak_dml_di_mariadb() {
 
 #[tokio::test]
 async fn analyze_menolak_dml_di_read_only() {
-    let Some(mut c) = setup("SQLSAN_TEST_MYSQL", "anaro").await else { return };
+    let Some(mut c) = setup("SQLSAN_TEST_MYSQL", "anaro").await else {
+        return;
+    };
     c.s.cfg.read_only = true;
     let err = explain::analyze(&c.s, "DELETE FROM `x`.`t` WHERE id = 1", false)
         .await
@@ -671,7 +779,9 @@ async fn mysql_tunnel_style_connection() {
     let mut via = cfg.clone();
     via.host = "127.0.0.1".into();
     via.port = fwd.local_port;
-    let s = Session::connect(&via, &password("SQLSAN_TEST_MYSQL")).await.unwrap();
+    let s = Session::connect(&via, &password("SQLSAN_TEST_MYSQL"))
+        .await
+        .unwrap();
     s.ping().await.unwrap();
     let rs = s.fetch_admin("SELECT 1 AS satu", 5).await.unwrap();
     assert_eq!(rs.rows[0][0].to_display(), "1");
@@ -691,11 +801,16 @@ async fn mariadb_introspection_and_query() {
     assert_eq!(objs.triggers.len(), 1);
     let cols = introspect::columns(&c.s, &c.db, "barang").await.unwrap();
     assert_eq!(cols.len(), 5);
-    let fks = introspect::foreign_keys(&c.s, &c.db, "barang").await.unwrap();
+    let fks = introspect::foreign_keys(&c.s, &c.db, "barang")
+        .await
+        .unwrap();
     assert_eq!(fks.len(), 1);
     let rs = query::run(
         &c.s,
-        &format!("SELECT id, nama, harga, catatan FROM `{}`.`barang` WHERE id = 1", c.db),
+        &format!(
+            "SELECT id, nama, harga, catatan FROM `{}`.`barang` WHERE id = 1",
+            c.db
+        ),
         &query::QueryOptions::default(),
         true,
     )
@@ -714,9 +829,18 @@ async fn mariadb_full_features() {
     };
     // paginasi
     let sql = format!("SELECT id FROM `{}`.`barang` ORDER BY id", c.db);
-    let p = query::run(&c.s, &sql, &query::QueryOptions { page: 2, page_size: 2, max_rows: 100 }, true)
-        .await
-        .unwrap();
+    let p = query::run(
+        &c.s,
+        &sql,
+        &query::QueryOptions {
+            page: 2,
+            page_size: 2,
+            max_rows: 100,
+        },
+        true,
+    )
+    .await
+    .unwrap();
     assert_eq!(p.rows.len(), 1);
 
     // edit baris
@@ -734,17 +858,28 @@ async fn mariadb_full_features() {
     let mut o = export::ExportOptions::new(export::ExportFormat::Csv, &sql);
     o.database = c.db.clone();
     o.table = "barang".into();
-    export::export(&c.s, &o, &mut csv, &mut |_| {}).await.unwrap();
+    export::export(&c.s, &o, &mut csv, &mut |_| {})
+        .await
+        .unwrap();
     assert_eq!(String::from_utf8(csv).unwrap().lines().count(), 4);
 
     // backup + restore
     let mut buf = Vec::new();
-    dump::dump(&c.s, &dump::DumpOptions::new(&c.db), &mut buf, &mut |_, _, _| {})
+    dump::dump(
+        &c.s,
+        &dump::DumpOptions::new(&c.db),
+        &mut buf,
+        &mut |_, _, _| {},
+    )
+    .await
+    .unwrap();
+    let script = String::from_utf8(buf).unwrap();
+    c.s.exec_admin(&format!("DROP DATABASE `{}`", c.db))
         .await
         .unwrap();
-    let script = String::from_utf8(buf).unwrap();
-    c.s.exec_admin(&format!("DROP DATABASE `{}`", c.db)).await.unwrap();
-    c.s.exec_admin(&format!("CREATE DATABASE `{}` CHARACTER SET utf8mb4", c.db)).await.unwrap();
+    c.s.exec_admin(&format!("CREATE DATABASE `{}` CHARACTER SET utf8mb4", c.db))
+        .await
+        .unwrap();
     let mut rd = Cursor::new(script.into_bytes());
     dump::restore(&c.s, &mut rd, &mut |_, _| {}).await.unwrap();
     let rs = query::run(
@@ -760,9 +895,13 @@ async fn mariadb_full_features() {
     // admin, explain, analisa
     assert!(!admin::list_users(&c.s).await.unwrap().is_empty());
     assert!(!admin::process_list(&c.s).await.unwrap().is_empty());
-    let ex = explain::explain(&c.s, &format!("SELECT * FROM `{}`.`barang`", c.db)).await.unwrap();
+    let ex = explain::explain(&c.s, &format!("SELECT * FROM `{}`.`barang`", c.db))
+        .await
+        .unwrap();
     assert!(ex.body.contains("query_block"));
-    let an = explain::analyze(&c.s, &format!("SELECT * FROM `{}`.`barang`", c.db), false).await.unwrap();
+    let an = explain::analyze(&c.s, &format!("SELECT * FROM `{}`.`barang`", c.db), false)
+        .await
+        .unwrap();
     assert!(!an.body.trim().is_empty());
 
     // desain tabel
@@ -771,7 +910,8 @@ async fn mariadb_full_features() {
     ddl::create_table(&c.s, &d).await.unwrap();
     let loaded = ddl::load_design(&c.s, &c.db, "gudang").await.unwrap();
     let mut want = loaded.clone();
-    want.columns.push(ddl::ColumnDef::new("lokasi", "VARCHAR(30)"));
+    want.columns
+        .push(ddl::ColumnDef::new("lokasi", "VARCHAR(30)"));
     let stmts = ddl::apply_alter(&c.s, &loaded, &want).await.unwrap();
     assert!(!stmts.is_empty());
     teardown(&c).await;

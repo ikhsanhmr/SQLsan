@@ -273,7 +273,11 @@ pub fn alter_statements(current: &TableDesign, desired: &TableDesign) -> DbResul
     if clauses.is_empty() {
         return Ok(Vec::new());
     }
-    Ok(vec![format!("ALTER TABLE {} {};", target, clauses.join(", "))])
+    Ok(vec![format!(
+        "ALTER TABLE {} {};",
+        target,
+        clauses.join(", ")
+    )])
 }
 
 pub async fn load_design(session: &Session, db: &str, table: &str) -> DbResult<TableDesign> {
@@ -347,7 +351,11 @@ pub async fn load_design(session: &Session, db: &str, table: &str) -> DbResult<T
         columns,
         indexes,
         foreign_keys,
-        engine: if engine.is_empty() { "InnoDB".into() } else { engine },
+        engine: if engine.is_empty() {
+            "InnoDB".into()
+        } else {
+            engine
+        },
         charset,
         comment,
     })

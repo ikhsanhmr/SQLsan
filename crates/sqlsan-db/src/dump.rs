@@ -227,7 +227,10 @@ impl StatementSplitter {
         if rest.is_empty() || only_comments(&rest) {
             Vec::new()
         } else {
-            vec![rest.trim_end_matches(&self.delim.clone()).trim().to_string()]
+            vec![rest
+                .trim_end_matches(&self.delim.clone())
+                .trim()
+                .to_string()]
         }
     }
 
@@ -244,9 +247,14 @@ impl StatementSplitter {
             let (bidx, c) = chars[i];
             if state == 0 {
                 if at_line_start && !c.is_whitespace() {
-                    let line_end = buf[bidx..].find('\n').map(|p| bidx + p).unwrap_or(buf.len());
+                    let line_end = buf[bidx..]
+                        .find('\n')
+                        .map(|p| bidx + p)
+                        .unwrap_or(buf.len());
                     let line = buf[bidx..line_end].trim().to_string();
-                    if line.to_uppercase().starts_with("DELIMITER ") && buf[..bidx].trim().is_empty() {
+                    if line.to_uppercase().starts_with("DELIMITER ")
+                        && buf[..bidx].trim().is_empty()
+                    {
                         let nd = line[10..].trim().to_string();
                         if !nd.is_empty() {
                             self.delim = nd;
@@ -304,11 +312,9 @@ impl StatementSplitter {
                     state = 0;
                     at_line_start = true;
                 }
-            } else if state == 5 {
-                if c == '*' && i + 1 < chars.len() && chars[i + 1].1 == '/' {
-                    state = 0;
-                    i += 1;
-                }
+            } else if state == 5 && c == '*' && i + 1 < chars.len() && chars[i + 1].1 == '/' {
+                state = 0;
+                i += 1;
             }
             i += 1;
         }
@@ -351,7 +357,9 @@ pub async fn restore<R: BufRead>(
                 sqlx::raw_sql(sqlx::AssertSqlSafe(stmt.as_str()))
                     .execute(&mut *conn)
                     .await
-                    .map_err(|e| DbError::Msg(format!("restore failed at: {} -> {}", head(&stmt), e)))?;
+                    .map_err(|e| {
+                        DbError::Msg(format!("restore failed at: {} -> {}", head(&stmt), e))
+                    })?;
                 stats.statements += 1;
                 progress(stats.statements, stats.statements);
             }
@@ -367,7 +375,9 @@ pub async fn restore<R: BufRead>(
             sqlx::raw_sql(sqlx::AssertSqlSafe(stmt.as_str()))
                 .execute(&mut *conn)
                 .await
-                .map_err(|e| DbError::Msg(format!("restore failed at: {} -> {}", head(&stmt), e)))?;
+                .map_err(|e| {
+                    DbError::Msg(format!("restore failed at: {} -> {}", head(&stmt), e))
+                })?;
             stats.statements += 1;
             progress(stats.statements, stats.statements);
         }
@@ -454,10 +464,7 @@ pub async fn import_csv<R: BufRead>(
     reader: &mut R,
     progress: &mut (dyn FnMut(u64) + Send),
 ) -> DbResult<ImportStats> {
-    crate::guard::enforce_read_only(
-        &session.cfg,
-        &format!("INSERT INTO {}", opts.table),
-    )?;
+    crate::guard::enforce_read_only(&session.cfg, &format!("INSERT INTO {}", opts.table))?;
     let start = Instant::now();
     let mut text = String::new();
     reader.read_to_string(&mut text)?;
@@ -475,7 +482,9 @@ pub async fn import_csv<R: BufRead>(
         return Err(DbError::Msg("CSV file contains only a header".into()));
     }
     let mut conn = session.admin_conn().await?;
-    sqlx::raw_sql("START TRANSACTION").execute(&mut *conn).await?;
+    sqlx::raw_sql("START TRANSACTION")
+        .execute(&mut *conn)
+        .await?;
     let batch = opts.batch_rows.max(1);
     let mut stats = ImportStats::default();
     let target = qualify(&opts.database, &opts.table);
@@ -503,8 +512,16 @@ pub async fn import_csv<R: BufRead>(
                 .join(", ");
             values.push(format!("({})", vals));
         }
-        let sql = format!("INSERT INTO {} ({}) VALUES {}", target, col_list, values.join(", "));
-        if let Err(e) = sqlx::raw_sql(sqlx::AssertSqlSafe(sql.as_str())).execute(&mut *conn).await {
+        let sql = format!(
+            "INSERT INTO {} ({}) VALUES {}",
+            target,
+            col_list,
+            values.join(", ")
+        );
+        if let Err(e) = sqlx::raw_sql(sqlx::AssertSqlSafe(sql.as_str()))
+            .execute(&mut *conn)
+            .await
+        {
             let _ = sqlx::raw_sql("ROLLBACK").execute(&mut *conn).await;
             return Err(DbError::Msg(format!(
                 "import cancelled (rolled back) at row {}: {}",
@@ -539,7 +556,9 @@ mod tests {
         let script = "DELIMITER ;;\nCREATE TRIGGER x BEFORE INSERT ON t FOR EACH ROW BEGIN SET @a = 1; END;;\nDELIMITER ;\nSELECT 1;\n";
         let mut out = sp.push(script);
         out.extend(sp.finish());
-        assert!(out.iter().any(|s| s.contains("CREATE TRIGGER") && s.contains("END")));
+        assert!(out
+            .iter()
+            .any(|s| s.contains("CREATE TRIGGER") && s.contains("END")));
         assert!(out.iter().any(|s| s.trim() == "SELECT 1"));
     }
 

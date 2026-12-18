@@ -92,7 +92,11 @@ pub async fn process_list(session: &Session) -> DbResult<Vec<ProcessInfo>> {
             host: r.get(2).map(|c| c.to_display()).unwrap_or_default(),
             db: r.get(3).map(|c| c.to_display()).unwrap_or_default(),
             command: r.get(4).map(|c| c.to_display()).unwrap_or_default(),
-            time_secs: r.get(5).and_then(|c| c.as_text()).and_then(|s| s.parse().ok()).unwrap_or(0),
+            time_secs: r
+                .get(5)
+                .and_then(|c| c.as_text())
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(0),
             state: r.get(6).map(|c| c.to_display()).unwrap_or_default(),
             info: r.get(7).map(|c| c.to_display()).unwrap_or_default(),
         });
@@ -100,7 +104,19 @@ pub async fn process_list(session: &Session) -> DbResult<Vec<ProcessInfo>> {
     Ok(out)
 }
 
+/// Hentikan sesi lain lewat KILL.
+///
+/// Menolak membunuh koneksi milik sesi ini sendiri: untuk query yang sedang
+/// berjalan, jalur yang benar adalah pembatalan (Session::cancel), bukan KILL.
 pub async fn kill_process(session: &Session, id: u64) -> DbResult<()> {
+    if let Some(own) = session.current_query() {
+        if own == id {
+            return Err(DbError::Denied(
+                "that is this session's own connection; use Cancel query instead of KILL"
+                    .to_string(),
+            ));
+        }
+    }
     session.exec_admin(&format!("KILL {}", id)).await?;
     Ok(())
 }

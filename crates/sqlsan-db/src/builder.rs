@@ -197,7 +197,13 @@ pub fn build(spec: &QuerySpec) -> DbResult<String> {
                         .split(',')
                         .map(|s| s.trim())
                         .filter(|s| !s.is_empty())
-                        .map(|s| if f.raw { s.to_string() } else { quote_string(s) })
+                        .map(|s| {
+                            if f.raw {
+                                s.to_string()
+                            } else {
+                                quote_string(s)
+                            }
+                        })
                         .collect();
                     if items.is_empty() {
                         return Err(DbError::Msg(format!(
@@ -209,10 +215,7 @@ pub fn build(spec: &QuerySpec) -> DbResult<String> {
                 }
                 _ => {
                     if f.value.trim().is_empty() {
-                        return Err(DbError::Msg(format!(
-                            "Filter on {} has no value",
-                            f.column
-                        )));
+                        return Err(DbError::Msg(format!("Filter on {} has no value", f.column)));
                     }
                     format!("{} {} {}", col, f.op.sql(), literal_value(f))
                 }
@@ -351,7 +354,8 @@ mod tests {
         });
         let sql = build(&s).unwrap();
         assert!(sql.starts_with("SELECT DISTINCT"));
-        assert!(sql
-            .contains("LEFT JOIN `toko`.`kategori` ON `barang`.`kategori_id` = `kategori`.`id`"));
+        assert!(
+            sql.contains("LEFT JOIN `toko`.`kategori` ON `barang`.`kategori_id` = `kategori`.`id`")
+        );
     }
 }

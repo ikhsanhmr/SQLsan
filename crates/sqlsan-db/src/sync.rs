@@ -126,7 +126,13 @@ fn col_signature(c: &ColumnInfo) -> String {
 }
 
 fn idx_signature(i: &IndexInfo) -> String {
-    format!("{}|{}|{}|{}", i.name, i.unique, i.columns.join(","), i.index_type)
+    format!(
+        "{}|{}|{}|{}",
+        i.name,
+        i.unique,
+        i.columns.join(","),
+        i.index_type
+    )
 }
 
 fn fk_signature(f: &ForeignKeyInfo) -> String {
@@ -214,14 +220,20 @@ pub async fn schema_sync_script(
         if t.only_in_source {
             let ddl_sql = introspect::create_statement(src, &diff.source_db, &t.table).await?;
             let renamed = rename_table_in_ddl(&ddl_sql, &t.table, &diff.target_db);
-            lines.push(format!("\n-- table {} does not exist in target yet", t.table));
+            lines.push(format!(
+                "\n-- table {} does not exist in target yet",
+                t.table
+            ));
             lines.push(format!("{};", renamed.trim_end_matches(';')));
         } else if t.only_in_target {
             lines.push(format!(
                 "\n-- table {} is missing in source; this DROP removes target data",
                 t.table
             ));
-            lines.push(format!("DROP TABLE {};", qualify(&diff.target_db, &t.table)));
+            lines.push(format!(
+                "DROP TABLE {};",
+                qualify(&diff.target_db, &t.table)
+            ));
         } else {
             let desired = match ddl::load_design(src, &diff.source_db, &t.table).await {
                 Ok(d) => d,
@@ -235,7 +247,10 @@ pub async fn schema_sync_script(
             want.database = diff.target_db.clone();
             let stmts = ddl::alter_statements(&cur, &want)?;
             if !stmts.is_empty() {
-                lines.push(format!("\n-- table {}: column/index/fk differences", t.table));
+                lines.push(format!(
+                    "\n-- table {}: column/index/fk differences",
+                    t.table
+                ));
                 lines.extend(stmts);
             }
         }
@@ -260,7 +275,9 @@ pub async fn apply_script(session: &Session, script: &str) -> DbResult<u64> {
         if stmt.trim().is_empty() {
             continue;
         }
-        sqlx::raw_sql(sqlx::AssertSqlSafe(stmt.as_str())).execute(&mut *conn).await?;
+        sqlx::raw_sql(sqlx::AssertSqlSafe(stmt.as_str()))
+            .execute(&mut *conn)
+            .await?;
         n += 1;
     }
     Ok(n)
@@ -328,14 +345,22 @@ pub async fn compare_data(
     };
     let a = crate::query::run(
         src,
-        &format!("SELECT * FROM {} ORDER BY {}", qualify(src_db, table), order),
+        &format!(
+            "SELECT * FROM {} ORDER BY {}",
+            qualify(src_db, table),
+            order
+        ),
         &opts,
         true,
     )
     .await?;
     let b = crate::query::run(
         dst,
-        &format!("SELECT * FROM {} ORDER BY {}", qualify(dst_db, table), order),
+        &format!(
+            "SELECT * FROM {} ORDER BY {}",
+            qualify(dst_db, table),
+            order
+        ),
         &opts,
         true,
     )
@@ -378,7 +403,12 @@ pub async fn compare_data(
         .join(", ");
     let key_positions: Vec<(String, usize)> = keys
         .iter()
-        .filter_map(|k| col_names.iter().position(|c| c == k).map(|i| (k.clone(), i)))
+        .filter_map(|k| {
+            col_names
+                .iter()
+                .position(|c| c == k)
+                .map(|i| (k.clone(), i))
+        })
         .collect();
     let mut script = Vec::new();
     script.push(format!("-- Data sync for table {}", table));
@@ -429,7 +459,11 @@ pub async fn compare_data(
                 .map(|(name, i)| format!("{} = {}", quote_ident(name), row[*i].to_sql_literal()))
                 .collect::<Vec<_>>()
                 .join(" AND ");
-            script.push(format!("DELETE FROM {} WHERE {};", qualify(dst_db, table), wh));
+            script.push(format!(
+                "DELETE FROM {} WHERE {};",
+                qualify(dst_db, table),
+                wh
+            ));
         }
     }
     Ok(DataDiff {

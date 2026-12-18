@@ -132,11 +132,7 @@ impl Session {
     pub async fn cancel(&self) -> DbResult<()> {
         let id = match self.current_query() {
             Some(id) => id,
-            None => {
-                return Err(DbError::Msg(
-                    "no query is running to cancel".into(),
-                ))
-            }
+            None => return Err(DbError::Msg("no query is running to cancel".into())),
         };
         let mut conn = self.connect_single().await?;
         sqlx::raw_sql(sqlx::AssertSqlSafe(format!("KILL QUERY {}", id)))
@@ -168,9 +164,12 @@ impl Session {
             return Ok(());
         }
         let mut conn = self.work_conn().await?;
-        sqlx::raw_sql(sqlx::AssertSqlSafe(format!("USE {}", crate::sqltext::quote_ident(db))))
-            .execute(&mut *conn)
-            .await?;
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "USE {}",
+            crate::sqltext::quote_ident(db)
+        )))
+        .execute(&mut *conn)
+        .await?;
         Ok(())
     }
 
@@ -182,7 +181,9 @@ impl Session {
 
     pub async fn exec_admin(&self, sql: &str) -> DbResult<u64> {
         let mut conn = self.admin_conn().await?;
-        let res = sqlx::raw_sql(sqlx::AssertSqlSafe(sql)).execute(&mut *conn).await?;
+        let res = sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+            .execute(&mut *conn)
+            .await?;
         Ok(res.rows_affected())
     }
 }
@@ -211,11 +212,7 @@ fn build_options(
     Ok(o)
 }
 
-async fn read_server_info(
-    pool: &MySqlPool,
-    host: String,
-    port: u16,
-) -> DbResult<ServerInfo> {
+async fn read_server_info(pool: &MySqlPool, host: String, port: u16) -> DbResult<ServerInfo> {
     let row = sqlx::query(
         "SELECT VERSION() AS v, @@version_comment AS c, @@lower_case_table_names AS l, \
          @@character_set_server AS s",

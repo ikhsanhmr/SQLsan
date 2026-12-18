@@ -1003,7 +1003,7 @@ async fn app_run_backup_job(state: State<'_, Arc<AppState>>, id: String) -> CmdR
 pub fn run() {
     let state = Arc::new(AppState::new());
     let scheduler_state = state.clone();
-    tauri::Builder::default()
+    let result = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
@@ -1076,6 +1076,19 @@ pub fn run() {
             db_compare_data,
             db_apply_sync_script
         ])
-        .run(tauri::generate_context!())
-        .expect("failed to run SQLsan");
+        .run(tauri::generate_context!());
+
+    // Jangan panic: dengan panic=abort pengguna tidak melihat pesan apa pun.
+    // Tulis alasannya ke berkas log di samping konfigurasi, lalu keluar dengan kode != 0.
+    if let Err(e) = result {
+        let dir = data_dir();
+        let _ = std::fs::create_dir_all(&dir);
+        let log = dir.join("startup-error.log");
+        let msg = format!("SQLsan failed to start: {}\n\n{}", e, e);
+        let _ = std::fs::write(&log, &msg);
+        eprintln!("{}", msg);
+        eprintln!("Detail ditulis ke {}", log.display());
+        eprintln!("Jika ini mesin Windows, pastikan WebView2 Runtime terpasang.");
+        std::process::exit(1);
+    }
 }

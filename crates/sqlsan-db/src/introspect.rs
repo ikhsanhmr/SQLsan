@@ -391,7 +391,9 @@ pub async fn object_source(
             return Ok(s);
         }
     }
-    Err(DbError::Msg("DDL not found in the SHOW CREATE result".into()))
+    Err(DbError::Msg(
+        "DDL not found in the SHOW CREATE result".into(),
+    ))
 }
 
 /// Semua objek satu database, dikelompokkan.

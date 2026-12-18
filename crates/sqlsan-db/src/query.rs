@@ -68,7 +68,9 @@ pub fn columns_of(row: &MySqlRow) -> Vec<ColumnMeta> {
 }
 
 pub fn decode_row(row: &MySqlRow) -> Vec<Cell> {
-    (0..row.columns().len()).map(|i| decode_cell(row, i)).collect()
+    (0..row.columns().len())
+        .map(|i| decode_cell(row, i))
+        .collect()
 }
 
 pub fn decode_cell(row: &MySqlRow, i: usize) -> Cell {
