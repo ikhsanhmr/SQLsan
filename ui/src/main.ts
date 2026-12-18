@@ -356,13 +356,13 @@ limitRowsToggle.onchange = async () => {
 
 // N18: hasil yang dipotong batas baris diberitahukan di bilah hasil, dengan
 // tombol untuk menjelajah sisanya lewat paging.
-const truncationNote = el("span", { class: "hint truncation-note" });
+const truncationNote = el("span", { class: "truncation-chip truncation-note" });
 // Teks penuh untuk bilah lebar; versi pendek saat bilah sempit supaya tetap satu
 // baris dan tombol Page results tidak terdorong ke baris kedua.
-const truncationShort = el("span", { class: "hint truncation-short", text: "Result truncated" });
+const truncationShort = el("span", { class: "truncation-chip truncation-short", text: "Result truncated" });
 truncationNote.style.display = "none";
 truncationShort.style.display = "none";
-const pageResultsButton = el("button", { type: "button", class: "tb-btn", text: "Page results" }) as HTMLButtonElement;
+const pageResultsButton = el("button", { type: "button", class: "tb-btn page-results-btn", text: "Page results" }) as HTMLButtonElement;
 pageResultsButton.style.display = "none";
 pageResultsButton.onclick = () => {
   // N18c: yang dijalankan adalah SQL yang menghasilkan grid ini, bukan isi editor

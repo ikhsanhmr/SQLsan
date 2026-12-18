@@ -12,6 +12,12 @@ import { buildWhere } from "./where";
 
 export { ROW_HEIGHT };
 
+/** Lebar bilah sempit: jsdom tidak punya matchMedia, jadi harus dijaga. */
+function isNarrowViewport(): boolean {
+  const mm = typeof window !== "undefined" ? window.matchMedia : undefined;
+  return typeof mm === "function" ? mm.call(window, "(max-width: 1100px)").matches : false;
+}
+
 export type GridHandlers = {
   onPage: (page: number) => void;
   getEditable: () => boolean;
@@ -907,14 +913,18 @@ export class ResultGrid {
     const rows = this.view();
     const affected = this.rs.rows_affected;
     const target = this.editTarget ? `${this.editTarget.database}.${this.editTarget.table}` : "not a single table (edit off)";
+    // Di bilah sempit ruang pager sempit: keterangan truncation sudah ada di toolbar
+    // hasil dan target edit dipakai di tempat lain, jadi keduanya tidak ditulis di
+    // sini supaya tidak ada teks terpotong yang terbaca seperti kerusakan.
+    const narrow = isNarrowViewport();
     const bits = [
       `${rows.length} rows shown`,
       `${this.rs.elapsed_ms} ms`,
       affected > 0 ? `${affected} rows affected` : "",
-      this.rs.truncated ? "result truncated (row limit)" : "",
+      this.rs.truncated && !narrow ? "result truncated (row limit)" : "",
       this.filter ? `filter: "${this.filter}"` : "",
       this.colFilters.some((v) => v.trim()) ? `${this.colFilters.filter((v) => v.trim()).length} column filter(s)` : "",
-      target,
+      narrow ? "" : target,
       this.checkedIds.size ? `${this.checkedIds.size} selected` : "",
       // S17: penanda sortir-per-halaman ada di kepala kolom (dekat kontrol sortir),
       // bukan di bilah status ini.

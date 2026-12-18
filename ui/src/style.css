@@ -289,15 +289,29 @@ body {
   background: var(--surface); border-top: 1px solid var(--border-soft);
 }
 .grid-norows strong { color: var(--text); font-size: 13px; }
-/* N18: pemberitahuan hasil yang dipotong batas baris, di bilah hasil */
-.truncation-note { color: var(--danger); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.rt-note { flex: 0 1 200px; min-width: 120px; gap: 6px; }
+/* N18: pemberitahuan hasil yang dipotong batas baris, di bilah hasil.
+   Harus terbaca sebagai peringatan, bukan teks biasa: latar + garis peringatan. */
+.truncation-chip {
+  display: inline-flex; align-items: center; height: 22px; padding: 0 8px; border-radius: 7px;
+  border: 1px solid var(--warn-border); background: var(--warn-bg); color: var(--warn-text);
+  font-size: 11.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.truncation-note { max-width: 210px; }
+.rt-note { flex: 0 1 auto; min-width: 0; gap: 6px; }
 .truncation-short { display: none; }
-/* Bilah sempit: teks penuh diganti versi pendek supaya tetap satu baris. */
+/* Bilah sempit: teks penuh diganti versi pendek (kalimat penuh di tooltip). */
 @media (max-width: 1100px) {
   .truncation-note { display: none !important; }
-  .truncation-short { display: inline !important; }
+  .truncation-short { display: inline-flex !important; }
 }
+/* Tombol "Page results" harus terlihat seperti tombol, bukan teks di samping kalimat.
+   Selektor dibuat lebih spesifik dari .tb-btn karena aturan .tb-btn ada di bawah. */
+.result-toolbar .page-results-btn {
+  border: 1px solid var(--accent-line); background: var(--accent-soft); color: var(--accent);
+  font-weight: 600; padding: 0 10px; height: 27px;
+}
+.result-toolbar .page-results-btn:hover { background: var(--accent-line); color: var(--accent); }
+.result-toolbar .page-results-btn:active { background: var(--accent-line); }
 /* Di jendela sempit kotak From/Rows disembunyikan: pager sudah memberi halaman
    yang sama, dan ruangnya dibutuhkan pemberitahuan pemotongan hasil. */
 @media (max-width: 1100px) { .result-toolbar .rt-num { display: none; } }
