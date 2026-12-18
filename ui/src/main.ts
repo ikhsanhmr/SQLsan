@@ -111,7 +111,6 @@ dbCombo.onchange = () => {
 
 const toolbar = el("div", { class: "toolbar" }, [
   tbBtn(icons.connect, "New connection", () => connectionDialog(null, refreshConnections)),
-  tbBtn(icons.save, "Save connection settings", () => toast("Connections are saved in the connection dialog.")),
   el("span", { class: "sep" }),
   tbBtn(icons.run, "Execute query (F9)", () => runCurrent(true)),
   tbBtn(icons.stop, "Cancel running query", async () => {
@@ -185,7 +184,7 @@ const queryTabs = el("div", { class: "qtabs" });
 const resultTabs = el("div", { class: "rtabs" });
 const hintLine = el("div", {
   class: "hint-line",
-  text: "Autocomplete: [Tab]->Next Tag, [Ctrl+Space]->List All Tags, [Ctrl+Enter]->List Matching Tags, [F9]->Run query",
+  text: "Ctrl+Enter or F9: run query  ·  Ctrl+Space: autocomplete  ·  double-click a cell to edit (needs a primary key)",
 });
 
 const readOnlyCombo = el("select", { class: "combo", title: "Allow row editing?" }) as HTMLSelectElement;
@@ -204,13 +203,20 @@ rowLimit.onchange = () => {
   void runCurrent(true);
 };
 
+const limitRowsToggle = el("input", { type: "checkbox" }) as HTMLInputElement;
+limitRowsToggle.checked = true;
+limitRowsToggle.onchange = () => {
+  grid.setPageSize(limitRowsToggle.checked ? Math.max(1, Number(rowLimit.value) || 200) : 0);
+  if (state.currentDb || state.currentTable) void runCurrent(true);
+};
+
 const resultToolbar = el("div", { class: "result-toolbar" }, [
   tbBtn(icons.refresh, "Re-run query", () => runCurrent(true)),
   tbBtn(icons.export, "Export results", () => exportCurrent()),
   tbBtn(icons.table, "Delete selected rows", () => grid.deleteSelected()),
   el("span", { class: "sep" }),
   readOnlyCombo,
-  el("label", {}, [el("input", { type: "checkbox", checked: "checked" }), el("span", { text: "Limit rows" })]),
+  limitRowsToggle,
   el("label", {}, [el("span", { text: "First row" }), firstRow]),
   el("label", {}, [el("span", { text: "of rows" }), rowLimit]),
   el("span", { class: "sep" }),
@@ -288,8 +294,7 @@ function renderResultTabs() {
     ["2", "Profiler", true],
     ["3", "Messages", true],
     ["4", "Table Data", true],
-    ["5", "Info", false],
-    ["6", "History", true],
+    ["5", "History", true],
   ];
   for (const [num, label, enabled] of items) {
     const t = el("div", { class: `rtab${label === "Result" ? " active" : ""}${enabled ? "" : " disabled"}` });
@@ -297,8 +302,7 @@ function renderResultTabs() {
     if (label === "Profiler") t.onclick = () => explainDialog(editor.activeSql());
     if (label === "History") t.onclick = () => historyDialog();
     if (label === "Table Data" && state.currentTable) t.onclick = () => void openTable(state.currentDb, state.currentTable);
-    if (label === "Messages")
-      t.onclick = () => modal({ title: "Messages", body: el("p", { text: statusMessage.textContent ?? "" }) });
+    if (label === "Messages") t.onclick = () => sessionLogDialog();
     resultTabs.append(t);
   }
 }
@@ -494,6 +498,26 @@ async function openTable(db: string, table: string) {
   editor.addTab(table, `SELECT * FROM \`${db}\`.\`${table}\` LIMIT 200;`);
   renderQueryTabs();
   await runSql(`SELECT * FROM \`${db}\`.\`${table}\` LIMIT 200;`, db, table);
+}
+
+/// Log sesi: perintah yang dijalankan dan hasilnya, diambil dari riwayat per koneksi.
+function sessionLogDialog() {
+  const host = el("div", { class: "stack" });
+  const entries = listEntries(state.connectionId || "no-connection");
+  if (!entries.length) {
+    host.append(el("p", { class: "hint", text: "No commands in this session yet." }));
+  } else {
+    const pre = el("pre", { class: "code" });
+    pre.textContent = entries
+      .map((e) => {
+        const when = new Date(e.at).toLocaleTimeString();
+        return `[${when}] ${e.ok ? "ok" : "failed"} ${e.ms} ms\n${e.sql}`;
+      })
+      .join("\n\n");
+    host.append(pre);
+  }
+  host.append(el("p", { class: "hint", text: statusMessage.textContent ?? "" }));
+  modal({ title: "Session log", body: host, wide: true, buttons: [{ label: "Close" }] });
 }
 
 async function runSql(sql: string, db?: string, table?: string) {
