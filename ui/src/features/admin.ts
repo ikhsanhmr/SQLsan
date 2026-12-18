@@ -43,7 +43,7 @@ export async function usersDialog() {
       errorModal("Failed to prepare the statement", e);
       return;
     }
-    if (!(await confirmDialog("Confirm", sql))) return;
+    if (!(await confirmDialog("Run this statement", sql, false, "Run statement"))) return;
     try {
       await api.createUser(name, host, pw, null);
       toast("User created.");
@@ -78,7 +78,7 @@ export async function processListDialog() {
         {
           const kill = el("button", { class: "icon", text: "⛔", title: "KILL this connection" });
           kill.onclick = async () => {
-            if (!(await confirmDialog("Kill process", `KILL ${p.id} (${p.user})?`, true))) return;
+            if (!(await confirmDialog("Kill process", `KILL ${p.id} (${p.user})?`, true, "Kill process"))) return;
             try {
               await api.killProcess(p.id);
               toast(`Process ${p.id} killed.`);

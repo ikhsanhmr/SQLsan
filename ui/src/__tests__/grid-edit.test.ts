@@ -101,7 +101,7 @@ describe("dialog edit tidak bertumpuk", () => {
 
     // hanya satu dialog: pratinjau SQL, bukan dua tumpuk
     expect(document.querySelectorAll(".overlay")).toHaveLength(1);
-    expect(document.querySelector(".modal strong")?.textContent).toBe("Preview SQL");
+    expect(document.querySelector(".modal strong")?.textContent).toBe("Save this change?");
     expect(previewEdit).toHaveBeenCalledTimes(1);
     expect(applyEdit).not.toHaveBeenCalled();
 

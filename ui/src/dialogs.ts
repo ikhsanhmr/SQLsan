@@ -133,7 +133,17 @@ export function modal(opts: ModalOptions): () => void {
   return close;
 }
 
-export function confirmDialog(title: string, message: string, danger = false): Promise<boolean> {
+/**
+ * Dialog konfirmasi. `confirmLabel` harus menyebut akibatnya ("Delete row",
+ * "Apply changes"), bukan "Continue": tombol yang namanya menyebut tindakan
+ * membuat pengguna tahu apa yang akan terjadi sebelum menekannya.
+ */
+export function confirmDialog(
+  title: string,
+  message: string,
+  danger = false,
+  confirmLabel = "Continue",
+): Promise<boolean> {
   return new Promise((resolve) => {
     let done = false;
     const finish = (v: boolean) => {
@@ -149,7 +159,7 @@ export function confirmDialog(title: string, message: string, danger = false): P
       buttons: [
         { label: "Cancel", onClick: () => finish(false) },
         {
-          label: "Continue",
+          label: confirmLabel,
           primary: true,
           onClick: () => finish(true),
         },

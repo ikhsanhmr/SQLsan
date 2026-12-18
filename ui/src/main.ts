@@ -728,7 +728,7 @@ async function refreshConnections() {
         reconnect: (id) => connect(id),
       }),
     async (c) => {
-      if (!(await confirmDialog("Delete connection", `Delete connection "${c.name}"?`, true))) return;
+      if (!(await confirmDialog("Delete connection", `Delete connection "${c.name}"?`, true, "Delete connection"))) return;
       try {
         await api.deleteConnection(c.id);
       } catch (e) {
@@ -1008,7 +1008,7 @@ async function runSql(sql: string, db?: string, table?: string) {
     danger = reasons.length > 0;
   }
   if (reasons.length) {
-    if (!(await confirmDialog("Confirm statement", reasons.join("\n") + "\n\n" + sql, danger))) return;
+    if (!(await confirmDialog("Confirm statement", reasons.join("\n") + "\n\n" + sql, danger, "Run statement"))) return;
   }
   const targetDb = db ?? state.currentDb;
   // BLOCKER: jangan memakai tabel yang kebetulan dipilih di pohon. Tabel untuk edit
@@ -1144,7 +1144,7 @@ async function exportTable(db: string, table: string) {
   // ukurannya sebelum seluruh isi dialirkan ke grid dan ke berkas.
   const approx = await tableRowEstimate(db, table);
   if (shouldWarnLargeExport(approx)) {
-    const ok = await confirmDialog("Export a large table", largeExportMessage(db, table, approx as number), false);
+    const ok = await confirmDialog("Export a large table", largeExportMessage(db, table, approx as number), false, "Export table");
     if (!ok) return;
   }
   // N18: tanpa LIMIT — ekspor harus memuat SELURUH tabel, bukan 20000 baris pertama.
@@ -1315,7 +1315,7 @@ async function exportCurrent() {
               st = await api.exportQuery(path, opts, false);
             } catch (e) {
               if (!describeError(e).includes("already exists")) throw e;
-              if (!(await confirmDialog("File already exists", `Overwrite ${path}?`, true))) return;
+              if (!(await confirmDialog("File already exists", `Overwrite ${path}?`, true, "Overwrite file"))) return;
               st = await api.exportQuery(path, opts, true);
             }
             toast(`Export finished: ${st.rows} rows written by the export run, ${(st.bytes / 1024).toFixed(1)} KB.`);
@@ -1356,7 +1356,7 @@ function historyDialog() {
       {
         label: "Clear history",
         onClick: async () => {
-          if (!(await confirmDialog("Clear history", "Clear all history for this connection?", true))) return false;
+          if (!(await confirmDialog("Clear history", "Clear all history for this connection?", true, "Clear history"))) return false;
           clearHistory(state.connectionId || "no-connection");
           toast("History cleared.");
           return true;
@@ -1433,7 +1433,8 @@ async function loadMoreRows() {
   const size = grid.getPageSize();
   if (!sql || size <= 0) return;
   const page = grid.pageNumber() + 1;
-  setStatus(`Loading rows ${(page - 1) * size + 1}–${page * size}…`);
+  // Jangan menyebut rentang nomor baris: halaman terakhir bisa berisi lebih sedikit.
+  setStatus(`Loading the next ${size} rows…`);
   try {
     const rs = await withReconnect(() =>
       api.runQuery(sql, page, size, 20000, false, editor.activeTab()?.id),

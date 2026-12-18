@@ -140,6 +140,20 @@ export function esc(s: string): string {
 }
 
 /** SQL yang butuh konfirmasi (cermin aturan di crate sqlsan-db). */
+/**
+ * True bila teks SQL benar-benar menghapus objek atau baris. Dipakai untuk warna
+ * bahaya di dialog: INSERT/UPDATE/ALTER yang menambah tidak boleh tampil merah.
+ */
+export function destructiveSql(sql: string): boolean {
+  const stripped = sql
+    .replace(/--[^\n]*/g, " ")
+    .replace(/#[^\n]*/g, " ")
+    .replace(/\/\*[\s\S]*?\*\//g, " ")
+    .replace(/'(?:[^'\\]|\\.|'')*'/g, "''");
+  if (/\b(DROP|TRUNCATE)\b/i.test(stripped)) return true;
+  return /\bDELETE\b/i.test(stripped) && !/\bWHERE\b/i.test(stripped);
+}
+
 export function needsConfirmation(sql: string): string[] {
   const reasons: string[] = [];
   const stripped = sql

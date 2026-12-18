@@ -1,6 +1,7 @@
 // Desain tabel visual: kolom, index, foreign key + pratinjau ALTER TABLE.
 import { api, type TableDesign } from "../api";
 import { confirmDialog, el, errorModal, modal, promptDialog, toast } from "../dialogs";
+import { destructiveSql } from "../lib";
 
 const row = (cells: (HTMLElement | string)[]) => el("div", { class: "drow" }, cells);
 
@@ -293,7 +294,7 @@ export async function designTableDialog(db: string, table: string | null, onDone
                   .previewAlterTable(existing!, design)
                   .catch(() => []);
                 const renamedText = renamed.filter(Boolean).join("\n");
-                if (!(await confirmDialog("Apply DDL", renamedText, true))) return false;
+                if (!(await confirmDialog("Apply DDL", renamedText, destructiveSql(renamedText), "Apply changes"))) return false;
                 try {
                   const sqls = await api.alterTable(existing!, design);
                   toast(sqls.length ? `${sqls.length} ALTER statements executed.` : "No changes.");
@@ -314,7 +315,7 @@ export async function designTableDialog(db: string, table: string | null, onDone
             );
             if (!okDrop) return false;
           }
-          if (!(await confirmDialog("Apply DDL", text, true))) return false;
+          if (!(await confirmDialog("Apply DDL", text, destructiveSql(text), "Apply changes"))) return false;
           try {
             if (existing) {
               const sqls = await api.alterTable(existing, design);

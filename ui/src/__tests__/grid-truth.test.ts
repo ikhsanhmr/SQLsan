@@ -82,7 +82,7 @@ describe("pesan simpan/hapus mengikuti jumlah baris terpengaruh", () => {
     input.value = "baru@example.com";
     clickButton("Preview & save");
     await new Promise((r) => setTimeout(r, 0));
-    clickButton("Continue");
+    clickButton("Save row");
     await new Promise((r) => setTimeout(r, 0));
 
     expect(applyEdit).toHaveBeenCalledTimes(1);
@@ -101,7 +101,7 @@ describe("pesan simpan/hapus mengikuti jumlah baris terpengaruh", () => {
     document.querySelector<HTMLInputElement>(".modal input")!.value = "baru@example.com";
     clickButton("Preview & save");
     await new Promise((r) => setTimeout(r, 0));
-    clickButton("Continue");
+    clickButton("Save row");
     await new Promise((r) => setTimeout(r, 0));
     expect(document.body.textContent).toContain("Changes saved.");
     expect(document.body.textContent).not.toContain("No rows changed");
@@ -116,7 +116,7 @@ describe("pesan simpan/hapus mengikuti jumlah baris terpengaruh", () => {
     // deleteSelected menunggu dialog konfirmasi: jalankan tanpa await, lalu klik
     const pending = grid.deleteSelected();
     await new Promise((r) => setTimeout(r, 0));
-    clickButton("Continue");
+    clickButton("Delete row");
     await pending;
     await new Promise((r) => setTimeout(r, 0));
 

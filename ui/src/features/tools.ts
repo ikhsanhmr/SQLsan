@@ -2,7 +2,7 @@
 import { applyPickedFolder } from "../backup-folder";
 import { api, type BackupJob, type DatabaseInfo, type QuerySpec, type SchemaDiff } from "../api";
 import { confirmDialog, describeError, el, errorModal, modal, toast } from "../dialogs";
-import { buildErd, erdSize, needsConfirmation } from "../lib";
+import { buildErd, destructiveSql, erdSize, needsConfirmation } from "../lib";
 
 export async function explainDialog(sql: string) {
   const pre = el("pre", { class: "code" });
@@ -26,7 +26,7 @@ export async function explainDialog(sql: string) {
       }
       // Konfirmasi berlaku untuk ketiga mode, termasuk EXPLAIN.
       if (reasons.length) {
-        confirmed = await confirmDialog("Confirm statement", reasons.join("\n") + "\n\n" + sql, danger);
+        confirmed = await confirmDialog("Confirm statement", reasons.join("\n") + "\n\n" + sql, danger, "Run statement");
         if (!confirmed) {
           pre.textContent = "Cancelled.";
           return;
@@ -238,7 +238,7 @@ export async function syncDialog(
             toast("Compare first.", "err");
             return false;
           }
-          if (!(await confirmDialog("Run sync", lastScript, true))) return false;
+          if (!(await confirmDialog("Run data sync", lastScript, destructiveSql(lastScript), "Run sync"))) return false;
           try {
             // Backend mengembalikan jumlah baris terpengaruh, bukan jumlah pernyataan.
             const n = await api.applySyncScript(lastScript, lastTargetConn);
@@ -301,7 +301,7 @@ export async function dataSyncDialog(table: string, db: string, connections: { i
             toast("Compare first.", "err");
             return false;
           }
-          if (!(await confirmDialog("Run data sync", script, true))) return false;
+          if (!(await confirmDialog("Run data sync", script, destructiveSql(script), "Run sync"))) return false;
           try {
             const affected = await api.applySyncScript(script, targetConn);
             // Backend mengembalikan jumlah baris terpengaruh; nol baris bukan

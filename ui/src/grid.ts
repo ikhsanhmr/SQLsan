@@ -872,7 +872,10 @@ export class ResultGrid {
   async submitEdit(edit: RowEdit) {
     try {
       const sql = await api.previewEdit(edit);
-      const ok = await confirmDialog("Preview SQL", sql);
+      const action =
+        edit.kind === "insert" ? "Insert this row?" : edit.kind === "delete" ? "Delete this row?" : "Save this change?";
+      const label = edit.kind === "insert" ? "Insert row" : edit.kind === "delete" ? "Delete row" : "Save row";
+      const ok = await confirmDialog(action, sql, edit.kind === "delete", label);
       if (!ok) return;
       // Baris yang sudah diubah atau dihapus orang lain membuat UPDATE/DELETE
       // mengenai nol baris; mengklaim "saved" di situ adalah kebohongan.
@@ -925,6 +928,7 @@ export class ResultGrid {
         edits.length === 1 ? "Delete row" : `Delete ${edits.length} rows`,
         previews.join("\n"),
         true,
+        edits.length === 1 ? "Delete row" : `Delete ${edits.length} rows`,
       );
       if (!ok) return;
       const affected =
