@@ -71,11 +71,96 @@ pub fn is_read_statement(sql: &str) -> bool {
     )
 }
 
+/// Ambang jumlah tuple INSERT ... VALUES: satu pernyataan dengan lebih dari ini
+/// bisa menulis ratusan baris tanpa dialog, padahal UPDATE/DELETE tanpa WHERE dan
+/// INSERT ... SELECT sudah dikonfirmasi.
+pub const INSERT_TUPLE_CONFIRM_AT: usize = 100;
+
+/// Jumlah tuple pada daftar VALUES tingkat atas sebuah INSERT. `None` bila tidak
+/// ada daftar VALUES tingkat atas (INSERT ... SELECT, INSERT ... SET) atau bentuk
+/// yang tidak bisa dihitung dengan aman.
+fn insert_value_tuples(sql: &str) -> Option<usize> {
+    // Literal, identifier backtick, dan komentar disamarkan lebih dulu: koma atau
+    // tanda kurung di dalam teks tidak boleh menambah hitungan baris.
+    let masked = crate::sqltext::scan(sql).masked.to_uppercase();
+    let chars: Vec<char> = masked.chars().collect();
+    let mut depth = 0i32;
+    let mut i = 0usize;
+    let mut after_values = None;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '(' {
+            depth += 1;
+        } else if c == ')' {
+            depth -= 1;
+        } else if depth == 0 && (c.is_alphabetic() || c == '_') {
+            let start = i;
+            while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_') {
+                i += 1;
+            }
+            if chars[start..i].iter().collect::<String>() == "VALUES" {
+                after_values = Some(i);
+                break;
+            }
+            continue;
+        }
+        i += 1;
+    }
+    let mut i = after_values?;
+    let mut tuples = 0usize;
+    let mut depth = 0i32;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '(' {
+            if depth == 0 {
+                tuples += 1;
+            }
+            depth += 1;
+        } else if c == ')' {
+            depth -= 1;
+            if depth < 0 {
+                return None;
+            }
+        } else if depth == 0 {
+            if c == ';' {
+                break;
+            }
+            if c.is_alphabetic() || c == '_' {
+                // Klausa setelah daftar tuple (ON DUPLICATE KEY UPDATE, RETURNING)
+                // tidak mengubah jumlah baris; kata lain berarti bentuk tak dikenal.
+                let start = i;
+                while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_') {
+                    i += 1;
+                }
+                let word: String = chars[start..i].iter().collect();
+                if word == "ON" || word == "RETURNING" {
+                    break;
+                }
+                return None;
+            }
+            if !c.is_whitespace() && c != ',' {
+                return None;
+            }
+        }
+        i += 1;
+    }
+    if tuples == 0 {
+        None
+    } else {
+        Some(tuples)
+    }
+}
+
 pub fn classify(sql: &str) -> SafetyVerdict {
     let mut v = SafetyVerdict::default();
     for stmt in split_statements(sql) {
         let stripped = strip_literals(&stmt);
         let kw = core_keyword(&stmt);
+        let insert_rows = if kw == "INSERT" {
+            insert_value_tuples(&stripped)
+        } else {
+            None
+        };
         let reason = match kw.as_str() {
             "DROP" => Some("DROP removes objects permanently".to_string()),
             "TRUNCATE" => Some("TRUNCATE empties the whole table".to_string()),
@@ -97,6 +182,14 @@ pub fn classify(sql: &str) -> SafetyVerdict {
             }
             "INSERT" if has_top_level_keyword(&stripped, "SELECT") => {
                 Some("INSERT ... SELECT copies rows from another table".to_string())
+            }
+            // Satu pernyataan INSERT ... VALUES dengan banyak tuple menulis banyak
+            // baris sekaligus, sama berisikonya dengan INSERT ... SELECT.
+            "INSERT" if matches!(insert_rows, Some(n) if n > INSERT_TUPLE_CONFIRM_AT) => {
+                Some(format!(
+                    "INSERT with {} rows in one statement writes many rows at once",
+                    insert_rows.unwrap_or(0)
+                ))
             }
             _ => None,
         };
@@ -454,5 +547,87 @@ mod backtick_ident_tests {
             "SELECT a FROM t LIMIT 5",
             "LIMIT"
         ));
+    }
+}
+
+#[cfg(test)]
+mod insert_multi_row {
+    use super::*;
+
+    fn insert_with(n: usize) -> String {
+        let tuples: Vec<String> = (1..=n).map(|i| format!("({i},'baris-{i}')")).collect();
+        format!("INSERT INTO t (id, nama) VALUES {}", tuples.join(","))
+    }
+
+    #[test]
+    fn ambang_seratus_baris() {
+        let seratus = classify(&insert_with(INSERT_TUPLE_CONFIRM_AT));
+        assert!(
+            !seratus.requires_confirmation,
+            "100 baris masih di ambang, bukan di atasnya"
+        );
+        let v = classify(&insert_with(INSERT_TUPLE_CONFIRM_AT + 1));
+        assert!(v.requires_confirmation);
+        assert_eq!(v.reasons.len(), 1);
+        assert_eq!(
+            v.reasons[0], "INSERT with 101 rows in one statement writes many rows at once",
+            "alasan harus menyebut jumlah barisnya"
+        );
+        assert!(v.risky_statements[0].starts_with("INSERT INTO t"));
+    }
+
+    #[test]
+    fn insert_biasa_tidak_berubah() {
+        for sql in [
+            "INSERT INTO t (a) VALUES (1)",
+            "INSERT INTO t (a, b) VALUES (1, 'x'), (2, 'y')",
+            "INSERT INTO t SET a = 1",
+            "INSERT INTO t (a) VALUES ()",
+        ] {
+            assert!(
+                !classify(sql).requires_confirmation,
+                "tidak boleh minta konfirmasi: {sql}"
+            );
+        }
+        // INSERT ... SELECT tetap memakai alasan yang sudah ada
+        let v = classify("INSERT INTO t (a) SELECT a FROM u");
+        assert!(v.requires_confirmation);
+        assert!(v.reasons[0].contains("INSERT ... SELECT"));
+    }
+
+    #[test]
+    fn literal_berisi_kurung_dan_koma_tidak_menambah_hitungan() {
+        let sql = "INSERT INTO t (a) VALUES ('a,b),(c'), ('('), (')')";
+        let v = classify(sql);
+        assert_eq!(insert_value_tuples(&strip_literals(sql)), Some(3));
+        assert!(!v.requires_confirmation, "{:?}", v.reasons);
+
+        // ribuan tuple dengan teks aneh tetap terhitung
+        let banyak: Vec<String> = (0..150).map(|i| format!("('x,({i}')")).collect();
+        let sql = format!("INSERT INTO t (a) VALUES {}", banyak.join(","));
+        let v = classify(&sql);
+        assert!(v.requires_confirmation);
+        assert!(v.reasons[0].contains("150"), "{:?}", v.reasons);
+    }
+
+    #[test]
+    fn on_duplicate_key_update_tetap_dihitung() {
+        let sql = format!(
+            "{} ON DUPLICATE KEY UPDATE nama = VALUES(nama)",
+            insert_with(INSERT_TUPLE_CONFIRM_AT + 5)
+        );
+        let v = classify(&sql);
+        assert!(v.requires_confirmation);
+        assert!(v.reasons[0].contains("105"), "{:?}", v.reasons);
+    }
+
+    #[test]
+    fn beberapa_pernyataan_dihitung_per_pernyataan() {
+        let sql = format!("{};{}", insert_with(60), insert_with(60));
+        let v = classify(&sql);
+        assert!(
+            !v.requires_confirmation,
+            "60 + 60 baris dalam dua pernyataan bukan satu pernyataan besar"
+        );
     }
 }

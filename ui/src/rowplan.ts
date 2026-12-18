@@ -46,6 +46,18 @@ export function planColumns(columns: { name: string; type_name: string }[], info
 /** Peringatan ukuran sebelum seluruh isi tabel diekspor. */
 export const LARGE_EXPORT_ROWS = 100_000;
 
+/// Keadaan kotak nilai saat kotak NULL berubah. Satu sumber aturan supaya dialog
+/// tidak bisa menampilkan teks yang tidak akan dikirim: saat NULL dicentang, kotak
+/// nilai dimatikan dan teksnya disimpan untuk dikembalikan bila centang dilepas.
+export type NullBoxState = { disableInput: boolean; clearInput: boolean; restoreInput: boolean };
+
+export function nullBoxState(nullChecked: boolean, notNullColumn: boolean, inputDisabled: boolean): NullBoxState {
+  const nullOn = nullChecked && !notNullColumn;
+  if (nullOn && !inputDisabled) return { disableInput: true, clearInput: true, restoreInput: false };
+  if (!nullOn && inputDisabled) return { disableInput: false, clearInput: false, restoreInput: true };
+  return { disableInput: false, clearInput: false, restoreInput: false };
+}
+
 export function shouldWarnLargeExport(approx: number | null): boolean {
   return approx !== null && approx >= LARGE_EXPORT_ROWS;
 }
