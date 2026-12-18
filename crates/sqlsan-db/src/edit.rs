@@ -53,7 +53,10 @@ pub fn preview_sql(edit: &RowEdit) -> DbResult<String> {
                 .map(|(_, v)| v.to_sql_literal())
                 .collect::<Vec<_>>()
                 .join(", ");
-            Ok(format!("INSERT INTO {} ({}) VALUES ({});", target, cols, vals))
+            Ok(format!(
+                "INSERT INTO {} ({}) VALUES ({});",
+                target, cols, vals
+            ))
         }
         EditKind::Update => {
             if edit.key.is_empty() {
@@ -79,7 +82,11 @@ pub fn preview_sql(edit: &RowEdit) -> DbResult<String> {
                     "rows cannot be deleted from a table without a primary/unique key".into(),
                 ));
             }
-            Ok(format!("DELETE FROM {} WHERE {};", target, where_clause(&edit.key)))
+            Ok(format!(
+                "DELETE FROM {} WHERE {};",
+                target,
+                where_clause(&edit.key)
+            ))
         }
     }
 }
@@ -130,9 +137,14 @@ pub async fn apply_batch(session: &Session, edits: &[RowEdit]) -> DbResult<Vec<S
     }
     guard::enforce_read_only(&session.cfg, &scripts.join("\n"))?;
     let mut conn = session.admin_conn().await?;
-    sqlx::raw_sql("START TRANSACTION").execute(&mut *conn).await?;
+    sqlx::raw_sql("START TRANSACTION")
+        .execute(&mut *conn)
+        .await?;
     for s in &scripts {
-        if let Err(e) = sqlx::raw_sql(sqlx::AssertSqlSafe(s.as_str())).execute(&mut *conn).await {
+        if let Err(e) = sqlx::raw_sql(sqlx::AssertSqlSafe(s.as_str()))
+            .execute(&mut *conn)
+            .await
+        {
             let _ = sqlx::raw_sql("ROLLBACK").execute(&mut *conn).await;
             return Err(DbError::Msg(format!("cancelled (rolled back): {}", e)));
         }
@@ -172,7 +184,10 @@ mod tests {
     #[test]
     fn update_preview_uses_key() {
         let sql = preview_sql(&e(EditKind::Update)).unwrap();
-        assert_eq!(sql, "UPDATE `db`.`t` SET `nama` = 'O''Neil' WHERE `id` = 7;");
+        assert_eq!(
+            sql,
+            "UPDATE `db`.`t` SET `nama` = 'O''Neil' WHERE `id` = 7;"
+        );
     }
 
     #[test]

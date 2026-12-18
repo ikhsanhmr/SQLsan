@@ -61,7 +61,14 @@ pub struct FkDef {
     pub on_delete: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+/// Ganti nama kolom yang diminta eksplisit oleh UI.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ColumnRename {
+    pub from: String,
+    pub to: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct TableDesign {
     pub database: String,
     pub name: String,
@@ -71,6 +78,9 @@ pub struct TableDesign {
     pub engine: String,
     pub charset: String,
     pub comment: String,
+    /// Ganti nama kolom yang diminta pengguna (mis. lewat dialog konfirmasi UI).
+    #[serde(default)]
+    pub renames: Vec<ColumnRename>,
 }
 
 impl TableDesign {
@@ -95,6 +105,7 @@ impl TableDesign {
             }],
             foreign_keys: Vec::new(),
             engine: "InnoDB".into(),
+            renames: Vec::new(),
             charset: "utf8mb4".into(),
             comment: String::new(),
         }
@@ -122,7 +133,7 @@ pub fn column_sql(c: &ColumnDef) -> String {
     }
     s.push_str(if c.nullable { " NULL" } else { " NOT NULL" });
     if let Some(d) = &c.default {
-        if !d.is_empty() {
+        {
             let upper = d.to_uppercase();
             let raw = upper == "NULL"
                 || upper == "CURRENT_TIMESTAMP"
@@ -187,7 +198,148 @@ pub fn fk_clause(f: &FkDef) -> String {
     s
 }
 
+/// Whitelist nilai yang ditempel mentah ke DDL. Dialog konfirmasi bukan pengganti
+/// validasi: tanpa ini, "INT); DROP TABLE x; --" di kolom tipe akan dieksekusi.
+fn valid_ident(v: &str) -> bool {
+    !v.is_empty() && v.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+fn valid_data_type(v: &str) -> bool {
+    if v.is_empty() || v.len() > 64 {
+        return false;
+    }
+    let mut body = v.trim().to_string();
+    for suffix in [" UNSIGNED ZEROFILL", " UNSIGNED", " ZEROFILL"] {
+        if body.to_uppercase().ends_with(suffix) {
+            let cut = body.len() - suffix.len();
+            body = body[..cut].trim().to_string();
+            break;
+        }
+    }
+    let (name, args) = match body.find('(') {
+        Some(i) => {
+            if !body.ends_with(')') {
+                return false;
+            }
+            (
+                body[..i].trim().to_string(),
+                Some(body[i + 1..body.len() - 1].to_string()),
+            )
+        }
+        None => (body.trim().to_string(), None),
+    };
+    if !valid_ident(&name) {
+        return false;
+    }
+    if let Some(a) = args {
+        if a.is_empty()
+            || !a
+                .chars()
+                .all(|c| c.is_ascii_digit() || c == ',' || c == ' ')
+        {
+            return false;
+        }
+    }
+    true
+}
+
+fn valid_default(v: &str) -> bool {
+    let t = v.trim();
+    let upper = t.to_uppercase();
+    // Nilai biasa akan DIKUTIP oleh column_sql (quote_string), jadi aman.
+    let raw_candidate =
+        upper == "NULL" || upper == "CURRENT_DATE" || upper.starts_with("CURRENT_TIMESTAMP");
+    if !raw_candidate {
+        return true;
+    }
+    // Nilai yang ditempel mentah harus cocok pola ketat.
+    if upper == "NULL" || upper == "CURRENT_DATE" || upper == "CURRENT_TIMESTAMP" {
+        return true;
+    }
+    if let Some(rest) = upper.strip_prefix("CURRENT_TIMESTAMP(") {
+        let digits = rest.trim_end_matches(')');
+        return rest.ends_with(')')
+            && !digits.is_empty()
+            && digits.chars().all(|c| c.is_ascii_digit());
+    }
+    false
+}
+
+const FK_ACTIONS: [&str; 5] = [
+    "CASCADE",
+    "SET NULL",
+    "RESTRICT",
+    "NO ACTION",
+    "SET DEFAULT",
+];
+
+/// Validasi seluruh desain sebelum DDL disusun.
+pub fn validate_design(design: &TableDesign) -> DbResult<()> {
+    if !valid_ident(&design.name) {
+        return Err(DbError::Msg(format!(
+            "invalid table name {:?}: letters, digits and underscore only",
+            design.name
+        )));
+    }
+    if !design.engine.is_empty() && !valid_ident(&design.engine) {
+        return Err(DbError::Msg(format!("invalid engine {:?}", design.engine)));
+    }
+    if !design.charset.is_empty() && !valid_ident(&design.charset) {
+        return Err(DbError::Msg(format!(
+            "invalid charset {:?}",
+            design.charset
+        )));
+    }
+    for c in &design.columns {
+        if !valid_ident(&c.name) {
+            return Err(DbError::Msg(format!(
+                "invalid column name {:?}: letters, digits and underscore only",
+                c.name
+            )));
+        }
+        if !valid_data_type(&c.data_type) {
+            return Err(DbError::Msg(format!(
+                "invalid data type {:?} for column {:?}",
+                c.data_type, c.name
+            )));
+        }
+        if let Some(d) = &c.default {
+            if !valid_default(d) {
+                return Err(DbError::Msg(format!(
+                    "invalid default {:?} for column {:?}: use a quoted literal, NULL, or CURRENT_TIMESTAMP[(n)]",
+                    d, c.name
+                )));
+            }
+        }
+        if let Some(cs) = &c.charset {
+            if !cs.is_empty() && !valid_ident(cs) {
+                return Err(DbError::Msg(format!("invalid charset {:?}", cs)));
+            }
+        }
+        if let Some(col) = &c.collation {
+            if !col.is_empty() && !valid_ident(col) {
+                return Err(DbError::Msg(format!("invalid collation {:?}", col)));
+            }
+        }
+    }
+    for fk in &design.foreign_keys {
+        for action in [&fk.on_delete, &fk.on_update] {
+            if action.trim().is_empty() {
+                continue;
+            }
+            if !FK_ACTIONS.contains(&action.trim().to_uppercase().as_str()) {
+                return Err(DbError::Msg(format!(
+                    "invalid foreign key action {:?}: use CASCADE, SET NULL, RESTRICT, NO ACTION or SET DEFAULT",
+                    action
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn create_table_sql(d: &TableDesign) -> DbResult<String> {
+    validate_design(d)?;
     validate_ident(&d.name, "Table name")?;
     if d.columns.is_empty() {
         return Err(DbError::Msg("A table needs at least one column".into()));
@@ -219,10 +371,30 @@ pub fn same_column(a: &ColumnDef, b: &ColumnDef) -> bool {
 
 /// Selisih desain saat ini dengan desain yang diinginkan, sebagai pernyataan ALTER.
 pub fn alter_statements(current: &TableDesign, desired: &TableDesign) -> DbResult<Vec<String>> {
+    validate_design(desired)?;
     let target = qualify(&desired.database, &desired.name);
     let mut clauses: Vec<String> = Vec::new();
 
+    // B7: ganti nama kolom TIDAK ditebak. Rename dikirim eksplisit oleh UI
+    // (desired.renames); tanpa itu, kolom yang hilang tetap DROP + ADD seperti biasa
+    // tetapi UI wajib mengonfirmasi daftar kolom yang akan dihapus.
+    let renamed_from: Vec<String> = desired.renames.iter().map(|r| r.from.clone()).collect();
+    let renamed_to: Vec<String> = desired.renames.iter().map(|r| r.to.clone()).collect();
+    for r in &desired.renames {
+        if let Some(new_col) = desired.columns.iter().find(|c| c.name == r.to) {
+            if current.columns.iter().any(|c| c.name == r.from) {
+                clauses.push(format!(
+                    "CHANGE COLUMN {} {}",
+                    quote_ident(&r.from),
+                    column_sql(new_col)
+                ));
+            }
+        }
+    }
     for c in &desired.columns {
+        if renamed_to.contains(&c.name) {
+            continue;
+        }
         match current.columns.iter().find(|x| x.name == c.name) {
             None => clauses.push(format!("ADD COLUMN {}", column_sql(c))),
             Some(old) if !same_column(old, c) => {
@@ -232,6 +404,9 @@ pub fn alter_statements(current: &TableDesign, desired: &TableDesign) -> DbResul
         }
     }
     for old in &current.columns {
+        if renamed_from.contains(&old.name) {
+            continue;
+        }
         if !desired.columns.iter().any(|c| c.name == old.name) {
             clauses.push(format!("DROP COLUMN {}", quote_ident(&old.name)));
         }
@@ -273,7 +448,11 @@ pub fn alter_statements(current: &TableDesign, desired: &TableDesign) -> DbResul
     if clauses.is_empty() {
         return Ok(Vec::new());
     }
-    Ok(vec![format!("ALTER TABLE {} {};", target, clauses.join(", "))])
+    Ok(vec![format!(
+        "ALTER TABLE {} {};",
+        target,
+        clauses.join(", ")
+    )])
 }
 
 pub async fn load_design(session: &Session, db: &str, table: &str) -> DbResult<TableDesign> {
@@ -347,10 +526,25 @@ pub async fn load_design(session: &Session, db: &str, table: &str) -> DbResult<T
         columns,
         indexes,
         foreign_keys,
-        engine: if engine.is_empty() { "InnoDB".into() } else { engine },
+        engine: if engine.is_empty() {
+            "InnoDB".into()
+        } else {
+            engine
+        },
         charset,
         comment,
+        renames: Vec::new(),
     })
+}
+
+/// SQL CREATE TABLE tanpa mengeksekusi apa pun (untuk pratinjau di UI).
+pub fn preview_create_table(design: &TableDesign) -> DbResult<String> {
+    create_table_sql(design)
+}
+
+/// Daftar ALTER TABLE tanpa mengeksekusi apa pun (untuk pratinjau di UI).
+pub fn preview_alter(current: &TableDesign, desired: &TableDesign) -> DbResult<Vec<String>> {
+    alter_statements(current, desired)
 }
 
 pub async fn create_table(session: &Session, design: &TableDesign) -> DbResult<String> {
@@ -450,5 +644,155 @@ mod tests {
         let s = fk_clause(&f);
         assert!(s.contains("ON DELETE SET NULL"));
         assert!(s.contains("ON UPDATE CASCADE"));
+    }
+}
+
+#[cfg(test)]
+mod ddl_release_tests {
+    use super::*;
+
+    fn base() -> TableDesign {
+        let mut d = TableDesign::blank("toko", "barang");
+        let mut c = ColumnDef::new("nama", "VARCHAR(100)");
+        c.nullable = false;
+        d.columns.push(c);
+        d
+    }
+
+    #[test]
+    fn default_kosong_tetap_ditulis() {
+        let mut d = base();
+        d.columns[0].default = Some(String::new());
+        let sql = create_table_sql(&d).unwrap();
+        assert!(sql.contains("DEFAULT ''"), "sql: {sql}");
+    }
+
+    #[test]
+    fn default_null_tetap_ditulis() {
+        let mut d = base();
+        d.columns[0].nullable = true;
+        d.columns[0].default = Some("NULL".into());
+        let sql = create_table_sql(&d).unwrap();
+        assert!(sql.contains("DEFAULT NULL"), "sql: {sql}");
+    }
+
+    #[test]
+    fn ganti_nama_kolom_pakai_change_column() {
+        let current = base();
+        let mut desired = base();
+        let old_name = desired.columns[0].name.clone();
+        desired.columns[0].name = "nama_barang".into();
+        desired.renames.push(ColumnRename {
+            from: old_name,
+            to: "nama_barang".into(),
+        });
+        let stmts = alter_statements(&current, &desired).unwrap();
+        assert_eq!(stmts.len(), 1, "stmts: {stmts:?}");
+        assert!(stmts[0].contains("CHANGE COLUMN"), "stmts: {stmts:?}");
+        assert!(stmts[0].contains("nama_barang"));
+        assert!(
+            !stmts[0].contains("DROP COLUMN"),
+            "isi kolom tidak boleh hilang"
+        );
+    }
+
+    #[test]
+    fn kolom_baru_dengan_tipe_beda_tetap_add_drop() {
+        let current = base();
+        let mut desired = base();
+        desired.columns[0].name = "umur".into();
+        desired.columns[0].data_type = "INT".into();
+        let stmts = alter_statements(&current, &desired).unwrap();
+        let joined = stmts.join("; ");
+        assert!(joined.contains("DROP COLUMN"), "joined: {joined}");
+        assert!(joined.contains("ADD COLUMN"), "joined: {joined}");
+    }
+}
+
+#[cfg(test)]
+mod ddl_validation_tests {
+    use super::*;
+
+    fn base() -> TableDesign {
+        TableDesign::blank("toko", "barang")
+    }
+
+    #[test]
+    fn tipe_dengan_injeksi_ditolak() {
+        let mut d = base();
+        d.columns
+            .push(ColumnDef::new("x", "INT); DROP TABLE pelanggan; --"));
+        assert!(validate_design(&d).is_err());
+    }
+
+    #[test]
+    fn tipe_wajar_diterima() {
+        for t in [
+            "INT",
+            "VARCHAR(120)",
+            "DECIMAL(12,2)",
+            "BIGINT UNSIGNED",
+            "TEXT",
+            "DATETIME(3)",
+        ] {
+            let mut d = base();
+            d.columns.push(ColumnDef::new("x", t));
+            assert!(validate_design(&d).is_ok(), "harus diterima: {t}");
+        }
+    }
+
+    #[test]
+    fn engine_dan_charset_divalidasi() {
+        let mut d = base();
+        d.engine = "InnoDB; DROP TABLE x".into();
+        assert!(validate_design(&d).is_err());
+        let mut d2 = base();
+        d2.charset = "utf8mb4'--".into();
+        assert!(validate_design(&d2).is_err());
+        let mut d3 = base();
+        d3.charset = "utf8mb4".into();
+        d3.engine = "InnoDB".into();
+        assert!(validate_design(&d3).is_ok());
+    }
+
+    #[test]
+    fn aksi_foreign_key_dibatasi() {
+        let mut d = base();
+        d.foreign_keys.push(FkDef {
+            name: "fk".into(),
+            columns: vec!["x".into()],
+            ref_table: "lain".into(),
+            ref_columns: vec!["id".into()],
+            on_delete: "CASCADE); DROP TABLE x; --".into(),
+            on_update: "CASCADE".into(),
+        });
+        assert!(validate_design(&d).is_err());
+        d.foreign_keys[0].on_delete = "SET NULL".into();
+        assert!(validate_design(&d).is_ok());
+    }
+
+    #[test]
+    fn default_berbahaya_selalu_dikutip() {
+        // Nilai biasa dikutip oleh column_sql, jadi tidak bisa keluar dari literal.
+        let mut d = base();
+        d.columns.push(ColumnDef::new("x", "VARCHAR(50)"));
+        d.columns.last_mut().unwrap().default = Some("1; DROP TABLE x".into());
+        assert!(validate_design(&d).is_ok());
+        let sql = create_table_sql(&d).unwrap();
+        assert!(sql.contains("DEFAULT '1; DROP TABLE x'"), "sql: {sql}");
+        assert!(
+            !sql.contains("; DROP TABLE x;"),
+            "tidak boleh jadi pernyataan sendiri: {sql}"
+        );
+    }
+
+    #[test]
+    fn default_timestamp_pola_ketat() {
+        let mut d = base();
+        d.columns.push(ColumnDef::new("x", "TIMESTAMP"));
+        d.columns.last_mut().unwrap().default = Some("CURRENT_TIMESTAMP(6)".into());
+        assert!(validate_design(&d).is_ok());
+        d.columns.last_mut().unwrap().default = Some("CURRENT_TIMESTAMP(6); DROP TABLE x".into());
+        assert!(validate_design(&d).is_err());
     }
 }

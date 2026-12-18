@@ -59,7 +59,24 @@ impl ExportOptions {
     }
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+/// Pembungkus Write yang menghitung byte benar-benar tertulis (dipakai stats.bytes).
+struct Counting<W: Write> {
+    inner: W,
+    bytes: u64,
+}
+
+impl<W: Write> Write for Counting<W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let n = self.inner.write(buf)?;
+        self.bytes += n as u64;
+        Ok(n)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub struct ExportStats {
     pub rows: u64,
     pub bytes: u64,
@@ -67,11 +84,30 @@ pub struct ExportStats {
 }
 
 /// Baris CSV sesuai RFC 4180.
+/// Sel CSV. Nilai yang dimulai dengan =, +, -, @, TAB, atau CR diberi awalan
+/// kutip tunggal supaya Excel/Sheets tidak mengeksekusinya sebagai formula,
+/// lalu tetap dikutip seperti sel lain.
 pub fn csv_field(s: &str) -> String {
-    if s.contains(',') || s.contains('"') || s.contains('\n') || s.contains('\r') {
-        format!("\"{}\"", s.replace('"', "\"\""))
+    let risky = s.starts_with('=')
+        || s.starts_with('+')
+        || s.starts_with('-')
+        || s.starts_with('@')
+        || s.starts_with('\t')
+        || s.starts_with('\r');
+    let body = if risky {
+        format!("'{}", s)
     } else {
         s.to_string()
+    };
+    if risky
+        || body.contains(',')
+        || body.contains('"')
+        || body.contains('\n')
+        || body.contains('\r')
+    {
+        format!("\"{}\"", body.replace('"', "\"\""))
+    } else {
+        body
     }
 }
 
@@ -93,8 +129,20 @@ pub async fn export<W: Write>(
     writer: &mut W,
     progress: &mut (dyn FnMut(u64) + Send),
 ) -> DbResult<ExportStats> {
+    // S9: ekspor INSERT hanya sah kalau targetnya satu tabel yang diketahui.
+    if opts.format == ExportFormat::SqlInsert && opts.table.trim().is_empty() {
+        return Err(DbError::Denied(
+            "SQL INSERT export needs a target table: run a table query first, or pick CSV/JSON"
+                .into(),
+        ));
+    }
     let start = Instant::now();
     let mut stats = ExportStats::default();
+    let mut counter = Counting {
+        inner: writer,
+        bytes: 0,
+    };
+    let writer = &mut counter;
     let mut header_written = false;
     let mut sql_batch: Vec<String> = Vec::new();
     let mut cols: Vec<ColumnMeta> = Vec::new();
@@ -110,11 +158,7 @@ pub async fn export<W: Write>(
     match opts.format {
         ExportFormat::Json => writer.write_all(b"[\n")?,
         ExportFormat::SqlInsert => {
-            writeln!(
-                writer,
-                "-- SQLsan export: {} rows from {}",
-                "query result", target
-            )?;
+            writeln!(writer, "-- SQLsan export from {}", target)?;
         }
         ExportFormat::Csv => {}
     }
@@ -150,10 +194,18 @@ pub async fn export<W: Write>(
             ExportFormat::Json => {
                 let mut obj = serde_json::Map::new();
                 for (i, cell) in row.iter().enumerate() {
-                    let name = cols
+                    // S8: kolom bernama sama (a.id, b.id) diberi sufiks, bukan ditimpa.
+                    let mut name = cols
                         .get(i)
                         .map(|c| c.name.clone())
                         .unwrap_or_else(|| format!("column{}", i + 1));
+                    if obj.contains_key(&name) {
+                        let mut n = 2;
+                        while obj.contains_key(&format!("{}_{}", name, n)) {
+                            n += 1;
+                        }
+                        name = format!("{}_{}", name, n);
+                    }
                     obj.insert(name, json_value(cell));
                 }
                 let sep = if first_json {
@@ -220,7 +272,22 @@ pub async fn export<W: Write>(
         }
         ExportFormat::Csv => {}
     }
+    // S8: hasil kosong tetap menulis header CSV (kolom diambil dari metadata).
+    if opts.format == ExportFormat::Csv && opts.csv_header && !header_written {
+        if let Ok(rs) = crate::query::columns_only(session, &opts.sql).await {
+            let line = rs
+                .columns
+                .iter()
+                .map(|c| csv_field(&c.name))
+                .collect::<Vec<_>>()
+                .join(",");
+            if !line.is_empty() {
+                writeln!(writer, "{}", line)?;
+            }
+        }
+    }
     writer.flush()?;
+    stats.bytes = counter.bytes;
     stats.rows = total;
     stats.elapsed_ms = start.elapsed().as_millis() as u64;
     progress(total);
@@ -244,5 +311,27 @@ mod tests {
         assert_eq!(json_value(&Cell::Null), serde_json::Value::Null);
         assert_eq!(json_value(&Cell::Int(3)), serde_json::json!(3));
         assert_eq!(json_value(&Cell::Text("a".into())), serde_json::json!("a"));
+    }
+}
+
+#[cfg(test)]
+mod csv_safety_tests {
+    use super::csv_field;
+
+    #[test]
+    fn formula_csv_dinonaktifkan() {
+        assert_eq!(csv_field("=1+1"), "\"'=1+1\"");
+        assert_eq!(csv_field("+SUM(A1)"), "\"'+SUM(A1)\"");
+        assert_eq!(csv_field("-2"), "\"'-2\"");
+        assert_eq!(csv_field("@cmd"), "\"'@cmd\"");
+        assert_eq!(csv_field("\tabc"), "\"'\tabc\"");
+        assert_eq!(csv_field("\rabc"), "\"'\rabc\"");
+    }
+
+    #[test]
+    fn teks_biasa_tidak_diubah() {
+        assert_eq!(csv_field("biasa"), "biasa");
+        assert_eq!(csv_field("ada,koma"), "\"ada,koma\"");
+        assert_eq!(csv_field("kutip\"dalam"), "\"kutip\"\"dalam\"");
     }
 }

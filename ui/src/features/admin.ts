@@ -1,6 +1,6 @@
 // Manajemen user, process list, dan variabel server.
 import { api } from "../api";
-import { confirmDialog, el, errorModal, modal, promptDialog, toast } from "../dialogs";
+import { confirmDialog, describeError, el, errorModal, modal, promptDialog, toast } from "../dialogs";
 
 export async function usersDialog() {
   const list = el("div", { class: "rows" });
@@ -17,13 +17,13 @@ export async function usersDialog() {
           try {
             grants.textContent = (await api.grants(u.user, u.host)).join("\n");
           } catch (e) {
-            grants.textContent = String(e);
+            grants.textContent = describeError(e);
           }
         };
         list.append(r);
       }
     } catch (e) {
-      list.append(el("p", { class: "danger", text: String(e) }));
+      list.append(el("p", { class: "danger", text: describeError(e) }));
     }
   };
   void load();
@@ -33,12 +33,19 @@ export async function usersDialog() {
     const host = (await promptDialog("New user", "Host (e.g. % or localhost)", "%")) ?? "%";
     const pw = await promptDialog("New user", "Password", "");
     if (pw === null) return;
-    const q = (s: string) => s.replace(/'/g, "''");
-    const sql = `CREATE USER '${q(name)}'@'${q(host)}' IDENTIFIED BY '${q(pw)}';`;
+    // SQL disusun backend (quote_string), bukan di UI: password berisi backslash
+    // atau tanda kutip tidak boleh merusak pernyataan.
+    let sql = "";
+    try {
+      sql = await api.previewCreateUser(name, host, pw, null);
+    } catch (e) {
+      errorModal("Failed to prepare the statement", e);
+      return;
+    }
     if (!(await confirmDialog("Confirm", sql))) return;
     try {
-      await api.adminSql(sql, true);
-      toast("User dibuat.");
+      await api.createUser(name, host, pw, null);
+      toast("User created.");
       void load();
     } catch (e) {
       errorModal("Failed to create user", e);
@@ -67,7 +74,7 @@ export async function processListDialog() {
           el("span", { class: "hint", text: `${p.time_secs}s` }),
           el("span", { class: "mono", text: p.info.slice(0, 80) }),
         );
-        if (p.info) {
+        {
           const kill = el("button", { class: "icon", text: "⛔", title: "KILL this connection" });
           kill.onclick = async () => {
             if (!(await confirmDialog("Kill process", `KILL ${p.id} (${p.user})?`, true))) return;
@@ -112,7 +119,7 @@ export async function variablesDialog() {
         if (val === null) return;
         try {
           await api.setVariable(v.name, val, global.checked);
-          toast(`${v.name} diubah.`);
+          toast(`${v.name} updated.`);
           await load();
         } catch (e) {
           errorModal("Failed to change variable", e);

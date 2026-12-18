@@ -1,6 +1,6 @@
 // Desain tabel visual: kolom, index, foreign key + pratinjau ALTER TABLE.
 import { api, type TableDesign } from "../api";
-import { el, errorModal, modal, promptDialog, toast } from "../dialogs";
+import { confirmDialog, el, errorModal, modal, promptDialog, toast } from "../dialogs";
 
 const row = (cells: (HTMLElement | string)[]) => el("div", { class: "drow" }, cells);
 
@@ -8,6 +8,36 @@ function textInput(value: string, placeholder = ""): HTMLInputElement {
   const i = el("input", { type: "text", value }) as HTMLInputElement;
   i.placeholder = placeholder;
   return i;
+}
+
+/** Aturan validasi desain tabel; dipakai sebelum pratinjau maupun penerapan. */
+export function validateDesign(design: TableDesign): string[] {
+  const problems: string[] = [];
+  if (!design.name.trim()) problems.push("Table name is required.");
+  if (!design.columns.length) problems.push("A table needs at least one column.");
+  const seen = new Set<string>();
+  for (const c of design.columns) {
+    const name = c.name.trim();
+    if (!name) problems.push("Every column needs a name.");
+    else if (seen.has(name.toLowerCase())) problems.push(`Duplicate column name: ${name}.`);
+    if (name) seen.add(name.toLowerCase());
+    if (!c.data_type.trim()) problems.push(`Column ${name || "(unnamed)"} needs a data type.`);
+  }
+  for (const ix of design.indexes) {
+    if (!ix.columns.length) problems.push(`Index ${ix.name || "(unnamed)"} needs at least one column.`);
+    for (const col of ix.columns) {
+      if (!seen.has(col.toLowerCase())) problems.push(`Index ${ix.name || "(unnamed)"} refers to unknown column ${col}.`);
+    }
+  }
+  for (const fk of design.foreign_keys) {
+    if (!fk.name.trim()) problems.push("Every foreign key needs a name.");
+    if (!fk.columns.length) problems.push(`Foreign key ${fk.name || "(unnamed)"} needs at least one column.`);
+    if (!fk.ref_table.trim()) problems.push(`Foreign key ${fk.name || "(unnamed)"} needs a referenced table.`);
+    if (fk.ref_columns.length !== fk.columns.length) {
+      problems.push(`Foreign key ${fk.name || "(unnamed)"} must map the same number of columns on both sides.`);
+    }
+  }
+  return problems;
 }
 
 const blankColumn = (n: number): TableDesign["columns"][number] => ({
@@ -195,8 +225,16 @@ export async function designTableDialog(db: string, table: string | null, onDone
       {
         label: "Preview SQL",
         onClick: async () => {
+          const problems = validateDesign(design);
+          if (problems.length) {
+            errorModal("Check the table design", problems.join("\n"));
+            return false;
+          }
           try {
-            const sqls = existing ? await api.alterTable(existing, design) : [await api.createTable(design)];
+            // Pratinjau TIDAK boleh mengeksekusi apa pun: pakai perintah preview.
+            const sqls = existing
+              ? await api.previewAlterTable(existing, design)
+              : [await api.previewCreateTable(design)];
             const pre = el("pre", { class: "code" });
             pre.textContent = sqls.length ? sqls.join("\n") : "-- no changes";
             modal({ title: "Preview changes", body: pre, wide: true });
@@ -210,6 +248,73 @@ export async function designTableDialog(db: string, table: string | null, onDone
         label: existing ? "Apply ALTER" : "Create table",
         primary: true,
         onClick: async () => {
+          const problems = validateDesign(design);
+          if (problems.length) {
+            errorModal("Check the table design", problems.join("\n"));
+            return false;
+          }
+          const preview = existing
+            ? await api.previewAlterTable(existing, design).catch(() => [])
+            : [await api.previewCreateTable(design).catch(() => "")];
+          const text = preview.filter(Boolean).join("\n");
+          if (!text.trim()) {
+            toast(existing ? "No changes." : "Nothing to create.");
+            return false;
+          }
+          // Kolom yang akan dihapus harus disebut namanya sebelum DDL dijalankan.
+          const dropped = existing
+            ? (await api
+                .previewAlterTable(existing, { ...design, renames: [] })
+                .catch(() => []))
+                .filter((x) => x.includes("DROP COLUMN"))
+                .map((x) => x.replace(/.*DROP COLUMN\s+`?([^`\s,;]+)`?.*/, "$1"))
+            : [];
+          // B7: tawarkan rename kalau bentuknya satu kolom hilang + satu kolom baru
+          // dengan tipe sama. Rename dikirim eksplisit ke backend (CHANGE COLUMN),
+          // jadi isi kolom tidak hilang.
+          const added = existing
+            ? design.columns.filter((c) => !existing.columns.some((o) => o.name === c.name))
+            : [];
+          const removedCols = existing
+            ? existing.columns.filter((o) => !design.columns.some((c) => c.name === o.name))
+            : [];
+          if (removedCols.length === 1 && added.length === 1) {
+            const [oldCol] = removedCols;
+            const [newCol] = added;
+            if (oldCol.data_type === newCol.data_type) {
+              const doRename = await confirmDialog(
+                "Rename this column?",
+                `Column "${oldCol.name}" is gone and "${newCol.name}" is new, with the same type.\n\nRename "${oldCol.name}" to "${newCol.name}" and keep its data? Choosing No drops the old column and its data.`,
+                false,
+              );
+              if (doRename) {
+                design.renames = [{ from: oldCol.name, to: newCol.name }];
+                const renamed = await api
+                  .previewAlterTable(existing!, design)
+                  .catch(() => []);
+                const renamedText = renamed.filter(Boolean).join("\n");
+                if (!(await confirmDialog("Apply DDL", renamedText, true))) return false;
+                try {
+                  const sqls = await api.alterTable(existing!, design);
+                  toast(sqls.length ? `${sqls.length} ALTER statements executed.` : "No changes.");
+                  onDone();
+                } catch (e) {
+                  errorModal("Failed to apply changes", e);
+                  return false;
+                }
+                return false;
+              }
+            }
+          }
+          if (dropped.length) {
+            const okDrop = await confirmDialog(
+              "Columns will be dropped",
+              `These columns and their data will be removed:\n\n${dropped.join("\n")}\n\nRename a column instead if you only want to change its name.`,
+              true,
+            );
+            if (!okDrop) return false;
+          }
+          if (!(await confirmDialog("Apply DDL", text, true))) return false;
           try {
             if (existing) {
               const sqls = await api.alterTable(existing, design);

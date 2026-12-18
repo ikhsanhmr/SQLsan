@@ -9,15 +9,20 @@ import { EditorView, drawSelection, highlightActiveLine, keymap, lineNumbers, pl
 import { tags } from "@lezer/highlight";
 import { el } from "./dialogs";
 
+// Warna sintaks datang dari variabel tema (--syn-*), bukan nilai tetap, supaya
+// tema gelap tidak memakai palet terang.
 const highlight = HighlightStyle.define([
-  { tag: tags.keyword, color: "#7c3aed", fontWeight: "600" },
-  { tag: tags.string, color: "#0f766e" },
-  { tag: tags.number, color: "#b45309" },
-  { tag: tags.comment, color: "#6b7280", fontStyle: "italic" },
-  { tag: tags.operator, color: "#b91c1c" },
+  { tag: tags.keyword, color: "var(--syn-keyword)", fontWeight: "600" },
+  { tag: tags.string, color: "var(--syn-string)" },
+  { tag: tags.number, color: "var(--syn-number)" },
+  { tag: tags.comment, color: "var(--syn-comment)", fontStyle: "italic" },
+  { tag: tags.operator, color: "var(--syn-operator)" },
 ]);
 
-export type Tab = { id: string; title: string; view: EditorView; dirty: boolean };
+const FOCUSABLE =
+  'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+export type Tab = { id: string; title: string; view: EditorView; wrap: HTMLElement; dirty: boolean };
 
 export class SqlEditor {
   readonly root: HTMLElement;
@@ -26,8 +31,11 @@ export class SqlEditor {
   private tabBar: HTMLElement;
   private host: HTMLElement;
   private completer: () => string[] = () => [];
+  /** true setelah Escape: Tab berikutnya memindahkan fokus keluar editor. */
+  private tabEscape = false;
   onRun?: (sql: string, selectionOnly: boolean) => void;
   onTabsChanged?: () => void;
+  onCursor?: (line: number, col: number) => void;
 
   constructor() {
     this.root = el("div", { class: "editor" });
@@ -38,6 +46,13 @@ export class SqlEditor {
 
   setCompletions(fn: () => string[]) {
     this.completer = fn;
+  }
+
+  /** Pindahkan fokus keluar dari editor (dipakai Escape lalu Tab). */
+  focusOut() {
+    const nodes = Array.from(document.querySelectorAll<HTMLElement>(FOCUSABLE));
+    const next = nodes.find((n) => this.root.compareDocumentPosition(n) & Node.DOCUMENT_POSITION_FOLLOWING);
+    (next ?? nodes[0])?.focus?.();
   }
 
   private makeState(doc: string): EditorState {
@@ -72,6 +87,27 @@ export class SqlEditor {
               return true;
             },
           },
+          // Escape lalu Tab memindahkan fokus keluar editor, supaya keyboard
+          // tidak terjebak di dalam CodeMirror.
+          {
+            key: "Escape",
+            run: () => {
+              this.tabEscape = true;
+              window.setTimeout(() => {
+                this.tabEscape = false;
+              }, 2000);
+              return false;
+            },
+          },
+          {
+            key: "Tab",
+            run: () => {
+              if (!this.tabEscape) return false;
+              this.tabEscape = false;
+              this.focusOut();
+              return true;
+            },
+          },
           indentWithTab,
           ...defaultKeymap,
           ...historyKeymap,
@@ -84,6 +120,11 @@ export class SqlEditor {
               t.dirty = true;
               this.renderTabs();
             }
+          }
+          if (u.selectionSet || u.docChanged || u.focusChanged) {
+            const head = u.state.selection.main.head;
+            const line = u.state.doc.lineAt(head);
+            this.onCursor?.(line.number, head - line.from + 1);
           }
         }),
       ],
@@ -98,8 +139,13 @@ export class SqlEditor {
 
   addTab(title: string, content = ""): Tab {
     const id = `tab-${Math.random().toString(36).slice(2, 9)}`;
-    const view = new EditorView({ state: this.makeState(content), parent: this.host });
-    const tab: Tab = { id, title, view, dirty: false };
+    // CodeMirror memaksa .cm-editor { display: flex !important }, jadi tab yang
+    // tidak aktif harus disembunyikan lewat pembungkusnya, bukan view.dom.
+    const wrap = el("div", { class: "tab-pane" });
+    wrap.style.display = "none";
+    this.host.append(wrap);
+    const view = new EditorView({ state: this.makeState(content), parent: wrap });
+    const tab: Tab = { id, title, view, wrap, dirty: false };
     this.tabs.push(tab);
     this.activate(id);
     return tab;
@@ -107,7 +153,7 @@ export class SqlEditor {
 
   activate(id: string) {
     this.active = id;
-    for (const t of this.tabs) t.view.dom.style.display = t.id === id ? "block" : "none";
+    for (const t of this.tabs) t.wrap.style.display = t.id === id ? "block" : "none";
     this.renderTabs();
     const t = this.tabs.find((x) => x.id === id);
     t?.view.focus();
@@ -126,6 +172,18 @@ export class SqlEditor {
     return this.activeTab()?.view.state.doc.toString() ?? "";
   }
 
+  /// Tandai tab aktif sudah dijalankan (titik "dirty" hilang).
+  markClean() {
+    const t = this.activeTab();
+    if (!t) return;
+    t.dirty = false;
+    this.renderTabs();
+  }
+
+  isDirty(): boolean {
+    return this.activeTab()?.dirty ?? false;
+  }
+
   setSql(text: string) {
     const t = this.activeTab();
     if (!t) return;
@@ -138,6 +196,7 @@ export class SqlEditor {
     const i = this.tabs.findIndex((t) => t.id === id);
     if (i < 0) return;
     this.tabs[i].view.destroy();
+    this.tabs[i].wrap.remove();
     this.tabs.splice(i, 1);
     if (this.active === id) {
       const next = this.tabs[Math.max(0, i - 1)];
@@ -156,7 +215,7 @@ export class SqlEditor {
       const tabEl = el("div", { class: `tab${t.id === this.active ? " active" : ""}` });
       const label = el("span", { text: t.title + (t.dirty ? " •" : "") });
       label.onclick = () => this.activate(t.id);
-      const x = el("button", { class: "icon", text: "✕", title: "Close tab" });
+      const x = el("button", { type: "button", class: "icon", text: "✕", title: "Close tab" });
       x.onclick = (ev) => {
         ev.stopPropagation();
         this.closeTab(t.id);
@@ -164,8 +223,13 @@ export class SqlEditor {
       tabEl.append(label, x);
       this.tabBar.append(tabEl);
     }
-    const add = el("button", { class: "icon", text: "＋", title: "New tab" });
-    add.onclick = () => this.addTab(`query ${this.tabs.length + 1}`);
+    const add = el("button", { type: "button", class: "icon", text: "＋", title: "New tab" });
+    add.onclick = () => this.addTab(`Query ${this.tabs.length + 1}`);
     this.tabBar.append(add);
   }
+}
+
+/** Pastikan minimal satu tab editor ada (dipakai saat start dan setelah connect). */
+export function ensureEditorTab(editor: SqlEditor): void {
+  if (!editor.activeTab()) editor.addTab("Query 1");
 }

@@ -1,11 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
+  ROW_HEIGHT,
   buildErd,
   cellText,
   filterRows,
   formatBytes,
   needsConfirmation,
   pageCount,
+  resultTable,
   sortRows,
   visibleRange,
 } from "../lib";
@@ -104,5 +106,27 @@ describe("formatBytes", () => {
     expect(formatBytes(512)).toBe("512 B");
     expect(formatBytes(2048)).toBe("2.0 KB");
     expect(formatBytes(5 * 1024 * 1024)).toBe("5.00 MB");
+  });
+});
+
+describe("resultTable", () => {
+  const col = (name: string, table: string, org = table) => ({ name, type_name: "TEXT", nullable: true, table, org_table: org });
+  it("mengembalikan tabel tunggal hasil query", () => {
+    expect(resultTable([col("id", "users"), col("email", "users")], "app_db")).toEqual({ database: "app_db", table: "users" });
+  });
+  it("menolak hasil gabungan beberapa tabel", () => {
+    expect(resultTable([col("id", "users"), col("total", "orders")], "app_db")).toBeNull();
+  });
+  it("menolak kolom tanpa nama tabel (hitungan/subquery)", () => {
+    expect(resultTable([col("id", "users"), col("total", "")], "app_db")).toBeNull();
+  });
+  it("menolak hasil tanpa database", () => {
+    expect(resultTable([col("id", "users")], "")).toBeNull();
+  });
+});
+
+describe("ROW_HEIGHT", () => {
+  it("satu nilai untuk CSS dan render virtual", () => {
+    expect(ROW_HEIGHT).toBe(26);
   });
 });

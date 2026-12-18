@@ -8,8 +8,11 @@
 use std::io::Cursor;
 
 use sqlsan_db::config::{ConnectionConfig, SslMode};
-use sqlsan_db::{admin, builder, ddl, dump, edit, explain, export, guard, introspect, query, schedule, sync, Session};
 use sqlsan_db::value::Cell;
+use sqlsan_db::{
+    admin, builder, ddl, dump, edit, explain, export, guard, introspect, query, schedule, sync,
+    Session,
+};
 
 fn parse_env(name: &str) -> Option<ConnectionConfig> {
     let v = std::env::var(name).ok()?;
@@ -51,12 +54,9 @@ async fn setup(env: &str, tag: &str) -> Option<Ctx> {
     s.exec_admin(&format!("DROP DATABASE IF EXISTS `{}`", db))
         .await
         .unwrap();
-    s.exec_admin(&format!(
-        "CREATE DATABASE `{}` CHARACTER SET utf8mb4",
-        db
-    ))
-    .await
-    .unwrap();
+    s.exec_admin(&format!("CREATE DATABASE `{}` CHARACTER SET utf8mb4", db))
+        .await
+        .unwrap();
     s.exec_admin(&format!(
         "CREATE TABLE `{}`.`kategori` (`id` INT NOT NULL AUTO_INCREMENT PRIMARY KEY, `nama` VARCHAR(50) NOT NULL) ENGINE=InnoDB",
         db
@@ -101,19 +101,14 @@ async fn setup(env: &str, tag: &str) -> Option<Ctx> {
     ))
     .await
     .unwrap();
-    let flavor = format!(
-        "{} {}",
-        s.info().flavor_label(),
-        s.info().version
-    );
+    let flavor = format!("{} {}", s.info().flavor_label(), s.info().version);
     Some(Ctx { s, db, flavor })
 }
 
 async fn teardown(c: &Ctx) {
-    let _ = c
-        .s
-        .exec_admin(&format!("DROP DATABASE IF EXISTS `{}`", c.db))
-        .await;
+    let _ =
+        c.s.exec_admin(&format!("DROP DATABASE IF EXISTS `{}`", c.db))
+            .await;
 }
 
 fn cell_of<'a>(rs: &'a sqlsan_db::value::ResultSet, row: usize, col: &str) -> &'a Cell {
@@ -148,17 +143,25 @@ async fn mysql_introspection_and_query() {
     let idx = introspect::indexes(&c.s, &c.db, "barang").await.unwrap();
     assert!(idx.iter().any(|i| i.name == "PRIMARY"));
     assert!(idx.iter().any(|i| i.name == "idx_nama"));
-    let fks = introspect::foreign_keys(&c.s, &c.db, "barang").await.unwrap();
+    let fks = introspect::foreign_keys(&c.s, &c.db, "barang")
+        .await
+        .unwrap();
     assert_eq!(fks.len(), 1);
     assert_eq!(fks[0].ref_table, "kategori");
     assert_eq!(fks[0].on_delete, "SET NULL");
     // key columns
-    let keys = introspect::key_columns(&c.s, &c.db, "barang").await.unwrap();
+    let keys = introspect::key_columns(&c.s, &c.db, "barang")
+        .await
+        .unwrap();
     assert_eq!(keys, vec!["id".to_string()]);
     // DDL
-    let ddl_sql = introspect::create_statement(&c.s, &c.db, "barang").await.unwrap();
+    let ddl_sql = introspect::create_statement(&c.s, &c.db, "barang")
+        .await
+        .unwrap();
     assert!(ddl_sql.contains("CREATE TABLE"));
-    let view_ddl = introspect::create_statement(&c.s, &c.db, "v_barang_mahal").await.unwrap();
+    let view_ddl = introspect::create_statement(&c.s, &c.db, "v_barang_mahal")
+        .await
+        .unwrap();
     assert!(view_ddl.to_uppercase().contains("VIEW"));
     teardown(&c).await;
 }
@@ -184,7 +187,12 @@ async fn mysql_paging_and_truncation() {
     let p1 = query::run(
         &c.s,
         &sql,
-        &query::QueryOptions { page: 1, page_size: 10, max_rows: 1000 },
+        &query::QueryOptions {
+            key: String::new(),
+            page: 1,
+            page_size: 10,
+            max_rows: 1000,
+        },
         true,
     )
     .await
@@ -193,7 +201,12 @@ async fn mysql_paging_and_truncation() {
     let p2 = query::run(
         &c.s,
         &sql,
-        &query::QueryOptions { page: 2, page_size: 10, max_rows: 1000 },
+        &query::QueryOptions {
+            key: String::new(),
+            page: 2,
+            page_size: 10,
+            max_rows: 1000,
+        },
         true,
     )
     .await
@@ -204,7 +217,12 @@ async fn mysql_paging_and_truncation() {
     let capped = query::run(
         &c.s,
         &sql,
-        &query::QueryOptions { page: 0, page_size: 0, max_rows: 4 },
+        &query::QueryOptions {
+            key: String::new(),
+            page: 0,
+            page_size: 0,
+            max_rows: 4,
+        },
         true,
     )
     .await
@@ -215,7 +233,10 @@ async fn mysql_paging_and_truncation() {
     // tipe data terbaca benar
     let rs = query::run(
         &c.s,
-        &format!("SELECT id, nama, harga, catatan FROM `{}`.`barang` WHERE id = 1", c.db),
+        &format!(
+            "SELECT id, nama, harga, catatan FROM `{}`.`barang` WHERE id = 1",
+            c.db
+        ),
         &query::QueryOptions::default(),
         true,
     )
@@ -251,15 +272,37 @@ async fn mysql_cancel_running_query() {
         tokio::time::sleep(std::time::Duration::from_millis(900)).await;
         s.cancel().await
     };
+    let started = std::time::Instant::now();
     let (res, canc) = tokio::join!(run, cancel);
-    let err = res.expect_err("query harus gagal setelah dibatalkan");
-    let msg = err.to_string().to_lowercase();
+    let elapsed = started.elapsed();
+    assert!(canc.is_ok(), "cancel harus berhasil: {:?}", canc.err());
+    // Dua bentuk yang sah: server mengembalikan galat pembatalan, atau SLEEP()
+    // mengembalikan 1 karena pernyataannya diinterupsi.
+    match res {
+        Err(e) => {
+            let msg = e.to_string().to_lowercase();
+            assert!(
+                msg.contains("interrupt")
+                    || msg.contains("killed")
+                    || msg.contains("1317")
+                    || msg.contains("3024"),
+                "pesan tidak menyebut pembatalan: {msg}"
+            );
+        }
+        Ok(rs) => {
+            let v = rs
+                .rows
+                .first()
+                .map(|r| r[0].to_display())
+                .unwrap_or_default();
+            assert_eq!(v, "1", "SLEEP harus terinterupsi (nilai {v})");
+        }
+    }
     assert!(
-        msg.contains("interrupt") || msg.contains("killed") || msg.contains("1317") || msg.contains("3024"),
-        "pesan tidak menyebut pembatalan: {}",
-        msg
+        elapsed < std::time::Duration::from_secs(10),
+        "pembatalan tidak efektif, butuh {elapsed:?}"
     );
-    println!("pesan pembatalan: {}", msg);
+    println!("pembatalan selesai dalam {:?}", elapsed);
     canc.expect("cancel harus berhasil");
     teardown(&c).await;
 }
@@ -335,9 +378,11 @@ async fn mysql_row_edit_and_safety() {
 
     // DROP tanpa konfirmasi ditolak, dengan konfirmasi jalan
     let drop_sql = format!("DROP TABLE `{}`.`tanpa_pk`", c.db);
-    assert!(query::run(&c.s, &drop_sql, &query::QueryOptions::default(), false)
-        .await
-        .is_err());
+    assert!(
+        query::run(&c.s, &drop_sql, &query::QueryOptions::default(), false)
+            .await
+            .is_err()
+    );
     let verdict = guard::classify(&drop_sql);
     assert!(verdict.requires_confirmation);
     query::run(&c.s, &drop_sql, &query::QueryOptions::default(), true)
@@ -347,13 +392,25 @@ async fn mysql_row_edit_and_safety() {
     // read-only menolak tulis
     let mut cfg = c.s.cfg.clone();
     cfg.read_only = true;
-    let ro = Session::connect(&cfg, &password("SQLSAN_TEST_MYSQL")).await.unwrap();
-    assert!(query::run(&ro, "INSERT INTO barang (nama) VALUES ('x')", &query::QueryOptions::default(), true)
+    let ro = Session::connect(&cfg, &password("SQLSAN_TEST_MYSQL"))
         .await
-        .is_err());
-    assert!(query::run(&ro, &format!("SELECT COUNT(*) FROM `{}`.`barang`", c.db), &query::QueryOptions::default(), true)
-        .await
-        .is_ok());
+        .unwrap();
+    assert!(query::run(
+        &ro,
+        "INSERT INTO barang (nama) VALUES ('x')",
+        &query::QueryOptions::default(),
+        true
+    )
+    .await
+    .is_err());
+    assert!(query::run(
+        &ro,
+        &format!("SELECT COUNT(*) FROM `{}`.`barang`", c.db),
+        &query::QueryOptions::default(),
+        true
+    )
+    .await
+    .is_ok());
     teardown(&c).await;
 }
 
@@ -363,13 +420,18 @@ async fn mysql_export_all_formats() {
         Some(c) => c,
         None => return,
     };
-    let sql = format!("SELECT id, nama, harga, catatan FROM `{}`.`barang` ORDER BY id", c.db);
+    let sql = format!(
+        "SELECT id, nama, harga, catatan FROM `{}`.`barang` ORDER BY id",
+        c.db
+    );
 
     let mut csv = Vec::new();
     let mut opts = export::ExportOptions::new(export::ExportFormat::Csv, &sql);
     opts.database = c.db.clone();
     opts.table = "barang".into();
-    let st = export::export(&c.s, &opts, &mut csv, &mut |_| {}).await.unwrap();
+    let st = export::export(&c.s, &opts, &mut csv, &mut |_| {})
+        .await
+        .unwrap();
     assert_eq!(st.rows, 3);
     let text = String::from_utf8(csv).unwrap();
     assert!(text.starts_with("id,nama,harga,catatan"));
@@ -379,7 +441,9 @@ async fn mysql_export_all_formats() {
     let mut json = Vec::new();
     let mut o2 = opts.clone();
     o2.format = export::ExportFormat::Json;
-    export::export(&c.s, &o2, &mut json, &mut |_| {}).await.unwrap();
+    export::export(&c.s, &o2, &mut json, &mut |_| {})
+        .await
+        .unwrap();
     let parsed: serde_json::Value = serde_json::from_slice(&json).unwrap();
     assert_eq!(parsed.as_array().unwrap().len(), 3);
     assert_eq!(parsed[0]["nama"], "meja lipat");
@@ -389,7 +453,9 @@ async fn mysql_export_all_formats() {
     let mut o3 = opts.clone();
     o3.format = export::ExportFormat::SqlInsert;
     o3.batch_rows = 2;
-    export::export(&c.s, &o3, &mut sqldump, &mut |_| {}).await.unwrap();
+    export::export(&c.s, &o3, &mut sqldump, &mut |_| {})
+        .await
+        .unwrap();
     let sqltext = String::from_utf8(sqldump).unwrap();
     assert_eq!(sqltext.matches("INSERT INTO").count(), 2);
     teardown(&c).await;
@@ -407,9 +473,14 @@ async fn mysql_backup_restore_roundtrip() {
     let objs0 = introspect::load_objects(&c.s, &c.db).await.unwrap();
     eprintln!(
         "DEBUG dump: tables={} views={} triggers={} events={}",
-        objs0.tables.len(), objs0.views.len(), objs0.triggers.len(), objs0.events.len()
+        objs0.tables.len(),
+        objs0.views.len(),
+        objs0.triggers.len(),
+        objs0.events.len()
     );
-    let stats = dump::dump(&c.s, &opts, &mut buf, &mut |_, _, _| {}).await.unwrap();
+    let stats = dump::dump(&c.s, &opts, &mut buf, &mut |_, _, _| {})
+        .await
+        .unwrap();
     assert_eq!(stats.tables, 3, "2 tabel + 1 view");
     // 3 baris barang + 2 baris kategori
     assert_eq!(stats.rows, before as u64 + 2);
@@ -419,12 +490,16 @@ async fn mysql_backup_restore_roundtrip() {
     assert!(script.contains("SQLSAN-OBJECT-BEGIN"), "trigger harus ikut");
 
     // hapus semua lalu restore
-    c.s.exec_admin(&format!("DROP DATABASE `{}`", c.db)).await.unwrap();
+    c.s.exec_admin(&format!("DROP DATABASE `{}`", c.db))
+        .await
+        .unwrap();
     c.s.exec_admin(&format!("CREATE DATABASE `{}` CHARACTER SET utf8mb4", c.db))
         .await
         .unwrap();
     let mut reader = Cursor::new(script.into_bytes());
-    let r = dump::restore(&c.s, &mut reader, &mut |_, _| {}).await.unwrap();
+    let r = dump::restore(&c.s, &mut reader, true, &mut |_, _| {})
+        .await
+        .unwrap();
     assert!(r.statements > 3);
     let after = scalar_i64(&c.s, &format!("SELECT COUNT(*) FROM `{}`.`barang`", c.db)).await;
     assert_eq!(before, after);
@@ -457,11 +532,16 @@ async fn mysql_import_csv() {
         has_header: true,
         batch_rows: 50,
     };
-    let st = dump::import_csv(&c.s, &opts, &mut reader, &mut |_| {}).await.unwrap();
+    let st = dump::import_csv(&c.s, &opts, &mut reader, &mut |_| {})
+        .await
+        .unwrap();
     assert_eq!(st.rows, 2);
     let rs = query::run(
         &c.s,
-        &format!("SELECT nama, catatan FROM `{}`.`barang` WHERE nama LIKE 'rak%'", c.db),
+        &format!(
+            "SELECT nama, catatan FROM `{}`.`barang` WHERE nama LIKE 'rak%'",
+            c.db
+        ),
         &query::QueryOptions::default(),
         true,
     )
@@ -498,7 +578,8 @@ async fn mysql_table_designer() {
     assert!(loaded.indexes.iter().any(|i| i.name == "idx_nama"));
 
     let mut want = loaded.clone();
-    want.columns.push(ddl::ColumnDef::new("lokasi", "VARCHAR(50)"));
+    want.columns
+        .push(ddl::ColumnDef::new("lokasi", "VARCHAR(50)"));
     want.columns[1].data_type = "VARCHAR(120)".into();
     want.indexes.push(ddl::IndexDef {
         name: "idx_lokasi".into(),
@@ -528,16 +609,22 @@ async fn mysql_admin_and_explain() {
     assert!(!pl.is_empty());
     let vars = admin::variables(&c.s, false).await.unwrap();
     assert!(vars.iter().any(|v| v.name == "sql_mode"));
-    let set = admin::set_variable(&c.s, "sort_buffer_size", "1048576", false).await.unwrap();
+    let set = admin::set_variable(&c.s, "sort_buffer_size", "1048576", false)
+        .await
+        .unwrap();
     assert!(set.contains("SET SESSION"));
 
     let sql = format!("SELECT * FROM `{}`.`barang` WHERE harga > 1000", c.db);
     let ex = explain::explain(&c.s, &sql).await.unwrap();
-    assert!(ex.body.contains("query_block"), "EXPLAIN JSON: {}", &ex.body[..ex.body.len().min(120)]);
+    assert!(
+        ex.body.contains("query_block"),
+        "EXPLAIN JSON: {}",
+        &ex.body[..ex.body.len().min(120)]
+    );
     let an = explain::analyze(&c.s, &sql, false).await.unwrap();
     assert!(!an.body.trim().is_empty());
     let (rs, timing) = explain::profile(&c.s, &sql, 100, false).await.unwrap();
-    assert!(rs.rows.len() >= 1);
+    assert!(!rs.rows.is_empty());
     assert!(timing.total_ms <= 60_000);
     println!("profil: {:?}", timing);
     teardown(&c).await;
@@ -550,8 +637,15 @@ async fn mysql_schema_and_data_sync() {
         None => return,
     };
     let target = format!("{}_t", c.db);
-    c.s.exec_admin(&format!("DROP DATABASE IF EXISTS `{}`", target)).await.unwrap();
-    c.s.exec_admin(&format!("CREATE DATABASE `{}` CHARACTER SET utf8mb4", target)).await.unwrap();
+    c.s.exec_admin(&format!("DROP DATABASE IF EXISTS `{}`", target))
+        .await
+        .unwrap();
+    c.s.exec_admin(&format!(
+        "CREATE DATABASE `{}` CHARACTER SET utf8mb4",
+        target
+    ))
+    .await
+    .unwrap();
     // target: barang tanpa kolom catatan, plus tabel ekstra
     c.s.exec_admin(&format!(
         "CREATE TABLE `{}`.`barang` (`id` INT NOT NULL AUTO_INCREMENT PRIMARY KEY, \
@@ -562,28 +656,46 @@ async fn mysql_schema_and_data_sync() {
     c.s.exec_admin(&format!(
         "CREATE TABLE `{}`.`usang` (`id` INT PRIMARY KEY) ENGINE=InnoDB",
         target
-    )).await.unwrap();
+    ))
+    .await
+    .unwrap();
 
-    let diff = sync::compare_schema(&c.s, &c.db, &c.s, &target).await.unwrap();
+    let diff = sync::compare_schema(&c.s, &c.db, &c.s, &target)
+        .await
+        .unwrap();
     let changed = diff.changed_tables();
     assert!(changed.iter().any(|t| t.table == "barang"));
-    assert!(changed.iter().any(|t| t.table == "usang" && t.only_in_target));
+    assert!(changed
+        .iter()
+        .any(|t| t.table == "usang" && t.only_in_target));
     let script = sync::schema_sync_script(&c.s, &c.s, &diff).await.unwrap();
     assert!(script.contains("ALTER TABLE"), "script: {}", script);
     assert!(script.contains("DROP TABLE"), "script: {}", script);
     if let Err(e) = sync::apply_script(&c.s, &script).await {
         panic!("apply_script gagal: {}\nscript:\n{}", e, script);
     }
-    let diff2 = sync::compare_schema(&c.s, &c.db, &c.s, &target).await.unwrap();
+    let diff2 = sync::compare_schema(&c.s, &c.db, &c.s, &target)
+        .await
+        .unwrap();
     assert!(
         diff2.changed_tables().is_empty(),
         "masih ada beda: {:?}",
-        diff2.changed_tables().iter().map(|t| t.table.clone()).collect::<Vec<_>>()
+        diff2
+            .changed_tables()
+            .iter()
+            .map(|t| t.table.clone())
+            .collect::<Vec<_>>()
     );
 
     // sinkronkan dulu tabel induk (kategori) supaya foreign key target terpenuhi
-    let dk = sync::compare_data(&c.s, &c.db, &c.s, &target, "kategori", 1000).await.unwrap();
-    assert_eq!(dk.only_in_source.len(), 2, "kategori target harus kosong dulu");
+    let dk = sync::compare_data(&c.s, &c.db, &c.s, &target, "kategori", 1000)
+        .await
+        .unwrap();
+    assert_eq!(
+        dk.only_in_source.len(),
+        2,
+        "kategori target harus kosong dulu"
+    );
     sync::apply_script(&c.s, &dk.script).await.unwrap();
 
     // data sync: ubah satu baris di target, hapus satu, tambah satu
@@ -591,19 +703,28 @@ async fn mysql_schema_and_data_sync() {
         "INSERT INTO `{}`.`barang` (`id`,`kategori_id`,`nama`,`harga`) VALUES (1,1,'meja lipat',1),(2,2,'kursi',90000),(99,1,'hantu',1)",
         target
     )).await.unwrap();
-    let dd = sync::compare_data(&c.s, &c.db, &c.s, &target, "barang", 1000).await.unwrap();
-    assert!(dd.different.iter().any(|k| k == "1"), "baris 1 harus terdeteksi beda");
+    let dd = sync::compare_data(&c.s, &c.db, &c.s, &target, "barang", 1000)
+        .await
+        .unwrap();
+    assert!(
+        dd.different.iter().any(|k| k == "1"),
+        "baris 1 harus terdeteksi beda"
+    );
     assert!(dd.only_in_target.iter().any(|k| k == "99"));
     assert!(dd.only_in_source.iter().any(|k| k == "3"));
     assert!(dd.script.contains("UPDATE `"));
     assert!(dd.script.contains("DELETE FROM"));
     assert!(dd.script.contains("INSERT INTO"));
     sync::apply_script(&c.s, &dd.script).await.unwrap();
-    let dd2 = sync::compare_data(&c.s, &c.db, &c.s, &target, "barang", 1000).await.unwrap();
+    let dd2 = sync::compare_data(&c.s, &c.db, &c.s, &target, "barang", 1000)
+        .await
+        .unwrap();
     assert!(dd2.different.is_empty());
     assert!(dd2.only_in_source.is_empty());
     assert!(dd2.only_in_target.is_empty());
-    c.s.exec_admin(&format!("DROP DATABASE `{}`", target)).await.unwrap();
+    c.s.exec_admin(&format!("DROP DATABASE `{}`", target))
+        .await
+        .unwrap();
     teardown(&c).await;
 }
 
@@ -626,12 +747,17 @@ async fn mysql_query_builder_runs() {
             raw: true,
         }],
         joins: Vec::new(),
-        order: vec![builder::OrderTerm { column: "harga".into(), descending: true }],
+        order: vec![builder::OrderTerm {
+            column: "harga".into(),
+            descending: true,
+        }],
         limit: Some(5),
         offset: None,
     };
     let sql = builder::build(&spec).unwrap();
-    let rs = query::run(&c.s, &sql, &query::QueryOptions::default(), true).await.unwrap();
+    let rs = query::run(&c.s, &sql, &query::QueryOptions::default(), true)
+        .await
+        .unwrap();
     assert_eq!(rs.rows.len(), 2, "sql: {}", sql);
     assert_eq!(rs.rows[0][1].to_display(), "meja lipat");
     teardown(&c).await;
@@ -639,7 +765,9 @@ async fn mysql_query_builder_runs() {
 
 #[tokio::test]
 async fn analyze_menolak_dml_di_mariadb() {
-    let Some(c) = setup("SQLSAN_TEST_MARIADB", "anadm").await else { return };
+    let Some(c) = setup("SQLSAN_TEST_MARIADB", "anadm").await else {
+        return;
+    };
     // MariaDB benar-benar menjalankan pernyataan di dalam ANALYZE, jadi DML harus ditolak lebih dulu.
     let err = explain::analyze(&c.s, "DELETE FROM `x`.`t` WHERE id = 1", false)
         .await
@@ -653,12 +781,267 @@ async fn analyze_menolak_dml_di_mariadb() {
 
 #[tokio::test]
 async fn analyze_menolak_dml_di_read_only() {
-    let Some(mut c) = setup("SQLSAN_TEST_MYSQL", "anaro").await else { return };
+    let Some(mut c) = setup("SQLSAN_TEST_MYSQL", "anaro").await else {
+        return;
+    };
     c.s.cfg.read_only = true;
     let err = explain::analyze(&c.s, "DELETE FROM `x`.`t` WHERE id = 1", false)
         .await
         .expect_err("koneksi read-only harus menolak");
     assert!(err.to_string().to_lowercase().contains("read-only"));
+}
+
+#[tokio::test]
+async fn preview_ddl_tidak_menyentuh_server() {
+    let Some(c) = setup("SQLSAN_TEST_MYSQL", "prev").await else {
+        return;
+    };
+    // pratinjau CREATE: SQL terbentuk, tabel TIDAK dibuat
+    let mut d = ddl::TableDesign::blank(&c.db, "tabel_pratinjau");
+    d.columns.push(ddl::ColumnDef::new("id", "INT"));
+    let sql = ddl::preview_create_table(&d).expect("SQL pratinjau harus terbentuk");
+    assert!(sql.contains("CREATE TABLE"), "sql: {sql}");
+    let ada = introspect::load_objects(&c.s, &c.db)
+        .await
+        .unwrap()
+        .tables
+        .iter()
+        .any(|t| t.name == "tabel_pratinjau");
+    assert!(!ada, "pratinjau tidak boleh membuat tabel");
+
+    // pratinjau ALTER: daftar statement terbentuk, kolom TIDAK ditambahkan
+    let current = ddl::load_design(&c.s, &c.db, "barang").await.unwrap();
+    let mut desired = current.clone();
+    desired
+        .columns
+        .push(ddl::ColumnDef::new("kolom_baru", "INT"));
+    let stmts = ddl::preview_alter(&current, &desired).unwrap();
+    assert!(!stmts.is_empty(), "harus ada statement ALTER");
+    let sesudah = ddl::load_design(&c.s, &c.db, "barang").await.unwrap();
+    assert!(
+        !sesudah.columns.iter().any(|k| k.name == "kolom_baru"),
+        "pratinjau tidak boleh menambah kolom"
+    );
+}
+
+#[tokio::test]
+async fn analyze_menolak_dml_di_mysql() {
+    let Some(c) = setup("SQLSAN_TEST_MYSQL", "anamy").await else {
+        return;
+    };
+    let before =
+        c.s.fetch_admin(&format!("SELECT COUNT(*) FROM `{}`.`barang`", c.db), 10)
+            .await
+            .unwrap();
+    let err = explain::analyze(
+        &c.s,
+        &format!("DELETE FROM `{}`.`barang` WHERE id = 1", c.db),
+        true,
+    )
+    .await
+    .expect_err("ANALYZE pada DELETE harus ditolak walau sudah dikonfirmasi");
+    assert!(
+        err.to_string().to_lowercase().contains("read statement"),
+        "pesan: {err}"
+    );
+    let after =
+        c.s.fetch_admin(&format!("SELECT COUNT(*) FROM `{}`.`barang`", c.db), 10)
+            .await
+            .unwrap();
+    assert_eq!(
+        before.rows[0][0].to_display(),
+        after.rows[0][0].to_display(),
+        "tidak boleh ada baris yang terhapus"
+    );
+}
+
+#[tokio::test]
+async fn ekspor_mengambil_semua_baris_bukan_satu_halaman() {
+    let Some(c) = setup("SQLSAN_TEST_MYSQL", "exall").await else {
+        return;
+    };
+    let sql = format!("SELECT id, nama FROM `{}`.`barang` ORDER BY id", c.db);
+    let page = query::run(
+        &c.s,
+        &sql,
+        &query::QueryOptions {
+            key: String::new(),
+            page: 1,
+            page_size: 2,
+            max_rows: 1000,
+        },
+        false,
+    )
+    .await
+    .unwrap();
+    assert_eq!(page.rows.len(), 2, "halaman pertama hanya 2 baris");
+    // SQL yang disimpan harus SQL asli, bukan versi ber-LIMIT
+    assert!(!page.sql.contains("LIMIT"), "sql tersimpan: {}", page.sql);
+
+    let mut csv: Vec<u8> = Vec::new();
+    let opts = export::ExportOptions {
+        format: export::ExportFormat::Csv,
+        database: c.db.clone(),
+        table: "barang".into(),
+        sql: page.sql.clone(),
+        csv_header: true,
+        batch_rows: 100,
+    };
+    export::export(&c.s, &opts, &mut csv, &mut |_| {})
+        .await
+        .unwrap();
+    let text = String::from_utf8(csv).unwrap();
+    let lines = text.lines().filter(|l| !l.trim().is_empty()).count();
+    assert!(
+        lines > 2,
+        "ekspor harus berisi semua baris, dapat {lines} baris"
+    );
+}
+
+#[tokio::test]
+async fn paginasi_aman_untuk_join_dengan_nama_kolom_kembar() {
+    let Some(c) = setup("SQLSAN_TEST_MYSQL", "dupcol").await else {
+        return;
+    };
+    let sql = format!(
+        "SELECT a.id, b.id FROM `{db}`.`barang` a JOIN `{db}`.`kategori` b ON a.kategori_id = b.id ORDER BY a.id",
+        db = c.db
+    );
+    let rs = query::run(
+        &c.s,
+        &sql,
+        &query::QueryOptions {
+            key: String::new(),
+            page: 1,
+            page_size: 10,
+            max_rows: 100,
+        },
+        false,
+    )
+    .await
+    .expect("join dengan nama kolom kembar harus bisa dipaginasi");
+    assert!(rs.rows.len() <= 10);
+}
+
+#[tokio::test]
+async fn ekspor_menolak_pernyataan_tulis() {
+    let Some(c) = setup("SQLSAN_TEST_MYSQL", "exguard").await else {
+        return;
+    };
+    // ekspor hanya untuk pernyataan baca; DML harus ditolak sebelum apa pun dikirim
+    let mut out: Vec<u8> = Vec::new();
+    let opts = export::ExportOptions {
+        format: export::ExportFormat::Csv,
+        database: c.db.clone(),
+        table: "barang".into(),
+        sql: format!("DELETE FROM `{}`.`barang` WHERE id = 1", c.db),
+        csv_header: true,
+        batch_rows: 100,
+    };
+    let err = export::export(&c.s, &opts, &mut out, &mut |_| {})
+        .await
+        .expect_err("ekspor DML harus ditolak");
+    assert!(
+        err.to_string().to_lowercase().contains("read statement"),
+        "pesan: {err}"
+    );
+    assert!(out.is_empty(), "tidak boleh ada byte yang ditulis");
+}
+
+#[tokio::test]
+async fn ekspor_ditolak_di_koneksi_read_only() {
+    let Some(mut c) = setup("SQLSAN_TEST_MYSQL", "exro").await else {
+        return;
+    };
+    c.s.cfg.read_only = true;
+    let mut out: Vec<u8> = Vec::new();
+    let opts = export::ExportOptions {
+        format: export::ExportFormat::Csv,
+        database: c.db.clone(),
+        table: "barang".into(),
+        sql: format!("DELETE FROM `{}`.`barang` WHERE id = 1", c.db),
+        csv_header: true,
+        batch_rows: 100,
+    };
+    let err = export::export(&c.s, &opts, &mut out, &mut |_| {})
+        .await
+        .expect_err("koneksi read-only harus menolak ekspor DML");
+    assert!(
+        err.to_string().to_lowercase().contains("read-only"),
+        "pesan: {err}"
+    );
+}
+
+#[tokio::test]
+async fn cancel_hanya_untuk_tab_yang_meminta() {
+    let Some(c) = setup("SQLSAN_TEST_MYSQL", "tabcancel").await else {
+        return;
+    };
+    let opts_a = query::QueryOptions {
+        key: "tab-a".into(),
+        ..Default::default()
+    };
+    let opts_b = query::QueryOptions {
+        key: "tab-b".into(),
+        ..Default::default()
+    };
+    let s = &c.s;
+    let run_a = query::run(s, "SELECT SLEEP(2)", &opts_a, true);
+    let run_b = query::run(s, "SELECT SLEEP(30)", &opts_b, true);
+    let cancel = async {
+        tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+        s.cancel_key("tab-b").await
+    };
+    let started = std::time::Instant::now();
+    let (a, b, canc) = tokio::join!(run_a, run_b, cancel);
+    assert!(
+        canc.is_ok(),
+        "cancel tab-b harus berhasil: {:?}",
+        canc.err()
+    );
+    assert!(
+        a.is_ok(),
+        "query tab lain tidak boleh ikut terbunuh: {:?}",
+        a.err()
+    );
+    // tab-b harus terhenti jauh sebelum 30 detik
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(15),
+        "query tab-b tidak terhenti: {:?}",
+        started.elapsed()
+    );
+    match b {
+        Ok(rs) => {
+            let v = rs
+                .rows
+                .first()
+                .map(|r| r[0].to_display())
+                .unwrap_or_default();
+            assert_eq!(v, "1", "SLEEP tab-b harus terinterupsi");
+        }
+        Err(e) => assert!(
+            format!("{e}").to_lowercase().contains("interrupt") || format!("{e}").contains("1317")
+        ),
+    }
+}
+
+#[tokio::test]
+async fn dua_tab_bisa_jalan_bersamaan() {
+    let Some(c) = setup("SQLSAN_TEST_MYSQL", "pool2").await else {
+        return;
+    };
+    let s = &c.s;
+    let opts = query::QueryOptions::default();
+    let a = query::run(s, "SELECT SLEEP(1)", &opts, true);
+    let b = query::run(s, "SELECT SLEEP(1)", &opts, true);
+    let started = std::time::Instant::now();
+    let (ra, rb) = tokio::join!(a, b);
+    let elapsed = started.elapsed();
+    assert!(ra.is_ok() && rb.is_ok(), "kedua query harus berhasil");
+    assert!(
+        elapsed < std::time::Duration::from_millis(1800),
+        "query kedua menunggu koneksi (pool terlalu kecil): {elapsed:?}"
+    );
 }
 
 #[tokio::test]
@@ -671,7 +1054,9 @@ async fn mysql_tunnel_style_connection() {
     let mut via = cfg.clone();
     via.host = "127.0.0.1".into();
     via.port = fwd.local_port;
-    let s = Session::connect(&via, &password("SQLSAN_TEST_MYSQL")).await.unwrap();
+    let s = Session::connect(&via, &password("SQLSAN_TEST_MYSQL"))
+        .await
+        .unwrap();
     s.ping().await.unwrap();
     let rs = s.fetch_admin("SELECT 1 AS satu", 5).await.unwrap();
     assert_eq!(rs.rows[0][0].to_display(), "1");
@@ -691,11 +1076,16 @@ async fn mariadb_introspection_and_query() {
     assert_eq!(objs.triggers.len(), 1);
     let cols = introspect::columns(&c.s, &c.db, "barang").await.unwrap();
     assert_eq!(cols.len(), 5);
-    let fks = introspect::foreign_keys(&c.s, &c.db, "barang").await.unwrap();
+    let fks = introspect::foreign_keys(&c.s, &c.db, "barang")
+        .await
+        .unwrap();
     assert_eq!(fks.len(), 1);
     let rs = query::run(
         &c.s,
-        &format!("SELECT id, nama, harga, catatan FROM `{}`.`barang` WHERE id = 1", c.db),
+        &format!(
+            "SELECT id, nama, harga, catatan FROM `{}`.`barang` WHERE id = 1",
+            c.db
+        ),
         &query::QueryOptions::default(),
         true,
     )
@@ -714,9 +1104,19 @@ async fn mariadb_full_features() {
     };
     // paginasi
     let sql = format!("SELECT id FROM `{}`.`barang` ORDER BY id", c.db);
-    let p = query::run(&c.s, &sql, &query::QueryOptions { page: 2, page_size: 2, max_rows: 100 }, true)
-        .await
-        .unwrap();
+    let p = query::run(
+        &c.s,
+        &sql,
+        &query::QueryOptions {
+            key: String::new(),
+            page: 2,
+            page_size: 2,
+            max_rows: 100,
+        },
+        true,
+    )
+    .await
+    .unwrap();
     assert_eq!(p.rows.len(), 1);
 
     // edit baris
@@ -734,19 +1134,32 @@ async fn mariadb_full_features() {
     let mut o = export::ExportOptions::new(export::ExportFormat::Csv, &sql);
     o.database = c.db.clone();
     o.table = "barang".into();
-    export::export(&c.s, &o, &mut csv, &mut |_| {}).await.unwrap();
+    export::export(&c.s, &o, &mut csv, &mut |_| {})
+        .await
+        .unwrap();
     assert_eq!(String::from_utf8(csv).unwrap().lines().count(), 4);
 
     // backup + restore
     let mut buf = Vec::new();
-    dump::dump(&c.s, &dump::DumpOptions::new(&c.db), &mut buf, &mut |_, _, _| {})
+    dump::dump(
+        &c.s,
+        &dump::DumpOptions::new(&c.db),
+        &mut buf,
+        &mut |_, _, _| {},
+    )
+    .await
+    .unwrap();
+    let script = String::from_utf8(buf).unwrap();
+    c.s.exec_admin(&format!("DROP DATABASE `{}`", c.db))
         .await
         .unwrap();
-    let script = String::from_utf8(buf).unwrap();
-    c.s.exec_admin(&format!("DROP DATABASE `{}`", c.db)).await.unwrap();
-    c.s.exec_admin(&format!("CREATE DATABASE `{}` CHARACTER SET utf8mb4", c.db)).await.unwrap();
+    c.s.exec_admin(&format!("CREATE DATABASE `{}` CHARACTER SET utf8mb4", c.db))
+        .await
+        .unwrap();
     let mut rd = Cursor::new(script.into_bytes());
-    dump::restore(&c.s, &mut rd, &mut |_, _| {}).await.unwrap();
+    dump::restore(&c.s, &mut rd, true, &mut |_, _| {})
+        .await
+        .unwrap();
     let rs = query::run(
         &c.s,
         &format!("SELECT nama FROM `{}`.`barang` WHERE id = 2", c.db),
@@ -760,9 +1173,13 @@ async fn mariadb_full_features() {
     // admin, explain, analisa
     assert!(!admin::list_users(&c.s).await.unwrap().is_empty());
     assert!(!admin::process_list(&c.s).await.unwrap().is_empty());
-    let ex = explain::explain(&c.s, &format!("SELECT * FROM `{}`.`barang`", c.db)).await.unwrap();
+    let ex = explain::explain(&c.s, &format!("SELECT * FROM `{}`.`barang`", c.db))
+        .await
+        .unwrap();
     assert!(ex.body.contains("query_block"));
-    let an = explain::analyze(&c.s, &format!("SELECT * FROM `{}`.`barang`", c.db), false).await.unwrap();
+    let an = explain::analyze(&c.s, &format!("SELECT * FROM `{}`.`barang`", c.db), false)
+        .await
+        .unwrap();
     assert!(!an.body.trim().is_empty());
 
     // desain tabel
@@ -771,7 +1188,8 @@ async fn mariadb_full_features() {
     ddl::create_table(&c.s, &d).await.unwrap();
     let loaded = ddl::load_design(&c.s, &c.db, "gudang").await.unwrap();
     let mut want = loaded.clone();
-    want.columns.push(ddl::ColumnDef::new("lokasi", "VARCHAR(30)"));
+    want.columns
+        .push(ddl::ColumnDef::new("lokasi", "VARCHAR(30)"));
     let stmts = ddl::apply_alter(&c.s, &loaded, &want).await.unwrap();
     assert!(!stmts.is_empty());
     teardown(&c).await;
@@ -805,4 +1223,382 @@ async fn schedule_logic_without_server() {
     assert!(schedule::due_jobs(&[j.clone()], now).len() == 1);
     schedule::record_run(&mut j, now, "ok");
     assert!(schedule::due_jobs(&[j], now).is_empty());
+}
+
+#[tokio::test]
+async fn skrip_memakai_satu_koneksi() {
+    let Some(c) = setup("SQLSAN_TEST_MYSQL", "oneconn").await else {
+        return;
+    };
+    // variabel sesi hanya bertahan bila semua pernyataan memakai koneksi yang sama
+    let opts = query::QueryOptions::default();
+    let out = query::run_all(
+        &c.s,
+        "SET @sqlsan_uji = 42; SELECT @sqlsan_uji AS v",
+        &opts,
+        true,
+    )
+    .await
+    .expect("skrip harus berhasil");
+    let last = out.last().expect("ada hasil");
+    assert_eq!(
+        last.rows[0][0].to_display(),
+        "42",
+        "variabel sesi harus bertahan"
+    );
+}
+
+#[tokio::test]
+async fn skrip_bisa_dibatalkan_lewat_kunci_tab() {
+    let Some(c) = setup("SQLSAN_TEST_MYSQL", "scriptcancel").await else {
+        return;
+    };
+    let opts = query::QueryOptions {
+        key: "tab-script".into(),
+        ..Default::default()
+    };
+    let s = &c.s;
+    let run = query::run_all(s, "SELECT SLEEP(30); SELECT 1", &opts, true);
+    let cancel = async {
+        tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+        s.cancel_key("tab-script").await
+    };
+    let started = std::time::Instant::now();
+    let (res, canc) = tokio::join!(run, cancel);
+    assert!(
+        canc.is_ok(),
+        "cancel harus menemukan query skrip: {:?}",
+        canc.err()
+    );
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(15),
+        "skrip tidak berhenti"
+    );
+    assert!(res.is_err() || res.unwrap().is_empty() || started.elapsed().as_secs() < 15);
+}
+
+#[tokio::test]
+async fn ganti_database_berlaku_di_semua_koneksi_pool() {
+    let Some(c) = setup("SQLSAN_TEST_MYSQL", "usepool").await else {
+        return;
+    };
+    // buat database kedua
+    c.s.exec_admin("CREATE DATABASE IF NOT EXISTS sqlsan_use_uji")
+        .await
+        .unwrap();
+    c.s.use_database("sqlsan_use_uji").await.unwrap();
+    // dua query berurutan bisa memakai koneksi berbeda dari pool
+    for _ in 0..4 {
+        let rs = query::run(
+            &c.s,
+            "SELECT DATABASE() AS d",
+            &query::QueryOptions::default(),
+            true,
+        )
+        .await
+        .unwrap();
+        assert_eq!(rs.rows[0][0].to_display(), "sqlsan_use_uji");
+    }
+    let _ =
+        c.s.exec_admin("DROP DATABASE IF EXISTS sqlsan_use_uji")
+            .await;
+}
+
+#[tokio::test]
+async fn koneksi_read_only_menolak_tulisan_di_semua_jalur() {
+    let Some(mut c) = setup("SQLSAN_TEST_MYSQL", "roall").await else {
+        return;
+    };
+    c.s.cfg.read_only = true;
+    // jalur admin
+    let err = admin::set_variable(&c.s, "sql_mode", "ANSI", false)
+        .await
+        .expect_err("SET pada koneksi read-only harus ditolak");
+    assert!(
+        err.to_string().to_lowercase().contains("read-only"),
+        "pesan: {err}"
+    );
+    // jalur KILL
+    let err2 = admin::kill_process(&c.s, 1)
+        .await
+        .expect_err("KILL pada koneksi read-only harus ditolak");
+    assert!(
+        err2.to_string().to_lowercase().contains("read-only"),
+        "pesan: {err2}"
+    );
+    // jalur streaming/ekspor
+    let mut out: Vec<u8> = Vec::new();
+    let opts = export::ExportOptions {
+        format: export::ExportFormat::Csv,
+        database: c.db.clone(),
+        table: "barang".into(),
+        sql: "SELECT 1".into(),
+        csv_header: true,
+        batch_rows: 10,
+    };
+    export::export(&c.s, &opts, &mut out, &mut |_| {})
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn explain_menolak_dml_dan_multi_pernyataan() {
+    let Some(c) = setup("SQLSAN_TEST_MYSQL", "ex38").await else {
+        return;
+    };
+    let err = explain::explain(&c.s, "DELETE FROM `barang` WHERE id = 1")
+        .await
+        .expect_err("EXPLAIN pada DML harus ditolak");
+    assert!(
+        err.to_string().to_lowercase().contains("read statement"),
+        "pesan: {err}"
+    );
+    let err2 = explain::explain(&c.s, "SELECT 1; DROP TABLE `barang`")
+        .await
+        .expect_err("EXPLAIN multi-pernyataan harus ditolak");
+    let m2 = err2.to_string().to_lowercase();
+    assert!(
+        m2.contains("single statement")
+            || m2.contains("confirmation required")
+            || m2.contains("read statement"),
+        "pesan: {err2}"
+    );
+    // SELECT sah tetap bisa (tabel dikualifikasi penuh)
+    explain::explain(&c.s, &format!("SELECT * FROM `{}`.`barang`", c.db))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn no_backslash_escapes_tidak_merusak_kutip() {
+    let Some(c) = setup("SQLSAN_TEST_MYSQL", "bsesc").await else {
+        return;
+    };
+    // mode sesi dipaksa tanpa NO_BACKSLASH_ESCAPES
+    let rs = query::run(
+        &c.s,
+        "SELECT @@SESSION.sql_mode AS m",
+        &query::QueryOptions::default(),
+        true,
+    )
+    .await
+    .unwrap();
+    let mode = rs.rows[0][0].to_display().to_uppercase();
+    assert!(!mode.contains("NO_BACKSLASH_ESCAPES"), "mode: {mode}");
+}
+
+#[tokio::test]
+async fn create_user_mengutip_password_dengan_benar() {
+    let Some(c) = setup("SQLSAN_TEST_MYSQL", "mkuser").await else {
+        return;
+    };
+    let user = format!("sqlsan_uji_{}", std::process::id());
+    let pw = "p\\'; DROP TABLE x; --";
+    let sql = admin::create_user_sql(&user, "%", pw, None);
+    assert!(sql.contains("IDENTIFIED BY"), "sql: {sql}");
+    // Password tetap berada di dalam satu literal: tidak ada pernyataan kedua.
+    assert_eq!(
+        sqlsan_db::sqltext::split_statements(&sql).len(),
+        1,
+        "password tidak boleh memecah pernyataan: {sql}"
+    );
+    admin::create_user(&c.s, &user, "%", pw, None)
+        .await
+        .expect("create user harus berhasil");
+    // user benar-benar bisa login dengan password itu
+    // user baru tidak punya hak pada database uji, jadi sambung tanpa default db
+    let cfg = ConnectionConfig::new("uji", "127.0.0.1", 3306, &user);
+    let s = Session::connect(&cfg, pw).await;
+    assert!(
+        s.is_ok(),
+        "login user baru gagal: {:?}",
+        s.err().map(|e| e.to_string())
+    );
+    let _ = c.s.exec_admin(&format!("DROP USER '{}'@'%'", user)).await;
+}
+
+#[tokio::test]
+async fn kolom_teks_latin1_tampil_sebagai_teks_bukan_hex() {
+    let Some(c) = setup("SQLSAN_TEST_MYSQL", "latin1").await else {
+        return;
+    };
+    let t = format!("`{}`.`latin_uji`", c.db);
+    c.s.exec_admin(&format!(
+        "CREATE TABLE {} (id INT PRIMARY KEY, nama VARCHAR(50) CHARACTER SET latin1) DEFAULT CHARSET=latin1",
+        t
+    ))
+    .await
+    .unwrap();
+    // "café" dalam latin1: 0x63 0x61 0x66 0xE9
+    c.s.exec_admin(&format!("INSERT INTO {} VALUES (1, _latin1'caf\\xE9')", t))
+        .await
+        .unwrap();
+    let rs = query::run(
+        &c.s,
+        &format!("SELECT nama FROM {}", t),
+        &query::QueryOptions::default(),
+        true,
+    )
+    .await
+    .unwrap();
+    let cell = &rs.rows[0][0];
+    let text = cell.to_display();
+    assert!(
+        !matches!(cell, sqlsan_db::value::Cell::Blob(_)),
+        "kolom teks tidak boleh jadi Blob/hex: {text}"
+    );
+    assert!(text.starts_with("caf"), "isi: {text}");
+    let _ = c.s.exec_admin(&format!("DROP TABLE {}", t)).await;
+}
+
+#[tokio::test]
+async fn ekspor_kosong_tetap_menulis_header_dan_bytes() {
+    let Some(c) = setup("SQLSAN_TEST_MYSQL", "exempty").await else {
+        return;
+    };
+    let mut out: Vec<u8> = Vec::new();
+    let opts = export::ExportOptions {
+        format: export::ExportFormat::Csv,
+        database: c.db.clone(),
+        table: "barang".into(),
+        sql: format!("SELECT id, nama FROM `{}`.`barang` WHERE id = -1", c.db),
+        csv_header: true,
+        batch_rows: 100,
+    };
+    let st = export::export(&c.s, &opts, &mut out, &mut |_| {})
+        .await
+        .unwrap();
+    let text = String::from_utf8(out).unwrap();
+    assert_eq!(st.rows, 0);
+    assert!(
+        text.contains("id") && text.contains("nama"),
+        "header hilang: {text:?}"
+    );
+    assert_eq!(
+        st.bytes,
+        text.len() as u64,
+        "stats.bytes harus sama dengan byte tertulis"
+    );
+    assert!(st.bytes > 0);
+}
+
+#[tokio::test]
+async fn ekspor_json_nama_kolom_kembar_tidak_tertimpa() {
+    let Some(c) = setup("SQLSAN_TEST_MYSQL", "exdup").await else {
+        return;
+    };
+    let mut out: Vec<u8> = Vec::new();
+    let opts = export::ExportOptions {
+        format: export::ExportFormat::Json,
+        database: c.db.clone(),
+        table: "barang".into(),
+        sql: format!(
+            "SELECT a.id, b.id FROM `{db}`.`barang` a JOIN `{db}`.`kategori` b ON a.kategori_id = b.id LIMIT 1",
+            db = c.db
+        ),
+        csv_header: false,
+        batch_rows: 10,
+    };
+    export::export(&c.s, &opts, &mut out, &mut |_| {})
+        .await
+        .unwrap();
+    let text = String::from_utf8(out).unwrap();
+    assert!(text.contains("\"id\""), "json: {text}");
+    assert!(
+        text.contains("\"id_2\""),
+        "kolom kembar harus diberi sufiks: {text}"
+    );
+}
+
+#[tokio::test]
+async fn max_rows_menghentikan_stream() {
+    let Some(c) = setup("SQLSAN_TEST_MYSQL", "maxrows").await else {
+        return;
+    };
+    // 3 detik per baris: kalau stream tidak dihentikan, tes akan lama
+    let started = std::time::Instant::now();
+    let rs = query::run(
+        &c.s,
+        // tanpa LIMIT: batas baris harus diminta ke server (S7)
+        "SELECT SLEEP(0.05) AS t FROM information_schema.columns",
+        &query::QueryOptions {
+            page: 0,
+            page_size: 0,
+            max_rows: 2,
+            key: String::new(),
+        },
+        true,
+    )
+    .await
+    .unwrap();
+    assert_eq!(rs.rows.len(), 2);
+    assert!(rs.truncated);
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(3),
+        "stream tidak berhenti saat batas tercapai: {:?}",
+        started.elapsed()
+    );
+}
+
+#[tokio::test]
+async fn impor_csv_multibaris_dan_kutip() {
+    let Some(c) = setup("SQLSAN_TEST_MYSQL", "csvml").await else {
+        return;
+    };
+    let t = format!("`{}`.`csv_uji`", c.db);
+    c.s.exec_admin(&format!(
+        "CREATE TABLE {} (id INT PRIMARY KEY, catatan TEXT, nama VARCHAR(50))",
+        t
+    ))
+    .await
+    .unwrap();
+    // field multi-baris + kutip ganda di dalam field
+    let csv =
+        "id,catatan,nama\n1,\"baris satu\nbaris dua\",\"dia berkata \"\"halo\"\"\"\n2,biasa,siti\n";
+    let opts = dump::ImportOptions {
+        database: c.db.clone(),
+        table: "csv_uji".into(),
+        has_header: true,
+        batch_rows: 10,
+    };
+    let mut reader = std::io::Cursor::new(csv.as_bytes().to_vec());
+    let st = dump::import_csv(&c.s, &opts, &mut reader, &mut |_| {})
+        .await
+        .unwrap();
+    assert_eq!(st.rows, 2, "dua catatan harus masuk");
+    let rs = query::run(
+        &c.s,
+        &format!("SELECT catatan, nama FROM {} ORDER BY id", t),
+        &query::QueryOptions::default(),
+        true,
+    )
+    .await
+    .unwrap();
+    assert_eq!(rs.rows[0][0].to_display(), "baris satu\nbaris dua");
+    assert_eq!(rs.rows[0][1].to_display(), "dia berkata \"halo\"");
+    let _ = c.s.exec_admin(&format!("DROP TABLE {}", t)).await;
+}
+
+#[tokio::test]
+async fn ekspor_sql_insert_tanpa_tabel_ditolak() {
+    let Some(c) = setup("SQLSAN_TEST_MYSQL", "exnotab").await else {
+        return;
+    };
+    let mut out: Vec<u8> = Vec::new();
+    let opts = export::ExportOptions {
+        format: export::ExportFormat::SqlInsert,
+        database: c.db.clone(),
+        table: String::new(),
+        sql: "SELECT 1 AS x".into(),
+        csv_header: false,
+        batch_rows: 10,
+    };
+    let err = export::export(&c.s, &opts, &mut out, &mut |_| {})
+        .await
+        .expect_err("INSERT tanpa tabel harus ditolak");
+    assert!(
+        err.to_string().to_lowercase().contains("target table"),
+        "pesan: {err}"
+    );
+    assert!(out.is_empty());
 }

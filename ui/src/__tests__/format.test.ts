@@ -49,3 +49,60 @@ describe("riwayat query", () => {
     expect(list[0].ms).toBe(9);
   });
 });
+
+describe("splitSqlStatements", () => {
+  it("titik koma di dalam string tidak memecah pernyataan", async () => {
+    const { splitSqlStatements } = await import("../format");
+    const parts = splitSqlStatements("INSERT INTO t VALUES ('a;b'); SELECT 1;");
+    expect(parts).toHaveLength(2);
+    expect(parts[0]).toContain("'a;b'");
+  });
+
+  it("komentar dengan titik koma diabaikan", async () => {
+    const { splitSqlStatements } = await import("../format");
+    const parts = splitSqlStatements("SELECT 1; -- komentar; lanjut\nSELECT 2;");
+    expect(parts).toHaveLength(2);
+  });
+
+  it("kutip balik dan kutip ganda dihormati", async () => {
+    const { splitSqlStatements } = await import("../format");
+    const parts = splitSqlStatements("SELECT `a;b`, \"c;d\" FROM t; SELECT 2");
+    expect(parts).toHaveLength(2);
+  });
+
+  it("kutip yang di-escape tidak menutup string", async () => {
+    const { splitSqlStatements } = await import("../format");
+    const parts = splitSqlStatements("SELECT 'it''s; fine'; SELECT 2;");
+    expect(parts).toHaveLength(2);
+  });
+});
+
+describe("formatSql tidak mengaktifkan SQL yang dikomentari", () => {
+  it("komentar baris dengan -- tetap komentar", async () => {
+    const { formatSql } = await import("../format");
+    const out = formatSql("UPDATE t SET a = 1 -- where id = 5");
+    expect(out).toContain("-- where id = 5");
+    expect(out).not.toMatch(/\nWHERE/i);
+  });
+
+  it("komentar # tetap komentar", async () => {
+    const { formatSql } = await import("../format");
+    const out = formatSql("DELETE FROM t # limit 1");
+    expect(out).toContain("# limit 1");
+    expect(out).not.toMatch(/\nLIMIT/);
+  });
+
+  it("komentar blok tidak diubah isinya", async () => {
+    const { formatSql } = await import("../format");
+    const out = formatSql("SELECT 1 /* select from where */");
+    expect(out).toContain("/* select from where */");
+  });
+
+  it("kata kunci asli tetap diformat", async () => {
+    const { formatSql } = await import("../format");
+    const out = formatSql("select a from t where b = 1");
+    expect(out).toMatch(/SELECT/);
+    expect(out).toMatch(/\nFROM/);
+    expect(out).toMatch(/\nWHERE/);
+  });
+});

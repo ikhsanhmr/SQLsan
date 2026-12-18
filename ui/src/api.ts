@@ -108,6 +108,7 @@ export type RowEdit = {
 
 export type TableDesign = {
   database: string;
+  renames?: { from: string; to: string }[];
   name: string;
   columns: {
     name: string;
@@ -245,11 +246,11 @@ export const api = {
     ),
 
   // query
-  runQuery: (sql: string, page: number, pageSize: number, maxRows: number, confirmed: boolean) =>
-    call<ResultSet>("db_run_query", { sql, page, pageSize, maxRows, confirmed }),
-  runScript: (script: string, confirmed: boolean) =>
-    call<ResultSet[]>("db_run_script", { script, confirmed }),
-  cancelQuery: () => call<void>("db_cancel_query"),
+  runQuery: (sql: string, page: number, pageSize: number, maxRows: number, confirmed: boolean, key?: string) =>
+    call<ResultSet>("db_run_query", { sql, page, pageSize, maxRows, confirmed, key: key ?? null }),
+  runScript: (script: string, confirmed: boolean, key?: string) =>
+    call<ResultSet[]>("db_run_script", { script, confirmed, key: key ?? null }),
+  cancelQuery: (key?: string) => call<void>("db_cancel_query", { key: key ?? null }),
 
   // edit baris
   previewEdit: (edit: RowEdit) => call<string>("db_preview_edit", { edit }),
@@ -257,20 +258,30 @@ export const api = {
   applyBatch: (edits: RowEdit[]) => call<string[]>("db_apply_batch", { edits }),
 
   // ekspor
-  exportQuery: (path: string, opts: ExportOptions) =>
-    call<{ rows: number; bytes: number; elapsed_ms: number }>("db_export", { path, opts }),
+  exportQuery: (path: string, opts: ExportOptions, overwrite = false) =>
+    call<{ rows: number; bytes: number; elapsed_ms: number }>("db_export", { path, opts, overwrite }),
 
   // desain tabel
   loadDesign: (db: string, table: string) => call<TableDesign>("db_load_design", { db, table }),
   createTable: (design: TableDesign) => call<string>("db_create_table", { design }),
+  // pratinjau: tidak mengirim DDL ke server
+  previewCreateTable: (design: TableDesign) => call<string>("db_preview_create_table", { design }),
+  previewAlterTable: (current: TableDesign, desired: TableDesign) =>
+    call<string[]>("db_preview_alter_table", { current, desired }),
   alterTable: (current: TableDesign, desired: TableDesign) =>
     call<string[]>("db_alter_table", { current, desired }),
 
+  // user & hak akses (SQL disusun backend)
+  previewCreateUser: (user: string, host: string, password: string, database: string | null) =>
+    call<string>("db_preview_create_user", { user, host, password, database }),
+  createUser: (user: string, host: string, password: string, database: string | null) =>
+    call<string>("db_create_user", { user, host, password, database }),
+
   // backup / restore / impor
-  dump: (path: string, opts: DumpOptions) =>
-    call<{ tables: number; rows: number; bytes: number; elapsed_ms: number }>("db_dump", { path, opts }),
-  restore: (path: string) =>
-    call<{ statements: number; elapsed_ms: number }>("db_restore", { path }),
+  dump: (path: string, opts: DumpOptions, overwrite = false) =>
+    call<{ tables: number; rows: number; bytes: number; elapsed_ms: number }>("db_dump", { path, opts, overwrite }),
+  restore: (path: string, confirmed: boolean) =>
+    call<{ statements: number; elapsed_ms: number }>("db_restore", { path, confirmed }),
   importCsv: (path: string, database: string, table: string, hasHeader: boolean) =>
     call<{ rows: number; elapsed_ms: number }>("db_import_csv", { path, database, table, hasHeader }),
 
@@ -286,6 +297,14 @@ export const api = {
   setVariable: (name: string, value: string, global: boolean) =>
     call<string>("db_set_variable", { name, value, global }),
   adminSql: (sql: string, confirmed: boolean) => call<void>("db_admin_sql", { sql, confirmed }),
+
+  useDatabase: (db: string) => call<void>("db_use_database", { db }),
+
+  // klasifikasi guard (satu sumber aturan dengan backend)
+  classify: (sql: string) =>
+    call<{ requires_confirmation: boolean; reasons: string[]; risky_statements: string[] }>("db_classify_sql", {
+      sql,
+    }),
 
   // explain
   explain: (sql: string) => call<{ kind: string; body: string }>("db_explain", { sql }),

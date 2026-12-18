@@ -14,6 +14,7 @@ pub mod explain;
 pub mod export;
 pub mod guard;
 pub mod introspect;
+pub mod output;
 pub mod query;
 pub mod schedule;
 pub mod session;

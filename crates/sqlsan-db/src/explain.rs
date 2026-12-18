@@ -24,7 +24,21 @@ pub struct QueryTiming {
 
 /// Rencana eksekusi dalam JSON (didukung MySQL 8 dan MariaDB 10.x).
 pub async fn explain(session: &Session, sql: &str) -> DbResult<ExplainResult> {
+    // #38: EXPLAIN pun harus tunduk guard. Tanpa ini, "SELECT 1; DROP TABLE t"
+    // dikirim ke server lewat pool admin tanpa read-only, tanpa konfirmasi.
     let body = trim_trailing_semicolon(sql);
+    crate::guard::enforce_read_only(&session.cfg, body)?;
+    crate::guard::enforce_confirmation(body, false)?;
+    if !crate::guard::is_read_statement(body) {
+        return Err(crate::error::DbError::Denied(
+            "EXPLAIN only accepts read statements (SELECT/SHOW/...)".to_string(),
+        ));
+    }
+    if crate::sqltext::split_statements(body).len() > 1 || body.contains(';') {
+        return Err(crate::error::DbError::Denied(
+            "EXPLAIN accepts a single statement only".to_string(),
+        ));
+    }
     let rs = session
         .fetch_admin(&format!("EXPLAIN FORMAT=JSON {}", body), 50)
         .await?;
@@ -48,9 +62,9 @@ pub async fn analyze(session: &Session, sql: &str, confirmed: bool) -> DbResult<
     // dengan jalur eksekusi wajib berlaku di sini.
     crate::guard::enforce_read_only(&session.cfg, body)?;
     crate::guard::enforce_confirmation(body, confirmed)?;
-    if session.is_mariadb() && !crate::guard::is_read_statement(body) {
+    if !crate::guard::is_read_statement(body) {
         return Err(crate::error::DbError::Denied(
-            "ANALYZE on MariaDB executes the statement, so only read statements (SELECT/SHOW/...) are allowed here. Run the statement in the editor with confirmation instead."
+            "ANALYZE/EXPLAIN ANALYZE can execute the statement (MariaDB runs it, MySQL runs it for supported statements), so only read statements (SELECT/SHOW/...) are allowed here. Run the statement in the editor with confirmation instead."
                 .to_string(),
         ));
     }
@@ -100,6 +114,7 @@ pub async fn profile(
         session,
         sql,
         &crate::query::QueryOptions {
+            key: String::new(),
             page: 1,
             page_size: 0,
             max_rows,

@@ -1,0 +1,48 @@
+// S9: ekspor tidak boleh memakai tabel dari pohon objek.
+// S6: hasil lama harus ditandai basi saat query gagal.
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { describe, expect, it } from "vitest";
+
+import { ResultGrid } from "../grid";
+import type { ResultSet } from "../api";
+
+const main = readFileSync(resolve(__dirname, "../main.ts"), "utf8");
+
+describe("ekspor memakai tabel hasil query", () => {
+  it("tidak ada fallback ke tabel yang dipilih di pohon", () => {
+    expect(main).not.toMatch(/grid\.currentTable\(\)\s*\|\|\s*state\.currentTable/);
+  });
+
+  it("ekspor INSERT ditolak bila hasil bukan dari satu tabel", () => {
+    expect(main).toMatch(/SQL INSERT export needs a result from a single table/);
+  });
+});
+
+describe("hasil basi", () => {
+  it("markStale mengosongkan grid dan memberi alasan", () => {
+    const grid = new ResultGrid({ onPage: () => {}, getEditable: () => false, keyColumns: async () => [] });
+    document.body.append(grid.root);
+    const rs = {
+      columns: [{ name: "id", type_name: "INT", nullable: false, table: "", org_table: "" }],
+      rows: [[{ t: "int", v: 1 }]],
+      rows_affected: 0,
+      last_insert_id: 0,
+      elapsed_ms: 1,
+      truncated: false,
+      sql: "SELECT 1",
+      database: "db",
+    } as unknown as ResultSet;
+    grid.setResult(rs);
+    expect(document.querySelectorAll(".grid-row:not(.head-row)").length).toBeGreaterThan(0);
+    grid.markStale("last query failed");
+    expect(document.querySelectorAll(".grid-row:not(.head-row)").length).toBe(0);
+    expect(document.querySelector(".grid-status")?.textContent).toContain("last query failed");
+    expect(grid.currentSql()).toBe("");
+  });
+
+  it("main.ts menandai basi pada kedua jalur galat", () => {
+    const hits = main.match(/grid\.markStale\(/g) ?? [];
+    expect(hits.length).toBeGreaterThanOrEqual(2);
+  });
+});

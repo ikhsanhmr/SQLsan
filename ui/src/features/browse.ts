@@ -26,16 +26,17 @@ export function renderTree(host: HTMLElement, databases: string[], actions: Brow
     return;
   }
   for (const db of databases) {
-    const wrap = el("div", { class: "tree-db" });
+    const wrap = el("div", { class: "tree-db", role: "treeitem", "aria-expanded": "false" });
     const caret = el("span", { class: "caret", text: "▸" });
-    const header = el("div", { class: "tree-row db" }, [caret, el("span", { text: db })]);
-    const body = el("div", { class: "tree-body" });
+    const header = el("div", { class: "tree-row db", tabindex: "0" }, [caret, el("span", { text: db })]);
+    const body = el("div", { class: "tree-body", role: "group" });
     body.style.display = "none";
     let loaded = false;
     header.onclick = async () => {
       const open = body.style.display !== "none";
       body.style.display = open ? "none" : "block";
       caret.textContent = open ? "▸" : "▾";
+      wrap.setAttribute("aria-expanded", String(!open));
       if (loaded || open) return;
       loaded = true;
       body.append(el("p", { class: "hint", text: "Loading objects…" }));
@@ -48,7 +49,7 @@ export function renderTree(host: HTMLElement, databases: string[], actions: Brow
           const sec = el("div", { class: "tree-section" });
           sec.append(el("div", { class: "tree-row section", text: `${s.label} (${items.length})` }));
           for (const it of items) {
-            const rowEl = el("div", { class: "tree-row item" });
+            const rowEl = el("div", { class: "tree-row item", role: "treeitem", tabindex: "0" });
             rowEl.append(el("span", { class: "obj", text: it.name }));
             if (it.row_estimate !== null && it.kind === "table") {
               rowEl.append(el("span", { class: "hint", text: ` ~${it.row_estimate}` }));
@@ -56,6 +57,9 @@ export function renderTree(host: HTMLElement, databases: string[], actions: Brow
             rowEl.onclick = () => {
               if (s.kind === "table" || s.kind === "view") actions.openTable(db, it.name);
               else actions.showDdl(db, it.name, s.kind);
+            };
+            rowEl.onkeydown = (ev) => {
+              if (ev.key === "Enter") rowEl.click();
             };
             rowEl.oncontextmenu = (ev) => {
               ev.preventDefault();
@@ -69,6 +73,12 @@ export function renderTree(host: HTMLElement, databases: string[], actions: Brow
       } catch (e) {
         body.innerHTML = "";
         body.append(el("p", { class: "danger", text: `Failed to load objects: ${String(e)}` }));
+      }
+    };
+    header.onkeydown = (ev) => {
+      if (ev.key === "Enter" || ev.key === " ") {
+        ev.preventDefault();
+        header.click();
       }
     };
     wrap.append(header, body);

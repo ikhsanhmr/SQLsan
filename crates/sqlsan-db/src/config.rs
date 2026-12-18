@@ -1,20 +1,15 @@
 use serde::{Deserialize, Serialize};
 
 /// Mode SSL, sepadan dengan MySQL `--ssl-mode`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SslMode {
     Disabled,
+    #[default]
     Preferred,
     Required,
     VerifyCa,
     VerifyIdentity,
-}
-
-impl Default for SslMode {
-    fn default() -> Self {
-        SslMode::Preferred
-    }
 }
 
 impl SslMode {

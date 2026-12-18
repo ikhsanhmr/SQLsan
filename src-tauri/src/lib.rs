@@ -12,7 +12,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use sqlsan_db::config::ConnectionConfig;
 use sqlsan_db::value::ResultSet;
-use sqlsan_db::{admin, builder, ddl, dump, edit, explain, export, introspect, query, schedule, store, sync, Session};
+use sqlsan_db::{admin, builder, ddl, dump, edit, explain, export, introspect, output, query, schedule, store, sync, Session};
 use tauri::State;
 use tokio::sync::Mutex;
 
@@ -34,6 +34,21 @@ impl AppState {
         AppState {
             session: Mutex::new(None),
             data_dir,
+        }
+    }
+
+    /// Id koneksi yang sedang dipakai sesi aktif (kalau ada).
+    async fn current_connection_id(&self) -> Option<String> {
+        // tokio::sync::Mutex: lock() mengembalikan future, bukan Result.
+        let guard = self.session.lock().await;
+        guard.as_ref().map(|s| s.cfg.id.clone())
+    }
+
+    /// Tutup sesi aktif; koneksi berikutnya memakai setelan yang baru disimpan.
+    async fn disconnect(&self) {
+        let sesi = { self.session.lock().await.take() };
+        if let Some(s) = sesi {
+            s.close().await;
         }
     }
 
@@ -308,6 +323,13 @@ async fn app_save_connection(
         None => list.push(cfg.clone()),
     }
     state.save_connections(&list)?;
+    // F23: kalau koneksi ini sedang tersambung, setelan baru (mis. read_only) belum
+    // berlaku di sesi yang berjalan. Putuskan sesi supaya pengguna menyambung ulang
+    // dan tidak mengira mode read-only sudah aktif.
+    let aktif = state.current_connection_id().await;
+    if aktif.as_deref() == Some(cfg.id.as_str()) {
+        state.disconnect().await;
+    }
     Ok(cfg.id)
 }
 
@@ -525,11 +547,17 @@ async fn db_run_query(
     page_size: u32,
     max_rows: u32,
     confirmed: bool,
+    key: Option<String>,
 ) -> CmdResult<ResultSet> {
     state
         .with_session(|s| async move {
             let s = s.as_ref();
-            let opts = query::QueryOptions { page, page_size, max_rows };
+            let opts = query::QueryOptions {
+                page,
+                page_size,
+                max_rows,
+                key: key.unwrap_or_default(),
+            };
             query::run(s, &sql, &opts, confirmed).await.map_err(err)
         })
         .await
@@ -540,11 +568,16 @@ async fn db_run_script(
     state: State<'_, Arc<AppState>>,
     script: String,
     confirmed: bool,
+    key: Option<String>,
 ) -> CmdResult<Vec<ResultSet>> {
     state
         .with_session(|s| async move {
             let s = s.as_ref();
-            query::run_all(s, &script, &query::QueryOptions::default(), confirmed)
+            let opts = query::QueryOptions {
+                key: key.unwrap_or_default(),
+                ..Default::default()
+            };
+            query::run_all(s, &script, &opts, confirmed)
                 .await
                 .map_err(err)
         })
@@ -552,11 +585,15 @@ async fn db_run_script(
 }
 
 #[tauri::command]
-async fn db_cancel_query(state: State<'_, Arc<AppState>>) -> CmdResult<()> {
+async fn db_cancel_query(
+    state: State<'_, Arc<AppState>>,
+    key: Option<String>,
+) -> CmdResult<()> {
     state
         .with_session(|s| async move {
             let s = s.as_ref();
-            s.cancel().await.map_err(err)
+            // Hanya query milik tab yang meminta; tab lain tidak tersentuh.
+            s.cancel_key(&key.unwrap_or_default()).await.map_err(err)
         })
         .await
 }
@@ -591,6 +628,24 @@ async fn db_apply_batch(
         .await
 }
 
+/// Ganti database aktif pada sesi (menjalankan USE di koneksi kerja).
+#[tauri::command]
+async fn db_use_database(state: State<'_, Arc<AppState>>, db: String) -> CmdResult<()> {
+    state
+        .with_session(move |s| async move {
+            let s = s.as_ref();
+            s.use_database(&db).await.map_err(err)
+        })
+        .await
+}
+
+/// Klasifikasi pernyataan menurut guard yang sama dengan jalur eksekusi,
+/// supaya UI tidak punya aturan konfirmasi sendiri.
+#[tauri::command]
+async fn db_classify_sql(sql: String) -> CmdResult<sqlsan_db::guard::SafetyVerdict> {
+    Ok(sqlsan_db::guard::classify(&sql))
+}
+
 // ---------------------------------------------------------------- ekspor
 
 #[tauri::command]
@@ -598,14 +653,16 @@ async fn db_export(
     state: State<'_, Arc<AppState>>,
     path: String,
     opts: export::ExportOptions,
+    overwrite: bool,
 ) -> CmdResult<export::ExportStats> {
     state
-        .with_session(|s| async move {
+        .with_session(move |s| async move {
             let s = s.as_ref();
-            use std::io::Write;
-            let mut file = std::io::BufWriter::new(std::fs::File::create(&path).map_err(err)?);
-            let stats = export::export(s, &opts, &mut file, &mut |_| {}).await.map_err(err)?;
-            file.flush().map_err(err)?;
+            let mut out = output::OutputFile::create(&path, overwrite)?;
+            let stats = export::export(s, &opts, out.writer(), &mut |_| {})
+                .await
+                .map_err(err)?;
+            out.commit()?;
             Ok(stats)
         })
         .await
@@ -651,6 +708,49 @@ async fn db_alter_table(
         .await
 }
 
+/// Pratinjau DDL: hanya menyusun SQL, tidak mengirim apa pun ke server.
+#[tauri::command]
+async fn db_preview_create_table(design: ddl::TableDesign) -> CmdResult<String> {
+    ddl::preview_create_table(&design).map_err(err)
+}
+
+#[tauri::command]
+async fn db_preview_alter_table(
+    current: ddl::TableDesign,
+    desired: ddl::TableDesign,
+) -> CmdResult<Vec<String>> {
+    ddl::preview_alter(&current, &desired).map_err(err)
+}
+
+/// SQL CREATE USER yang disusun backend (dipakai dialog untuk pratinjau).
+#[tauri::command]
+fn db_preview_create_user(
+    user: String,
+    host: String,
+    password: String,
+    database: Option<String>,
+) -> String {
+    admin::create_user_sql(&user, &host, &password, database.as_deref())
+}
+
+#[tauri::command]
+async fn db_create_user(
+    state: State<'_, Arc<AppState>>,
+    user: String,
+    host: String,
+    password: String,
+    database: Option<String>,
+) -> CmdResult<String> {
+    state
+        .with_session(move |s| async move {
+            let s = s.as_ref();
+            admin::create_user(s, &user, &host, &password, database.as_deref())
+                .await
+                .map_err(err)
+        })
+        .await
+}
+
 // ---------------------------------------------------------------- backup
 
 #[tauri::command]
@@ -658,27 +758,35 @@ async fn db_dump(
     state: State<'_, Arc<AppState>>,
     path: String,
     opts: dump::DumpOptions,
+    overwrite: bool,
 ) -> CmdResult<dump::DumpStats> {
     state
-        .with_session(|s| async move {
+        .with_session(move |s| async move {
             let s = s.as_ref();
-            use std::io::Write;
-            let mut file = std::io::BufWriter::new(std::fs::File::create(&path).map_err(err)?);
-            let stats = dump::dump(s, &opts, &mut file, &mut |_, _, _| {}).await.map_err(err)?;
-            file.flush().map_err(err)?;
+            let mut out = output::OutputFile::create(&path, overwrite)?;
+            let stats = dump::dump(s, &opts, out.writer(), &mut |_, _, _| {})
+                .await
+                .map_err(err)?;
+            out.commit()?;
             Ok(stats)
         })
         .await
 }
 
 #[tauri::command]
-async fn db_restore(state: State<'_, Arc<AppState>>, path: String) -> CmdResult<dump::RestoreStats> {
+async fn db_restore(
+    state: State<'_, Arc<AppState>>,
+    path: String,
+    confirmed: bool,
+) -> CmdResult<dump::RestoreStats> {
     state
         .with_session(|s| async move {
             let s = s.as_ref();
             let file = std::fs::File::open(&path).map_err(err)?;
             let mut reader = std::io::BufReader::new(file);
-            dump::restore(s, &mut reader, &mut |_, _| {}).await.map_err(err)
+            dump::restore(s, &mut reader, confirmed, &mut |_, _| {})
+                .await
+                .map_err(err)
         })
         .await
 }
@@ -952,32 +1060,51 @@ async fn run_job(state: &AppState, id: &str) -> CmdResult<String> {
         .find(|j| j.id == id)
         .cloned()
         .ok_or_else(|| format!("Schedule {} not found", id))?;
-    let cfg = state
-        .load_connections()?
-        .into_iter()
-        .find(|c| c.id == job.connection_id)
-        .ok_or_else(|| "The connection for this schedule is missing".to_string())?;
-    let pw = credential::get(&cfg.id)?;
-    let session = Session::connect(&cfg, &pw).await.map_err(err)?;
-    let file_path = schedule::unique_path(&job.output_dir, &job.file_name(chrono::Utc::now())).map_err(err)?;
-    let mut opts = dump::DumpOptions::new(&job.database);
-    opts.include_data = job.include_data;
-    let mut file = std::io::BufWriter::new(std::fs::File::create(&file_path).map_err(err)?);
-    let result = dump::dump(&session, &opts, &mut file, &mut |_, _, _| {}).await;
-    use std::io::Write;
-    let _ = file.flush();
-    let (msg, status) = match result {
-        Ok(st) => (
-            format!("ok: {} rows -> {}", st.rows, file_path.display()),
-            "ok".to_string(),
-        ),
+
+    // S16: SETIAP kegagalan (termasuk sebelum dump dimulai: koneksi hilang,
+    // kredensial gagal, folder tujuan tidak bisa dibuat) harus tercatat, supaya
+    // penjadwal tidak mengulanginya diam-diam tanpa jejak.
+    let outcome = perform_backup(&job, state).await;
+    let (msg, status) = match &outcome {
+        Ok((msg, _)) => (msg.clone(), "ok".to_string()),
         Err(e) => (format!("failed: {}", e), "failed".to_string()),
     };
     if let Some(j) = store.jobs.iter_mut().find(|j| j.id == id) {
         schedule::record_run(j, chrono::Utc::now(), &status);
     }
     store.save(&path).map_err(err)?;
-    Ok(msg)
+    match outcome {
+        Ok((msg, _)) => Ok(msg),
+        Err(e) => Err(e),
+    }
+}
+
+/// Jalankan satu backup; semua kegagalan dikembalikan sebagai pesan, bukan `?`.
+async fn perform_backup(job: &schedule::BackupJob, state: &AppState) -> Result<(String, ()), String> {
+    let cfg = state
+        .load_connections()
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .find(|c| c.id == job.connection_id)
+        .ok_or_else(|| "the connection for this schedule is missing".to_string())?;
+    let pw = credential::get(&cfg.id).map_err(|e| e.to_string())?;
+    let session = Session::connect(&cfg, &pw)
+        .await
+        .map_err(|e| e.to_string())?;
+    let file_path = schedule::unique_path(&job.output_dir, &job.file_name(chrono::Utc::now()))
+        .map_err(|e| e.to_string())?;
+    let mut opts = dump::DumpOptions::new(&job.database);
+    opts.include_data = job.include_data;
+    let mut out = output::OutputFile::create(&file_path.display().to_string(), false)
+        .map_err(|e| e.to_string())?;
+    let result = dump::dump(&session, &opts, out.writer(), &mut |_, _, _| {}).await;
+    match result {
+        Ok(st) => {
+            out.commit().map_err(|e| e.to_string())?;
+            Ok((format!("ok: {} rows -> {}", st.rows, file_path.display()), ()))
+        }
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 #[tauri::command]
@@ -990,10 +1117,12 @@ async fn app_run_backup_job(state: State<'_, Arc<AppState>>, id: String) -> CmdR
 pub fn run() {
     let state = Arc::new(AppState::new());
     let scheduler_state = state.clone();
-    tauri::Builder::default()
+    let result = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
+        // Tombol salin sel di grid memakai clipboard.
+        .plugin(tauri_plugin_clipboard_manager::init())
         .manage(state)
         .setup(move |_app| {
             tauri::async_runtime::spawn(async move {
@@ -1039,10 +1168,14 @@ pub fn run() {
             db_preview_edit,
             db_apply_edit,
             db_apply_batch,
+            db_preview_create_user,
+            db_create_user,
             db_export,
             db_load_design,
             db_create_table,
             db_alter_table,
+            db_preview_create_table,
+            db_preview_alter_table,
             db_dump,
             db_restore,
             db_import_csv,
@@ -1054,6 +1187,8 @@ pub fn run() {
             db_set_variable,
             db_admin_sql,
             db_explain,
+            db_classify_sql,
+            db_use_database,
             db_analyze,
             db_profile,
             db_build_query,
@@ -1062,6 +1197,19 @@ pub fn run() {
             db_compare_data,
             db_apply_sync_script
         ])
-        .run(tauri::generate_context!())
-        .expect("failed to run SQLsan");
+        .run(tauri::generate_context!());
+
+    // Jangan panic: dengan panic=abort pengguna tidak melihat pesan apa pun.
+    // Tulis alasannya ke berkas log di samping konfigurasi, lalu keluar dengan kode != 0.
+    if let Err(e) = result {
+        let dir = data_dir();
+        let _ = std::fs::create_dir_all(&dir);
+        let log = dir.join("startup-error.log");
+        let msg = format!("SQLsan failed to start: {}\n\n{}", e, e);
+        let _ = std::fs::write(&log, &msg);
+        eprintln!("{}", msg);
+        eprintln!("Detail ditulis ke {}", log.display());
+        eprintln!("Jika ini mesin Windows, pastikan WebView2 Runtime terpasang.");
+        std::process::exit(1);
+    }
 }

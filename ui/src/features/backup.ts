@@ -1,7 +1,7 @@
 // Backup (SQL dump), restore, impor CSV — semuanya dengan pilihan file.
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { api, type DatabaseInfo } from "../api";
-import { el, errorModal, modal, toast } from "../dialogs";
+import { confirmDialog, el, errorModal, modal, toast } from "../dialogs";
 
 function dbSelect(databases: DatabaseInfo[]): HTMLSelectElement {
   const sel = el("select") as HTMLSelectElement;
@@ -45,15 +45,23 @@ export function dumpDialog(databases: DatabaseInfo[]) {
             filters: [{ name: "SQL", extensions: ["sql"] }],
           });
           if (!path) return;
+          const opts = {
+            database: db.value,
+            tables: [],
+            include_create: withCreate.checked,
+            include_data: withData.checked,
+            include_triggers: withTriggers.checked,
+            row_batch: Number(batch.value) || 200,
+          };
           try {
-            const st = await api.dump(path, {
-              database: db.value,
-              tables: [],
-              include_create: withCreate.checked,
-              include_data: withData.checked,
-              include_triggers: withTriggers.checked,
-              row_batch: Number(batch.value) || 200,
-            });
+            let st;
+            try {
+              st = await api.dump(path, opts, false);
+            } catch (e) {
+              if (!String(e).includes("already exists")) throw e;
+              if (!(await confirmDialog("File already exists", `Overwrite ${path}?`, true))) return;
+              st = await api.dump(path, opts, true);
+            }
             toast(`Backup finished: ${st.tables} objects, ${st.rows} rows, ${(st.bytes / 1024).toFixed(1)} KB.`);
           } catch (e) {
             errorModal("Backup failed", e);
@@ -82,8 +90,16 @@ export function restoreDialog(onDone: () => void) {
         onClick: async () => {
           const path = await open({ multiple: false, filters: [{ name: "SQL", extensions: ["sql"] }] });
           if (!path || Array.isArray(path)) return;
+          // Restore menjalankan DDL/DML dari berkas: konfirmasi dulu, lalu teruskan
+          // flag itu ke backend (guard tetap memeriksa per pernyataan).
+          const ok = await confirmDialog(
+            "Run this script?",
+            `The file will be executed on the current connection.\n\n${path}\n\nStatements in it can drop or overwrite data.`,
+            true,
+          );
+          if (!ok) return false;
           try {
-            const st = await api.restore(path);
+            const st = await api.restore(path, true);
             toast(`Restore finished: ${st.statements} statements, ${st.elapsed_ms} ms.`);
             onDone();
           } catch (e) {

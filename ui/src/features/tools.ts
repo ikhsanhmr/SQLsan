@@ -1,7 +1,7 @@
 // Alat tahap 2 & 3: EXPLAIN/profiler, query builder, ER diagram, sinkronisasi, backup terjadwal.
 import { save } from "@tauri-apps/plugin-dialog";
 import { api, type BackupJob, type DatabaseInfo, type QuerySpec, type SchemaDiff } from "../api";
-import { confirmDialog, el, errorModal, modal, toast } from "../dialogs";
+import { confirmDialog, describeError, el, errorModal, modal, toast } from "../dialogs";
 import { buildErd, erdSize, needsConfirmation } from "../lib";
 
 export async function explainDialog(sql: string) {
@@ -14,8 +14,15 @@ export async function explainDialog(sql: string) {
       // ANALYZE dan profile MENJALANKAN pernyataannya; guard yang sama dengan
       // eksekusi biasa berlaku, jadi minta konfirmasi lebih dulu di klien.
       let confirmed = false;
-      const reasons = needsConfirmation(sql);
-      if (mode !== "explain" && reasons.length) {
+      let reasons: string[] = [];
+      try {
+        const v = await api.classify(sql);
+        reasons = v.requires_confirmation ? v.reasons : [];
+      } catch {
+        reasons = needsConfirmation(sql);
+      }
+      // Konfirmasi berlaku untuk ketiga mode, termasuk EXPLAIN.
+      if (reasons.length) {
         confirmed = await confirmDialog("Confirm destructive statement", reasons.join("\n") + "\n\n" + sql, true);
         if (!confirmed) {
           pre.textContent = "Cancelled.";
@@ -32,7 +39,7 @@ export async function explainDialog(sql: string) {
         timing.textContent = mode === "explain" ? "EXPLAIN FORMAT=JSON" : "EXPLAIN ANALYZE";
       }
     } catch (e) {
-      pre.textContent = String(e);
+      pre.textContent = describeError(e);
     }
   };
   void load("explain");

@@ -64,6 +64,22 @@ pub async fn grants(session: &Session, user: &str, host: &str) -> DbResult<Vec<S
 }
 
 /// SQL untuk membuat user. Password tidak pernah ditulis ke log.
+/// Buat user lewat jalur resmi: SQL disusun backend (quote_string), bukan UI.
+pub async fn create_user(
+    session: &Session,
+    user: &str,
+    host: &str,
+    password: &str,
+    database: Option<&str>,
+) -> DbResult<String> {
+    let sql = create_user_sql(user, host, password, database);
+    crate::guard::enforce_read_only(&session.cfg, &sql)?;
+    for stmt in crate::sqltext::split_statements(&sql) {
+        session.exec_admin(&stmt).await?;
+    }
+    Ok(sql)
+}
+
 pub fn create_user_sql(user: &str, host: &str, password: &str, database: Option<&str>) -> String {
     let mut s = format!(
         "CREATE USER {}@{} IDENTIFIED BY {};",
@@ -92,7 +108,11 @@ pub async fn process_list(session: &Session) -> DbResult<Vec<ProcessInfo>> {
             host: r.get(2).map(|c| c.to_display()).unwrap_or_default(),
             db: r.get(3).map(|c| c.to_display()).unwrap_or_default(),
             command: r.get(4).map(|c| c.to_display()).unwrap_or_default(),
-            time_secs: r.get(5).and_then(|c| c.as_text()).and_then(|s| s.parse().ok()).unwrap_or(0),
+            time_secs: r
+                .get(5)
+                .and_then(|c| c.as_text())
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(0),
             state: r.get(6).map(|c| c.to_display()).unwrap_or_default(),
             info: r.get(7).map(|c| c.to_display()).unwrap_or_default(),
         });
@@ -100,7 +120,24 @@ pub async fn process_list(session: &Session) -> DbResult<Vec<ProcessInfo>> {
     Ok(out)
 }
 
+/// Hentikan sesi lain lewat KILL.
+///
+/// Menolak membunuh koneksi milik sesi ini sendiri: untuk query yang sedang
+/// berjalan, jalur yang benar adalah pembatalan (Session::cancel), bukan KILL.
 pub async fn kill_process(session: &Session, id: u64) -> DbResult<()> {
+    if session.cfg.read_only {
+        return Err(DbError::Denied(
+            "connection is read-only; KILL is not allowed here".to_string(),
+        ));
+    }
+    if let Some(own) = session.current_query() {
+        if own == id {
+            return Err(DbError::Denied(
+                "that is this session's own connection; use Cancel query instead of KILL"
+                    .to_string(),
+            ));
+        }
+    }
     session.exec_admin(&format!("KILL {}", id)).await?;
     Ok(())
 }
@@ -158,6 +195,8 @@ pub async fn set_variable(
     global: bool,
 ) -> DbResult<String> {
     let sql = set_variable_sql(name, value, global)?;
+    // Jalur admin pun harus tunduk pada mode read-only.
+    crate::guard::enforce_read_only(&session.cfg, &sql)?;
     session.exec_admin(&sql).await?;
     Ok(sql)
 }

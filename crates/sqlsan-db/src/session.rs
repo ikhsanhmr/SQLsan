@@ -47,7 +47,9 @@ pub struct Session {
     work: MySqlPool,
     info: ServerInfo,
     secret: Arc<String>,
-    current_query_id: Arc<Mutex<Option<u64>>>,
+    current_query_id: Arc<Mutex<std::collections::HashMap<String, u64>>>,
+    /// Database aktif (hasil USE terakhir) yang dipakai setiap koneksi baru.
+    active_db: Arc<Mutex<String>>,
     tunnel: Option<TunnelHandle>,
 }
 
@@ -56,7 +58,12 @@ impl Session {
         cfg.validate()?;
         let (host, port, tunnel) = match &cfg.ssh {
             Some(ssh) => {
-                let t = start_ssh_tunnel(ssh)?;
+                // start_ssh_tunnel menunggu port lokal dengan sleep; jalankan di
+                // thread blocking supaya worker tokio tidak tertahan sampai 15 detik.
+                let ssh = ssh.clone();
+                let t = tokio::task::spawn_blocking(move || start_ssh_tunnel(&ssh))
+                    .await
+                    .map_err(|e| DbError::Msg(format!("SSH tunnel task failed: {}", e)))??;
                 let p = t.local_port;
                 ("127.0.0.1".to_string(), p, Some(t))
             }
@@ -69,8 +76,9 @@ impl Session {
             .acquire_timeout(timeout)
             .connect_with(opts.clone())
             .await?;
+        let active_db = Arc::new(Mutex::new(cfg.default_database.clone()));
         let work = MySqlPoolOptions::new()
-            .max_connections(1)
+            .max_connections(4)
             .acquire_timeout(timeout)
             .connect_with(opts)
             .await?;
@@ -81,9 +89,16 @@ impl Session {
             work,
             info,
             secret: Arc::new(password.to_string()),
-            current_query_id: Arc::new(Mutex::new(None)),
+            current_query_id: Arc::new(Mutex::new(std::collections::HashMap::new())),
+            active_db,
             tunnel,
         })
+    }
+
+    /// Tutup pool dan tunnel. Dipakai saat koneksi diputus atau setelan berubah.
+    pub async fn close(&self) {
+        self.work.close().await;
+        self.admin.close().await;
     }
 
     pub fn info(&self) -> &ServerInfo {
@@ -104,33 +119,85 @@ impl Session {
     }
 
     pub async fn admin_conn(&self) -> DbResult<PoolConnection<MySql>> {
-        Ok(self.admin.acquire().await?)
+        let mut conn = self.admin.acquire().await?;
+        self.enforce_read_only_on(&mut conn).await?;
+        Ok(conn)
+    }
+
+    /// Penegakan read-only di sisi server untuk koneksi apa pun (work, admin,
+    /// maupun koneksi tunggal). Guard di Rust bisa punya celah; server tidak.
+    async fn enforce_read_only_on(&self, conn: &mut sqlx::MySqlConnection) -> DbResult<()> {
+        // #39: pengutipan literal kita memakai asumsi backslash = escape.
+        sqlx::raw_sql(
+            "SET SESSION sql_mode = REPLACE(@@SESSION.sql_mode, 'NO_BACKSLASH_ESCAPES', '')",
+        )
+        .execute(&mut *conn)
+        .await?;
+        // N10: koneksi idle yang dibuat sebelum ganti database tetap harus
+        // memakai database aktif yang sekarang.
+        let db = self.active_db.lock().map(|g| g.clone()).unwrap_or_default();
+        if !db.is_empty() {
+            let sql = format!("USE {}", crate::sqltext::quote_ident(&db));
+            sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+                .execute(&mut *conn)
+                .await?;
+        }
+        if self.cfg.read_only {
+            sqlx::raw_sql("SET SESSION TRANSACTION READ ONLY")
+                .execute(&mut *conn)
+                .await?;
+        }
+        Ok(())
     }
 
     pub async fn work_conn(&self) -> DbResult<PoolConnection<MySql>> {
-        Ok(self.work.acquire().await?)
+        let mut conn = self.work.acquire().await?;
+        self.enforce_read_only_on(&mut conn).await?;
+        Ok(conn)
     }
 
-    pub fn set_current_query(&self, id: Option<u64>) {
+    /// Catat id koneksi untuk sebuah kunci (biasanya id tab editor). Setiap tab
+    /// punya slot sendiri supaya Cancel di satu tab tidak membunuh query tab lain.
+    pub fn set_current_query(&self, key: &str, id: Option<u64>) {
         if let Ok(mut g) = self.current_query_id.lock() {
-            *g = id;
+            match id {
+                Some(v) => {
+                    g.insert(key.to_string(), v);
+                }
+                None => {
+                    g.remove(key);
+                }
+            }
         }
     }
 
     pub fn current_query(&self) -> Option<u64> {
-        self.current_query_id.lock().ok().and_then(|g| *g)
+        self.current_query_for("")
+    }
+
+    pub fn current_query_for(&self, key: &str) -> Option<u64> {
+        self.current_query_id
+            .lock()
+            .ok()
+            .and_then(|g| g.get(key).copied())
     }
 
     /// Batalkan query yang sedang berjalan di koneksi kerja (`KILL QUERY`).
     /// MySQL/MariaDB tidak punya pembatalan di level protokol, jadi dipakai
     /// koneksi kedua untuk membunuh query tersebut.
     pub async fn cancel(&self) -> DbResult<()> {
-        let id = match self.current_query() {
+        self.cancel_key("").await
+    }
+
+    /// Batalkan query milik satu tab saja.
+    pub async fn cancel_key(&self, key: &str) -> DbResult<()> {
+        let id = match self.current_query_for(key) {
             Some(id) => id,
             None => {
-                return Err(DbError::Msg(
-                    "no query is running to cancel".into(),
-                ))
+                return Err(DbError::Msg(format!(
+                    "no query is running in this tab to cancel (key {})",
+                    if key.is_empty() { "-" } else { key }
+                )))
             }
         };
         let mut conn = self.connect_single().await?;
@@ -154,7 +221,8 @@ impl Session {
             self.cfg.port
         };
         let opts = build_options(&self.cfg, &host, port, &self.secret)?;
-        let conn = sqlx::mysql::MySqlConnection::connect_with(&opts).await?;
+        let mut conn = sqlx::mysql::MySqlConnection::connect_with(&opts).await?;
+        self.enforce_read_only_on(&mut conn).await?;
         Ok(conn)
     }
 
@@ -162,10 +230,16 @@ impl Session {
         if db.is_empty() {
             return Ok(());
         }
+        if let Ok(mut g) = self.active_db.lock() {
+            *g = db.to_string();
+        }
         let mut conn = self.work_conn().await?;
-        sqlx::raw_sql(sqlx::AssertSqlSafe(format!("USE {}", crate::sqltext::quote_ident(db))))
-            .execute(&mut *conn)
-            .await?;
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "USE {}",
+            crate::sqltext::quote_ident(db)
+        )))
+        .execute(&mut *conn)
+        .await?;
         Ok(())
     }
 
@@ -177,7 +251,9 @@ impl Session {
 
     pub async fn exec_admin(&self, sql: &str) -> DbResult<u64> {
         let mut conn = self.admin_conn().await?;
-        let res = sqlx::raw_sql(sqlx::AssertSqlSafe(sql)).execute(&mut *conn).await?;
+        let res = sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+            .execute(&mut *conn)
+            .await?;
         Ok(res.rows_affected())
     }
 }
@@ -194,6 +270,9 @@ fn build_options(
         .username(&cfg.user)
         .password(password)
         .ssl_mode(cfg.ssl_mode.to_sqlx())
+        // B6: charset koneksi utf8mb4 supaya server mengonversi kolom latin1/gbk
+        // ke UTF-8 saat dikirim (bukan dikirim sebagai byte mentah).
+        .charset("utf8mb4")
         .statement_cache_capacity(32);
     if !cfg.default_database.is_empty() {
         o = o.database(&cfg.default_database);
@@ -206,11 +285,7 @@ fn build_options(
     Ok(o)
 }
 
-async fn read_server_info(
-    pool: &MySqlPool,
-    host: String,
-    port: u16,
-) -> DbResult<ServerInfo> {
+async fn read_server_info(pool: &MySqlPool, host: String, port: u16) -> DbResult<ServerInfo> {
     let row = sqlx::query(
         "SELECT VERSION() AS v, @@version_comment AS c, @@lower_case_table_names AS l, \
          @@character_set_server AS s",
@@ -235,4 +310,45 @@ async fn read_server_info(
         effective_host: host,
         effective_port: port,
     })
+}
+
+#[cfg(test)]
+mod worker_tests {
+    use super::*;
+    use crate::config::SshConfig;
+    use std::time::{Duration, Instant};
+
+    /// Tunnel SSH menunggu port dengan sleep; itu harus berjalan di thread blocking,
+    /// bukan di worker tokio. Dengan worker_threads = 1, ticker hanya bisa berjalan
+    /// kalau worker tidak tertahan.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn connect_ssh_tidak_menahan_worker() {
+        let mut cfg = ConnectionConfig::new("tunnel", "127.0.0.1", 3306, "u");
+        cfg.ssh = Some(SshConfig {
+            host: "127.0.0.1".into(),
+            port: 65022,
+            user: "nobody".into(),
+            private_key_path: "/nonexistent/sqlsan_test_key".into(),
+            remote_host: "127.0.0.1".into(),
+            remote_port: 3306,
+            local_port: 0,
+        });
+        let fut = Session::connect(&cfg, "x");
+        tokio::pin!(fut);
+        let start = Instant::now();
+        let mut ticks = 0u32;
+        loop {
+            tokio::select! {
+                _ = &mut fut => break,
+                _ = tokio::time::sleep(Duration::from_millis(50)) => ticks += 1,
+            }
+            if start.elapsed() > Duration::from_millis(1500) {
+                break;
+            }
+        }
+        assert!(
+            ticks >= 3,
+            "worker tokio tertahan saat membuka tunnel SSH (ticks={ticks})"
+        );
+    }
 }
