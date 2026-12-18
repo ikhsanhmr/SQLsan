@@ -296,17 +296,21 @@ pub async fn export<W: Write>(
     }
     // S8: hasil kosong tetap menulis header CSV (kolom diambil dari metadata).
     if opts.format == ExportFormat::Csv && opts.csv_header && !header_written {
-        if let Ok(rs) = crate::query::columns_only(session, &opts.sql).await {
-            let line = rs
-                .columns
-                .iter()
-                .map(|c| csv_field(&c.name))
-                .collect::<Vec<_>>()
-                .join(",");
-            if !line.is_empty() {
-                writeln!(writer, "{}", line)?;
-            }
+        // Kolom yang tidak terbaca bukan alasan menulis CSV tanpa header tanpa
+        // kabar: galatnya diteruskan supaya ekspor gagal dengan pesan yang benar.
+        let rs = crate::query::columns_only(session, &opts.sql).await?;
+        let line = rs
+            .columns
+            .iter()
+            .map(|c| csv_field(&c.name))
+            .collect::<Vec<_>>()
+            .join(",");
+        if line.is_empty() {
+            return Err(DbError::Msg(
+                "CSV export could not read the column names for this query, so the header would be empty. Check the query, then export again.".into(),
+            ));
         }
+        writeln!(writer, "{}", line)?;
     }
     writer.flush()?;
     stats.bytes = counter.bytes;

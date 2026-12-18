@@ -163,3 +163,15 @@ describe("roda dan papan tunjuk di bilah tab", () => {
     expect(a.activate).toHaveBeenCalledWith("t2");
   });
 });
+
+describe("lebar tab", () => {
+  it("tab tidak menyusut: lebar mengikuti judul, bukan min-width", () => {
+    // Cacat 0.1.8: flex 0 1 auto menekan setiap tab ke 108 px sehingga label
+    // "Pelanggan per kota Januari 2026" terpotong. Bilahnya sudah menggulir,
+    // jadi tidak ada alasan menyusut.
+    const rule = css.match(/\.qtab\s*\{[^}]*\}/);
+    expect(rule, "aturan .qtab harus ada").toBeTruthy();
+    expect(rule![0]).toMatch(/flex:\s*0 0 auto/);
+    expect(rule![0]).not.toMatch(/flex:\s*0 1 auto/);
+  });
+});
