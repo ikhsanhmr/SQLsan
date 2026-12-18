@@ -5,7 +5,7 @@
 //  - edit/hapus hanya memakai tabel dari metadata kolom hasil (bukan tabel terakhir dibuka).
 import type { ResultSet, RowEdit } from "./api";
 import { api } from "./api";
-import { confirmDialog, describeError, el, errorModal, modal, placeMenu, toast } from "./dialogs";
+import { confirmDialog, describeError, el, errorModal, menuKeyboard, modal, placeMenu, toast } from "./dialogs";
 import { ROW_HEIGHT, cellText, filterRows, isNull, resultTable, sortRows, visibleRange, type Cell, type SortSpec } from "./lib";
 import { copyText, rowsToText, type CopyFormat } from "./copy";
 import { buildWhere } from "./where";
@@ -816,10 +816,14 @@ export class ResultGrid {
     if (editable) add("Edit cell…", () => void this.editCell(row, column, cell));
     add("Delete selected rows", () => void this.deleteSelected());
     placeMenu(menu, ev.clientX, ev.clientY);
+    // Pembuka menu adalah baris yang diklik (sel sendiri tidak bisa difokus), jadi
+    // Escape mengembalikan fokus ke baris itu.
+    const opener = (ev.target as HTMLElement | null)?.closest<HTMLElement>(".grid-row") ?? null;
     const close = () => {
       menu.remove();
       document.removeEventListener("click", close);
     };
+    menuKeyboard(menu, opener, close);
     setTimeout(() => document.addEventListener("click", close), 0);
   }
 

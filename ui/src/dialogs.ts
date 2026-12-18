@@ -328,6 +328,55 @@ export function placeMenu(menu: HTMLElement, x: number, y: number) {
   menu.style.top = `${top}px`;
 }
 
+/**
+ * Menu bisa dipakai tanpa tetikus: fokus pindah ke item pertama saat menu dibuka,
+ * panah atas/bawah berpindah item, Escape menutup menu dan mengembalikan fokus ke
+ * pembukanya, Tab menutup menu dan melanjutkan urutan tab seperti biasa.
+ */
+export function menuKeyboard(menu: HTMLElement, opener: HTMLElement | null, onClose: () => void) {
+  const items = () =>
+    [...menu.querySelectorAll<HTMLElement>('button, [role="menuitem"]')].filter(
+      (n) => !n.hasAttribute("disabled"),
+    );
+  const close = () => {
+    onClose();
+    opener?.focus?.();
+  };
+  menu.addEventListener("keydown", (ev) => {
+    const list = items();
+    if (!list.length) return;
+    const at = list.indexOf(document.activeElement as HTMLElement);
+    if (ev.key === "Escape") {
+      ev.preventDefault();
+      ev.stopPropagation();
+      close();
+      return;
+    }
+    if (ev.key === "ArrowDown") {
+      ev.preventDefault();
+      list[(at + 1) % list.length]?.focus();
+      return;
+    }
+    if (ev.key === "ArrowUp") {
+      ev.preventDefault();
+      list[(at - 1 + list.length) % list.length]?.focus();
+      return;
+    }
+    if (ev.key === "Home") {
+      ev.preventDefault();
+      list[0]?.focus();
+      return;
+    }
+    if (ev.key === "End") {
+      ev.preventDefault();
+      list[list.length - 1]?.focus();
+      return;
+    }
+    if (ev.key === "Tab") close();
+  });
+  setTimeout(() => items()[0]?.focus(), 0);
+}
+
 export function toast(message: string, kind: "ok" | "err" = "ok", ms?: number) {
   const t = el("div", { class: `toast ${kind}`, role: "status", text: message });
   document.body.append(t);

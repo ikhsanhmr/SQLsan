@@ -41,23 +41,34 @@ impl OutputFile {
     }
 
     /// Flush, sync, lalu rename ke nama akhir.
+    ///
+    /// Berkas tujuan lama tidak pernah dipotong: rename yang gagal (Windows
+    /// menolak rename ke nama yang sudah ada) diselesaikan dengan memindahkan
+    /// berkas lama ke `<path>.old` lebih dulu, lalu rename `.part` ke nama akhir.
+    /// Kalau langkah itu pun gagal, berkas lama dikembalikan apa adanya dan
+    /// hasil yang sudah lengkap tetap ada di `.part`.
     pub fn commit(mut self) -> Result<(), String> {
         let mut w = self.writer.take().expect("writer sudah diambil");
         w.flush().map_err(|e| e.to_string())?;
         let f = w.into_inner().map_err(|e| e.to_string())?;
         f.sync_all().map_err(|e| e.to_string())?;
         drop(f);
-        // Rename bisa gagal di Windows kalau berkas tujuan sedang dipakai program
-        // lain. Isinya sudah lengkap, jadi dicoba salin dulu; .part baru dibuang
-        // kalau berkas akhir benar-benar ada. Kalau dua-duanya gagal, .part
-        // dipertahankan supaya hasil dump tidak hilang, dan pesannya menyebut
-        // tempat berkas itu.
         if fs::rename(&self.part_path, &self.final_path).is_ok() {
             return Ok(());
         }
-        if fs::copy(&self.part_path, &self.final_path).is_ok() {
-            let _ = fs::remove_file(&self.part_path);
-            return Ok(());
+        // Tujuan yang berupa direktori bukan kasus overwrite: tidak ada berkas
+        // lama yang perlu diselamatkan.
+        if self.final_path.is_file() {
+            let old_path = old_path(&self.final_path);
+            if fs::rename(&self.final_path, &old_path).is_ok() {
+                if fs::rename(&self.part_path, &self.final_path).is_ok() {
+                    let _ = fs::remove_file(&old_path);
+                    return Ok(());
+                }
+                // Gagal di langkah terakhir: kembalikan berkas lama, jangan
+                // tinggalkan pengguna tanpa hasil ekspor sebelumnya.
+                let _ = fs::rename(&old_path, &self.final_path);
+            }
         }
         Err(format!(
             "cannot finalize {}: the finished data is kept in {}",
@@ -83,6 +94,16 @@ fn part_path(path: &Path) -> PathBuf {
         .map(|s| s.to_os_string())
         .unwrap_or_default();
     name.push(".part");
+    path.with_file_name(name)
+}
+
+/// Nama sementara untuk berkas lama saat rename ke nama akhir gagal.
+fn old_path(path: &Path) -> PathBuf {
+    let mut name = path
+        .file_name()
+        .map(|s| s.to_os_string())
+        .unwrap_or_default();
+    name.push(".old");
     path.with_file_name(name)
 }
 

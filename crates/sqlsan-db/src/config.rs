@@ -127,6 +127,18 @@ fn check_ssh_value(field: &str, value: &str) -> crate::DbResult<()> {
     Ok(())
 }
 
+/// Spasi di dalam nilai host/nama: tidak berbahaya (tidak ada shell), tetapi
+/// selalu salah dan baru gagal jauh kemudian saat autentikasi. Path kunci tidak
+/// lewat sini karena path Windows boleh memuat spasi.
+fn check_no_spaces(field: &str, value: &str) -> crate::DbResult<()> {
+    if value.chars().any(|c| c.is_whitespace()) {
+        return Err(crate::DbError::Msg(format!(
+            "SSH {field} must not contain spaces"
+        )));
+    }
+    Ok(())
+}
+
 impl ConnectionConfig {
     pub fn new(name: &str, host: &str, port: u16, user: &str) -> Self {
         ConnectionConfig {
@@ -160,8 +172,22 @@ impl ConnectionConfig {
                     "SSH tunnel needs an SSH host and user".into(),
                 ));
             }
+            // Port 0 ditolak ssh dengan "Bad port '0'"; periksa di sini supaya
+            // pesannya menyebut kolom yang salah, bukan datang dari ssh.
+            if ssh.port == 0 {
+                return Err(crate::DbError::Msg(
+                    "SSH port is not valid: it must be between 1 and 65535".into(),
+                ));
+            }
+            if ssh.remote_port == 0 {
+                return Err(crate::DbError::Msg(
+                    "SSH remote port is not valid: it must be between 1 and 65535".into(),
+                ));
+            }
             check_ssh_value("host", &ssh.host)?;
             check_ssh_value("user", &ssh.user)?;
+            check_no_spaces("host", &ssh.host)?;
+            check_no_spaces("user", &ssh.user)?;
             if ssh.user.contains('@') {
                 // Tujuan disusun sebagai user@host; '@' di nama user membuat
                 // tujuan "a@b@host" dan autentikasi gagal tanpa penjelasan.
@@ -173,11 +199,19 @@ impl ConnectionConfig {
                 return Err(crate::DbError::Msg("SSH remote host is empty".into()));
             }
             check_ssh_value("remote host", &ssh.remote_host)?;
+            check_no_spaces("remote host", &ssh.remote_host)?;
+            // Bentuk yang lolos di sini harus bisa diurai menjadi host+port,
+            // kalau tidak ssh yang mengeluh dengan pesan tanpa nama kolom.
+            crate::tunnel::parse_remote_host(&ssh.remote_host)?;
             if ssh.private_key_path.trim().is_empty() {
                 return Err(crate::DbError::Msg(
                     "SQLsan SSH tunnels support private key authentication only".into(),
                 ));
             }
+            // Path kunci juga masuk argv sebagai satu elemen; baris baru di
+            // dalamnya membuat ssh gagal dengan pesan yang tidak menyebut baris
+            // baru, jadi nilainya diperiksa mentah seperti kolom lain.
+            check_ssh_value("private key path", &ssh.private_key_path)?;
         }
         Ok(())
     }
@@ -258,7 +292,6 @@ mod tests {
             ("[2001:db8::1]", "deploy", "::1"),
             ("203.0.113.5:2222", "deploy", "10.0.0.5"),
             ("bastion.example", "CORP\\deploy", "127.0.0.1"),
-            ("bastion.example", "deploy user", "127.0.0.1"),
         ] {
             let cfg = with_ssh(host, user, remote);
             assert!(
@@ -281,6 +314,106 @@ mod tests {
                 "harus ditolak: {host} / {user} / {remote}"
             );
         }
+    }
+
+    #[test]
+    fn ssh_ports_must_not_be_zero() {
+        // ssh menolak port 0 dengan "Bad port '0'"; pesan kita harus menyebut
+        // kolomnya, bukan membiarkan ssh yang mengeluh.
+        let mut cfg = with_ssh("bastion.example", "tunnel", "10.0.0.5");
+        cfg.ssh.as_mut().unwrap().port = 0;
+        let msg = cfg
+            .validate()
+            .expect_err("ssh port 0 harus ditolak")
+            .to_string();
+        assert!(
+            msg.contains("SSH port"),
+            "pesan harus menyebut kolom: {msg}"
+        );
+
+        let mut cfg = with_ssh("bastion.example", "tunnel", "10.0.0.5");
+        cfg.ssh.as_mut().unwrap().remote_port = 0;
+        let msg = cfg
+            .validate()
+            .expect_err("remote port 0 harus ditolak")
+            .to_string();
+        assert!(
+            msg.contains("SSH remote port"),
+            "pesan harus menyebut kolom: {msg}"
+        );
+    }
+
+    #[test]
+    fn remote_host_with_port_and_ipv6_zone_are_accepted() {
+        // Bentuk yang wajar ditempel dari dokumentasi atau muncul di Windows.
+        for remote in ["[::1]:3306", "db.example:3306", "fe80::1%eth0"] {
+            let cfg = with_ssh("bastion.example", "tunnel", remote);
+            assert!(cfg.validate().is_ok(), "harus diterima: {remote}");
+        }
+    }
+
+    #[test]
+    fn unparseable_remote_host_is_rejected_with_the_field_name() {
+        for remote in [
+            "::1]:3306",
+            "[[::1]]",
+            "db.example:abc",
+            "[::1",
+            "db.example:0",
+        ] {
+            let cfg = with_ssh("bastion.example", "tunnel", remote);
+            let msg = cfg
+                .validate()
+                .expect_err("bentuk ini tidak bisa diurai")
+                .to_string();
+            assert!(
+                msg.contains("SSH remote host"),
+                "pesan harus menyebut kolom untuk {remote}: {msg}"
+            );
+        }
+    }
+
+    #[test]
+    fn private_key_path_with_control_characters_is_rejected() {
+        let mut cfg = with_ssh("bastion.example", "tunnel", "10.0.0.5");
+        cfg.ssh.as_mut().unwrap().private_key_path = "/keys/id\n-oProxyCommand=calc.exe".into();
+        let msg = cfg
+            .validate()
+            .expect_err("baris baru di path kunci harus ditolak")
+            .to_string();
+        assert!(
+            msg.contains("private key path"),
+            "pesan harus menyebut kolom: {msg}"
+        );
+
+        // Path Windows dengan spasi tetap sah.
+        let mut cfg = with_ssh("bastion.example", "tunnel", "10.0.0.5");
+        cfg.ssh.as_mut().unwrap().private_key_path =
+            "C:\\Users\\Deploy User\\.ssh\\id_ed25519".into();
+        assert!(cfg.validate().is_ok(), "path kunci berspasi harus diterima");
+    }
+
+    #[test]
+    fn spaces_inside_host_and_user_are_rejected() {
+        let cfg = with_ssh("bastion.example", "deploy user", "10.0.0.5");
+        let msg = cfg
+            .validate()
+            .expect_err("spasi di user harus ditolak")
+            .to_string();
+        assert!(
+            msg.contains("SSH user"),
+            "pesan harus menyebut kolom: {msg}"
+        );
+
+        let cfg = with_ssh("bastion example", "tunnel", "10.0.0.5");
+        let msg = cfg
+            .validate()
+            .expect_err("spasi di host harus ditolak")
+            .to_string();
+        assert!(
+            msg.contains("SSH host"),
+            "pesan harus menyebut kolom: {msg}"
+        );
     }
 
     #[test]

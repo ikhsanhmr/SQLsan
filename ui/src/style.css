@@ -98,6 +98,22 @@
   --mono: "Cascadia Mono", "Consolas", "Courier New", monospace;
 }
 * { box-sizing: border-box; }
+
+/* Satu cincin fokus untuk semua kontrol yang bisa difokus. Bawaan peramban
+   (outline auto 1px berwarna gelap) hanya 1.15:1 di tema gelap, jadi tidak
+   terlihat. Warna cincin memakai --focus-ring: 6.29:1 di tema terang dan 8.29:1
+   di tema gelap terhadap latar panel. Grid memakai aturannya sendiri
+   (outline-offset negatif) karena cincin di luar sel akan menutupi tetangganya. */
+button:focus-visible,
+[role="tab"]:focus-visible,
+a:focus-visible,
+select:focus-visible,
+input:focus-visible,
+textarea:focus-visible,
+[tabindex]:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
 html, body { height: 100%; }
 body {
   margin: 0;

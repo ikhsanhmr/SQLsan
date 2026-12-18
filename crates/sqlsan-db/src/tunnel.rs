@@ -58,38 +58,137 @@ pub fn wait_for_port(port: u16, timeout: Duration) -> DbResult<()> {
     )))
 }
 
-/// Alamat tujuan forward untuk spesifikasi `-L`.
-///
-/// `ssh` membaca spesifikasi forward sebagai `host:port:host:port`, jadi remote
-/// host IPv6 tanpa kurung siku membuat spesifikasi ambigu: "::1" menghasilkan
-/// "127.0.0.1:3306:::1:5432" yang ditolak ssh ("bad local forwarding
-/// specification"). Alamat IPv6 tanpa kurung dibungkus di sini, bukan dibebankan
-/// ke pengguna. Nilai yang sudah bertanda kurung atau bukan IPv6 dibiarkan.
-///
-/// Catatan: "2001:db8::1:3306" memang alamat IPv6 yang sah (bukan host+port),
-/// jadi ia dibungkus sebagai alamat. Port remote punya kolomnya sendiri.
-fn forward_host(remote: &str) -> String {
-    let v = remote.trim();
-    if v.starts_with('[') || !is_ipv6_literal(v) {
-        return v.to_string();
+/// Remote host yang sudah diurai: host dalam bentuk aman untuk spesifikasi `-L`
+/// (IPv6 selalu bertanda kurung siku) dan port yang ikut ditulis pengguna.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteTarget {
+    pub host: String,
+    pub port: Option<u16>,
+}
+
+fn bad_remote(value: &str, why: &str) -> DbError {
+    DbError::Msg(format!("SSH remote host \"{value}\" is not valid: {why}"))
+}
+
+fn parse_remote_port(rest: &str, whole: &str) -> DbResult<u16> {
+    let digits = rest
+        .strip_prefix(':')
+        .ok_or_else(|| bad_remote(whole, "put the port after \":\""))?;
+    if digits.is_empty() || !digits.chars().all(|c| c.is_ascii_digit()) {
+        return Err(bad_remote(whole, "the port must be digits"));
     }
-    format!("[{v}]")
+    match digits.parse::<u16>() {
+        Ok(p) if p > 0 => Ok(p),
+        _ => Err(bad_remote(whole, "the port must be between 1 and 65535")),
+    }
+}
+
+/// Urai `remote_host` menjadi host + port opsional.
+///
+/// Bentuk yang diterima: `10.0.0.5`, `db.example:3306`, `::1`, `[::1]:3306`,
+/// `fe80::1%eth0`. Host IPv6 tanpa kurung dibungkus di sini, bukan dibebankan ke
+/// pengguna, karena `ssh` membaca spesifikasi forward sebagai
+/// `host:port:host:port` dan alamat tanpa kurung membuatnya ambigu.
+///
+/// Bentuk yang tidak bisa diurai ditolak dengan pesan yang menyebut kolomnya,
+/// bukan dibiarkan sampai ssh mengeluh "bad local forwarding specification".
+pub fn parse_remote_host(raw: &str) -> DbResult<RemoteTarget> {
+    let v = raw.trim();
+    if v.is_empty() {
+        return Err(DbError::Msg("SSH remote host is empty".into()));
+    }
+    if let Some(rest) = v.strip_prefix('[') {
+        let end = rest
+            .find(']')
+            .ok_or_else(|| bad_remote(v, "missing \"]\" after the IPv6 address"))?;
+        let inner = &rest[..end];
+        if inner.contains('[') || inner.contains(']') {
+            return Err(bad_remote(
+                v,
+                "use one pair of square brackets around the IPv6 address",
+            ));
+        }
+        if !is_ipv6_literal(inner) {
+            return Err(bad_remote(v, "the text inside [ ] is not an IPv6 address"));
+        }
+        let tail = &rest[end + 1..];
+        let port = if tail.is_empty() {
+            None
+        } else {
+            Some(parse_remote_port(tail, v)?)
+        };
+        return Ok(RemoteTarget {
+            host: format!("[{inner}]"),
+            port,
+        });
+    }
+    if is_ipv6_literal(v) {
+        return Ok(RemoteTarget {
+            host: format!("[{v}]"),
+            port: None,
+        });
+    }
+    if let Some((host, port)) = v.rsplit_once(':') {
+        if !host.is_empty()
+            && !host.contains(':')
+            && !port.is_empty()
+            && port.chars().all(|c| c.is_ascii_digit())
+        {
+            return Ok(RemoteTarget {
+                host: host.to_string(),
+                port: Some(parse_remote_port(&format!(":{port}"), v)?),
+            });
+        }
+        return Err(bad_remote(
+            v,
+            "write it as host, host:port, or an IPv6 address (in [ ] when a port follows)",
+        ));
+    }
+    Ok(RemoteTarget {
+        host: v.to_string(),
+        port: None,
+    })
 }
 
 fn is_ipv6_literal(v: &str) -> bool {
-    if !v.contains(':') {
+    // Zona antarmuka (fe80::1%eth0) ikut dibungkus: "%" bukan digit heksadesimal,
+    // jadi tanpa pemisahan ini alamat ber-zona dianggap bukan IPv6 dan lolos ke
+    // ssh sebagai spesifikasi forward yang ambigu.
+    let (addr, zone) = match v.split_once('%') {
+        Some((a, z)) => (a, Some(z)),
+        None => (v, None),
+    };
+    if let Some(z) = zone {
+        if z.is_empty() || z.contains([':', '[', ']', '%']) {
+            return false;
+        }
+    }
+    if !addr.contains(':') {
         return false;
     }
-    if v.matches("::").count() > 1 {
+    if addr.matches("::").count() > 1 {
         return false;
     }
-    let parts: Vec<&str> = v.split(':').collect();
+    let parts: Vec<&str> = addr.split(':').collect();
     if parts.len() < 3 {
         return false;
     }
     parts
         .iter()
         .all(|p| p.is_empty() || (p.len() <= 4 && p.chars().all(|c| c.is_ascii_hexdigit())))
+}
+
+/// Host + port tujuan forward. Port yang ditulis di kolom remote host menang atas
+/// kolom remote port, karena itu yang terakhir ditulis pengguna dan yang paling
+/// spesifik; kolom remote port dipakai kalau host tidak memuat port.
+fn remote_target(ssh: &SshConfig) -> (String, u16) {
+    match parse_remote_host(&ssh.remote_host) {
+        Ok(t) => (t.host, t.port.unwrap_or(ssh.remote_port)),
+        // validate() sudah menolak bentuk yang tidak bisa diurai. Kalau tetap
+        // sampai di sini, jangan pernah menyusun spesifikasi ambigu: kurung siku
+        // menjaga ':' di dalam nilai tidak memecah host:port.
+        Err(_) => (format!("[{}]", ssh.remote_host.trim()), ssh.remote_port),
+    }
 }
 
 /// Bangun argumen `ssh` untuk tunnel. Dipisah supaya bisa diuji tanpa menjalankan ssh.
@@ -109,12 +208,10 @@ pub fn ssh_args(ssh: &SshConfig, local_port: u16) -> Vec<String> {
         "-p".into(),
         ssh.port.to_string(),
         "-L".into(),
-        format!(
-            "127.0.0.1:{}:{}:{}",
-            local_port,
-            forward_host(&ssh.remote_host),
-            ssh.remote_port
-        ),
+        {
+            let (host, port) = remote_target(ssh);
+            format!("127.0.0.1:{}:{}:{}", local_port, host, port)
+        },
         // "--" menutup penguraian opsi: tujuan setelahnya selalu dibaca sebagai
         // tujuan, sekalipun suatu saat validate() dilonggarkan.
         "--".into(),
@@ -288,6 +385,87 @@ mod tests {
         assert!(a.contains(&"BatchMode=yes".to_string()));
     }
 
+    fn ssh_to(remote_host: &str, remote_port: u16) -> SshConfig {
+        SshConfig {
+            host: "bastion.example".into(),
+            port: 22,
+            user: "tunnel".into(),
+            private_key_path: "/keys/id_ed25519".into(),
+            remote_host: remote_host.into(),
+            remote_port,
+            local_port: 0,
+        }
+    }
+
+    #[test]
+    fn parse_remote_host_handles_the_five_reported_forms() {
+        // Dua bentuk wajar (host:port dan [addr]:port) harus diurai, bukan ditolak.
+        assert_eq!(
+            parse_remote_host("[::1]:3306").unwrap(),
+            RemoteTarget {
+                host: "[::1]".into(),
+                port: Some(3306)
+            }
+        );
+        assert_eq!(
+            parse_remote_host("db.example:3306").unwrap(),
+            RemoteTarget {
+                host: "db.example".into(),
+                port: Some(3306)
+            }
+        );
+        // Alamat ber-zona wajar di Windows dan harus dibungkus.
+        assert_eq!(
+            parse_remote_host("fe80::1%eth0").unwrap(),
+            RemoteTarget {
+                host: "[fe80::1%eth0]".into(),
+                port: None
+            }
+        );
+        // Dua bentuk rusak ditolak dengan pesan yang menyebut kolomnya.
+        for bad in ["::1]:3306", "[[::1]]"] {
+            let err = parse_remote_host(bad).expect_err("harus ditolak");
+            assert!(
+                err.to_string().contains("SSH remote host"),
+                "pesan harus menyebut kolom untuk {bad}: {err}"
+            );
+        }
+        // Bentuk biasa tetap seperti sebelumnya.
+        assert_eq!(
+            parse_remote_host("10.0.0.5").unwrap(),
+            RemoteTarget {
+                host: "10.0.0.5".into(),
+                port: None
+            }
+        );
+        assert_eq!(
+            parse_remote_host("::1").unwrap(),
+            RemoteTarget {
+                host: "[::1]".into(),
+                port: None
+            }
+        );
+    }
+
+    #[test]
+    fn remote_host_port_wins_over_the_remote_port_field() {
+        let a = ssh_args(&ssh_to("db.example:3307", 3306), 15000);
+        assert!(
+            a.contains(&"127.0.0.1:15000:db.example:3307".to_string()),
+            "port di kolom remote host yang dipakai: {a:?}"
+        );
+        let a = ssh_args(&ssh_to("[::1]:3307", 3306), 15000);
+        assert!(
+            a.contains(&"127.0.0.1:15000:[::1]:3307".to_string()),
+            "spesifikasi forward harus memakai kurung siku: {a:?}"
+        );
+        let a = ssh_args(&ssh_to("fe80::1%eth0", 3306), 15000);
+        assert!(
+            a.contains(&"127.0.0.1:15000:[fe80::1%eth0]:3306".to_string()),
+            "alamat ber-zona harus dibungkus: {a:?}"
+        );
+    }
+
     #[test]
     fn ssh_args_put_double_dash_before_the_destination() {
         let ssh = SshConfig {
@@ -396,8 +574,10 @@ mod tests {
         assert_eq!(forward_arg("db.example"), "127.0.0.1:15000:db.example:5432");
         assert_eq!(
             forward_arg("db.example:3306"),
-            "127.0.0.1:15000:db.example:3306:5432"
+            "127.0.0.1:15000:db.example:3306"
         );
+        // "[addr]:port" juga diurai, bukan disusun menjadi dua port.
+        assert_eq!(forward_arg("[::1]:3306"), "127.0.0.1:15000:[::1]:3306");
     }
 
     #[test]
