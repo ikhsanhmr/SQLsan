@@ -929,6 +929,8 @@ if (inTauri()) {
 }
 renderConnTabs();
 renderResultTabs();
+// Satu tab query siap dipakai sejak start, supaya pengguna bisa langsung menulis SQL.
+ensureEditorTab(editor);
 renderQueryTabs();
 syncReadOnlyCombo();
 syncDeleteButton();
