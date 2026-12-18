@@ -22,6 +22,7 @@
     }
   },
   "bundle": {
+    "publisher": "LOKPROMEDIA",
     "active": true,
     "targets": [
       "msi",

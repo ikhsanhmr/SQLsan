@@ -6,6 +6,7 @@ resolver = "2"
 version = "0.1.2"
 edition = "2021"
 license = "MIT"
+authors = ["LOKPROMEDIA"]
 repository = "https://github.com/ikhsanhmr/SQLsan"
 
 [profile.release]

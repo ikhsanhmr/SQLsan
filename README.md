@@ -252,3 +252,5 @@ ui/                   frontend TypeScript + CodeMirror 6
 ## Lisensi
 
 MIT.
+
+Publisher: LOKPROMEDIA.

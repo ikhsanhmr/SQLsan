@@ -2,6 +2,7 @@
   "name": "sqlsan-ui",
   "private": true,
   "version": "0.1.2",
+  "author": "LOKPROMEDIA",
   "type": "module",
   "scripts": {
     "dev": "vite",
