@@ -113,7 +113,14 @@ impl Session {
     }
 
     pub async fn work_conn(&self) -> DbResult<PoolConnection<MySql>> {
-        Ok(self.work.acquire().await?)
+        let mut conn = self.work.acquire().await?;
+        if self.cfg.read_only {
+            // Penegakan di server: walau guard kita punya celah, server menolak tulisan.
+            sqlx::raw_sql("SET SESSION TRANSACTION READ ONLY")
+                .execute(&mut *conn)
+                .await?;
+        }
+        Ok(conn)
     }
 
     pub fn set_current_query(&self, id: Option<u64>) {

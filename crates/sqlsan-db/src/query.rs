@@ -228,6 +228,16 @@ pub async fn run_stream<F>(session: &Session, sql: &str, mut on_row: F) -> DbRes
 where
     F: FnMut(&[ColumnMeta], &[Cell]) -> DbResult<bool>,
 {
+    // Guard berlaku juga di jalur streaming (ekspor, dump): tanpa ini, koneksi
+    // read-only bisa dipakai untuk DELETE lewat fitur ekspor.
+    guard::enforce_read_only(&session.cfg, sql)?;
+    guard::enforce_confirmation(sql, false)?;
+    if !guard::is_read_statement(sql) {
+        return Err(crate::error::DbError::Denied(
+            "streaming (export/dump) only runs read statements (SELECT/WITH/TABLE/SHOW)"
+                .to_string(),
+        ));
+    }
     let mut conn = session.work_conn().await?;
     let id = connection_id(&mut conn).await.ok();
     session.set_current_query(id);

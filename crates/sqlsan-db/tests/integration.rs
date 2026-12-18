@@ -919,6 +919,55 @@ async fn paginasi_aman_untuk_join_dengan_nama_kolom_kembar() {
 }
 
 #[tokio::test]
+async fn ekspor_menolak_pernyataan_tulis() {
+    let Some(c) = setup("SQLSAN_TEST_MYSQL", "exguard").await else {
+        return;
+    };
+    // ekspor hanya untuk pernyataan baca; DML harus ditolak sebelum apa pun dikirim
+    let mut out: Vec<u8> = Vec::new();
+    let opts = export::ExportOptions {
+        format: export::ExportFormat::Csv,
+        database: c.db.clone(),
+        table: "barang".into(),
+        sql: format!("DELETE FROM `{}`.`barang` WHERE id = 1", c.db),
+        csv_header: true,
+        batch_rows: 100,
+    };
+    let err = export::export(&c.s, &opts, &mut out, &mut |_| {})
+        .await
+        .expect_err("ekspor DML harus ditolak");
+    assert!(
+        err.to_string().to_lowercase().contains("read statement"),
+        "pesan: {err}"
+    );
+    assert!(out.is_empty(), "tidak boleh ada byte yang ditulis");
+}
+
+#[tokio::test]
+async fn ekspor_ditolak_di_koneksi_read_only() {
+    let Some(mut c) = setup("SQLSAN_TEST_MYSQL", "exro").await else {
+        return;
+    };
+    c.s.cfg.read_only = true;
+    let mut out: Vec<u8> = Vec::new();
+    let opts = export::ExportOptions {
+        format: export::ExportFormat::Csv,
+        database: c.db.clone(),
+        table: "barang".into(),
+        sql: format!("DELETE FROM `{}`.`barang` WHERE id = 1", c.db),
+        csv_header: true,
+        batch_rows: 100,
+    };
+    let err = export::export(&c.s, &opts, &mut out, &mut |_| {})
+        .await
+        .expect_err("koneksi read-only harus menolak ekspor DML");
+    assert!(
+        err.to_string().to_lowercase().contains("read-only"),
+        "pesan: {err}"
+    );
+}
+
+#[tokio::test]
 async fn mysql_tunnel_style_connection() {
     let cfg = match parse_env("SQLSAN_TEST_MYSQL") {
         Some(c) => c,

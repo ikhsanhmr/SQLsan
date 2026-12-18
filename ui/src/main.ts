@@ -580,7 +580,9 @@ async function runSql(sql: string, db?: string, table?: string) {
     if (!(await confirmDialog("Confirm destructive statement", reasons.join("\n") + "\n\n" + sql, true))) return;
   }
   const targetDb = db ?? state.currentDb;
-  const targetTable = table ?? state.currentTable;
+  // BLOCKER: jangan memakai tabel yang kebetulan dipilih di pohon. Edit baris hanya
+  // boleh aktif kalau grid dibuka lewat openTable(db, table) untuk tabel itu.
+  const targetTable = table ?? "";
   const started = performance.now();
   try {
     // SQL-09: lebih dari satu pernyataan dijalankan berurutan lewat run_script;
@@ -631,11 +633,14 @@ async function runSql(sql: string, db?: string, table?: string) {
 }
 
 async function runCurrent(resetPage: boolean, page?: number) {
-  const sql = editor.activeSql().trim();
-  if (!sql) return toast("Editor is empty.", "err");
   if (!resetPage && page) {
+    // Halaman berikutnya HARUS memakai SQL yang benar-benar dieksekusi grid,
+    // bukan isi editor saat ini (yang bisa sudah berubah atau berisi skrip lain),
+    // dan tidak boleh mengaku sudah dikonfirmasi.
+    const executed = grid.currentSql().trim();
+    if (!executed) return toast("No query to page through.", "err");
     try {
-      const rs = await api.runQuery(sql, page, grid.getPageSize(), 20000, true);
+      const rs = await api.runQuery(executed, page, grid.getPageSize(), 20000, false);
       grid.setPage(page);
       grid.setResult(rs);
       firstRow.value = String(page);
@@ -645,6 +650,8 @@ async function runCurrent(resetPage: boolean, page?: number) {
     }
     return;
   }
+  const sql = editor.activeSql().trim();
+  if (!sql) return toast("Editor is empty.", "err");
   await runSql(sql);
 }
 

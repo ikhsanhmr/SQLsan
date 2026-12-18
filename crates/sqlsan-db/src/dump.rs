@@ -342,53 +342,78 @@ pub async fn restore<R: BufRead>(
     let mut sp = StatementSplitter::new();
     let mut in_object = false;
     let mut obj_buf = String::new();
-    for line in reader.lines() {
-        let line = line?;
-        let t = line.trim();
-        if t.starts_with(OBJ_BEGIN) {
-            in_object = true;
-            obj_buf.clear();
-            continue;
-        }
-        if t.starts_with(OBJ_END) {
-            in_object = false;
-            let stmt = obj_buf.trim().trim_end_matches(';').trim().to_string();
-            if !stmt.is_empty() {
-                sqlx::raw_sql(sqlx::AssertSqlSafe(stmt.as_str()))
-                    .execute(&mut *conn)
-                    .await
-                    .map_err(|e| {
-                        DbError::Msg(format!("restore failed at: {} -> {}", head(&stmt), e))
-                    })?;
-                stats.statements += 1;
-                progress(stats.statements, stats.statements);
-            }
-            obj_buf.clear();
-            continue;
-        }
-        if in_object {
-            obj_buf.push_str(&line);
-            obj_buf.push('\n');
-            continue;
-        }
-        for stmt in sp.push(&format!("{}\n", line)) {
-            sqlx::raw_sql(sqlx::AssertSqlSafe(stmt.as_str()))
-                .execute(&mut *conn)
-                .await
-                .map_err(|e| {
-                    DbError::Msg(format!("restore failed at: {} -> {}", head(&stmt), e))
-                })?;
-            stats.statements += 1;
-            progress(stats.statements, stats.statements);
-        }
-    }
-    for stmt in sp.finish() {
-        sqlx::raw_sql(sqlx::AssertSqlSafe(stmt.as_str()))
+
+    // Guard dijalankan PER PERNYATAAN (bukan per berkas): koneksi read-only harus
+    // menolak skrip yang berisi DROP/DELETE, dan pernyataan berisiko butuh konfirmasi.
+    async fn run_one(
+        conn: &mut sqlx::MySqlConnection,
+        stmt: &str,
+        stats: &mut RestoreStats,
+    ) -> DbResult<()> {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(stmt))
             .execute(&mut *conn)
             .await
-            .map_err(|e| DbError::Msg(format!("restore failed at: {} -> {}", head(&stmt), e)))?;
+            .map_err(|e| {
+                DbError::Msg(format!(
+                    "restore failed after {} statement(s): {} -> {}. The database may be partially restored; FOREIGN_KEY_CHECKS has been reset.",
+                    stats.statements,
+                    head(stmt),
+                    e
+                ))
+            })?;
         stats.statements += 1;
+        Ok(())
     }
+
+    let result: DbResult<()> = async {
+        for line in reader.lines() {
+            let line = line?;
+            let t = line.trim();
+            if t.starts_with(OBJ_BEGIN) {
+                in_object = true;
+                obj_buf.clear();
+                continue;
+            }
+            if t.starts_with(OBJ_END) {
+                in_object = false;
+                let stmt = obj_buf.trim().trim_end_matches(';').trim().to_string();
+                if !stmt.is_empty() {
+                    crate::guard::enforce_read_only(&session.cfg, &stmt)?;
+                    crate::guard::enforce_confirmation(&stmt, false)?;
+                    run_one(&mut conn, &stmt, &mut stats).await?;
+                    progress(stats.statements, stats.statements);
+                }
+                obj_buf.clear();
+                continue;
+            }
+            if in_object {
+                obj_buf.push_str(&line);
+                obj_buf.push('\n');
+                continue;
+            }
+            for stmt in sp.push(&format!("{}\n", line)) {
+                crate::guard::enforce_read_only(&session.cfg, &stmt)?;
+                crate::guard::enforce_confirmation(&stmt, false)?;
+                run_one(&mut conn, &stmt, &mut stats).await?;
+                progress(stats.statements, stats.statements);
+            }
+        }
+        for stmt in sp.finish() {
+            crate::guard::enforce_read_only(&session.cfg, &stmt)?;
+            crate::guard::enforce_confirmation(&stmt, false)?;
+            run_one(&mut conn, &stmt, &mut stats).await?;
+        }
+        Ok(())
+    }
+    .await;
+
+    // Selalu kembalikan pengaturan sesi, baik sukses maupun gagal, sebelum koneksi
+    // dikembalikan ke pool.
+    let _ = sqlx::raw_sql("SET FOREIGN_KEY_CHECKS=1")
+        .execute(&mut *conn)
+        .await;
+    result?;
+
     stats.elapsed_ms = start.elapsed().as_millis() as u64;
     Ok(stats)
 }

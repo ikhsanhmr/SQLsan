@@ -11,6 +11,16 @@ enum St {
     Block,
 }
 
+/// MySQL menganggap "--" sebagai komentar hanya bila diikuti spasi, TAB, newline,
+/// atau akhir teks. Tanpa aturan ini, "SELECT 1--2; DROP TABLE t" diperiksa
+/// sebagai satu pernyataan SELECT tetapi dieksekusi server sebagai dua.
+fn mysql_line_comment(b: &[char], idx: usize) -> bool {
+    match b.get(idx) {
+        None => true,
+        Some(c) => c.is_whitespace() || c.is_control(),
+    }
+}
+
 /// Ganti isi literal string dan komentar dengan spasi, panjang tetap.
 /// Identifier backtick dipertahankan karena bukan literal.
 pub fn strip_literals(sql: &str) -> String {
@@ -31,9 +41,30 @@ pub fn strip_literals(sql: &str) -> String {
                 } else if c == '`' {
                     st = St::Backtick;
                     out.push('`');
-                } else if c == '#' || (c == '-' && i + 1 < b.len() && b[i + 1] == '-') {
+                } else if c == '#'
+                    || (c == '-'
+                        && i + 1 < b.len()
+                        && b[i + 1] == '-'
+                        && mysql_line_comment(&b, i + 2))
+                {
                     st = St::Line;
                     out.push(' ');
+                } else if c == '/'
+                    && i + 1 < b.len()
+                    && b[i + 1] == '*'
+                    && i + 2 < b.len()
+                    && b[i + 2] == '!'
+                {
+                    // Komentar eksekusi MySQL: isinya DIJALANKAN server, jadi jangan dibuang.
+                    out.push(' ');
+                    out.push(' ');
+                    out.push(' ');
+                    i += 2;
+                    // lewati nomor versi opsional (mis. 50000)
+                    while i + 1 < b.len() && b[i + 1].is_ascii_digit() {
+                        i += 1;
+                        out.push(' ');
+                    }
                 } else if c == '/' && i + 1 < b.len() && b[i + 1] == '*' {
                     st = St::Block;
                     out.push(' ');
@@ -136,10 +167,32 @@ pub fn split_statements(sql: &str) -> Vec<String> {
                     cur.push(c);
                 } else if c == '#' {
                     st = St::Line;
-                } else if c == '-' && i + 1 < b.len() && b[i + 1] == '-' {
+                } else if c == '-'
+                    && i + 1 < b.len()
+                    && b[i + 1] == '-'
+                    && mysql_line_comment(&b, i + 2)
+                {
+                    // MySQL: "--" hanya komentar kalau diikuti spasi/kontrol.
                     st = St::Line;
                     cur.push(' ');
                     i += 1;
+                } else if c == '/'
+                    && i + 1 < b.len()
+                    && b[i + 1] == '*'
+                    && i + 2 < b.len()
+                    && b[i + 2] == '!'
+                {
+                    // Komentar eksekusi MySQL: isinya dijalankan server, jadi ikut diperiksa.
+                    let mut j = i + 3;
+                    while j < b.len() && b[j].is_ascii_digit() {
+                        j += 1;
+                    }
+                    while j < b.len() && !(b[j] == '*' && j + 1 < b.len() && b[j + 1] == '/') {
+                        cur.push(b[j]);
+                        j += 1;
+                    }
+                    cur.push(' ');
+                    i = j + 1;
                 } else if c == '/' && i + 1 < b.len() && b[i + 1] == '*' {
                     st = St::Block;
                     i += 1;

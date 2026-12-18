@@ -67,11 +67,30 @@ pub struct ExportStats {
 }
 
 /// Baris CSV sesuai RFC 4180.
+/// Sel CSV. Nilai yang dimulai dengan =, +, -, @, TAB, atau CR diberi awalan
+/// kutip tunggal supaya Excel/Sheets tidak mengeksekusinya sebagai formula,
+/// lalu tetap dikutip seperti sel lain.
 pub fn csv_field(s: &str) -> String {
-    if s.contains(',') || s.contains('"') || s.contains('\n') || s.contains('\r') {
-        format!("\"{}\"", s.replace('"', "\"\""))
+    let risky = s.starts_with('=')
+        || s.starts_with('+')
+        || s.starts_with('-')
+        || s.starts_with('@')
+        || s.starts_with('\t')
+        || s.starts_with('\r');
+    let body = if risky {
+        format!("'{}", s)
     } else {
         s.to_string()
+    };
+    if risky
+        || body.contains(',')
+        || body.contains('"')
+        || body.contains('\n')
+        || body.contains('\r')
+    {
+        format!("\"{}\"", body.replace('"', "\"\""))
+    } else {
+        body
     }
 }
 
@@ -240,5 +259,27 @@ mod tests {
         assert_eq!(json_value(&Cell::Null), serde_json::Value::Null);
         assert_eq!(json_value(&Cell::Int(3)), serde_json::json!(3));
         assert_eq!(json_value(&Cell::Text("a".into())), serde_json::json!("a"));
+    }
+}
+
+#[cfg(test)]
+mod csv_safety_tests {
+    use super::csv_field;
+
+    #[test]
+    fn formula_csv_dinonaktifkan() {
+        assert_eq!(csv_field("=1+1"), "\"'=1+1\"");
+        assert_eq!(csv_field("+SUM(A1)"), "\"'+SUM(A1)\"");
+        assert_eq!(csv_field("-2"), "\"'-2\"");
+        assert_eq!(csv_field("@cmd"), "\"'@cmd\"");
+        assert_eq!(csv_field("\tabc"), "\"'\tabc\"");
+        assert_eq!(csv_field("\rabc"), "\"'\rabc\"");
+    }
+
+    #[test]
+    fn teks_biasa_tidak_diubah() {
+        assert_eq!(csv_field("biasa"), "biasa");
+        assert_eq!(csv_field("ada,koma"), "\"ada,koma\"");
+        assert_eq!(csv_field("kutip\"dalam"), "\"kutip\"\"dalam\"");
     }
 }

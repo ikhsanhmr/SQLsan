@@ -48,6 +48,21 @@ pub fn core_keyword(sql: &str) -> String {
     first_keyword(&stripped)
 }
 
+/// Penulisan yang tidak terlihat dari kata kunci pertama.
+fn writes_sideways(sql: &str) -> Option<&'static str> {
+    let up = strip_literals(sql).to_uppercase();
+    if up.contains("INTO OUTFILE") || up.contains("INTO DUMPFILE") {
+        return Some("SELECT ... INTO OUTFILE/DUMPFILE writes a file on the server");
+    }
+    if up.contains("FOR UPDATE") {
+        return Some("SELECT ... FOR UPDATE locks rows for writing");
+    }
+    if up.contains("LOCK IN SHARE MODE") {
+        return Some("LOCK IN SHARE MODE locks rows for writing");
+    }
+    None
+}
+
 /// Pernyataan yang boleh jalan pada koneksi read-only.
 pub fn is_read_statement(sql: &str) -> bool {
     matches!(
@@ -86,12 +101,33 @@ pub fn enforce_read_only(cfg: &ConnectionConfig, sql: &str) -> DbResult<()> {
     if !cfg.read_only {
         return Ok(());
     }
-    for stmt in split_statements(sql) {
+    let stmts = split_statements(sql);
+    if stmts.is_empty() && !sql.trim().is_empty() {
+        return Err(DbError::Denied(
+            "connection is read-only; the text produced no executable statement and was rejected"
+                .to_string(),
+        ));
+    }
+    for stmt in stmts {
+        // Pernyataan yang seluruhnya komentar bisa menyembunyikan kode versi server
+        // (mis. /*!50000 DROP TABLE t */). Tolak, jangan anggap "tidak ada apa-apa".
+        if strip_literals(&stmt).trim().is_empty() && !stmt.trim().is_empty() {
+            return Err(DbError::Denied(
+                "connection is read-only; a statement that is only a comment was rejected"
+                    .to_string(),
+            ));
+        }
         if !is_read_statement(&stmt) {
             return Err(DbError::Denied(format!(
                 "connection \"{}\" is read-only; statement {} was not executed",
                 cfg.name,
                 core_keyword(&stmt)
+            )));
+        }
+        if let Some(reason) = writes_sideways(&stmt) {
+            return Err(DbError::Denied(format!(
+                "connection \"{}\" is read-only; {}",
+                cfg.name, reason
             )));
         }
     }
@@ -219,5 +255,54 @@ mod with_tests {
         let sql = "WITH x AS (SELECT 1) UPDATE t SET a = 1";
         assert_eq!(core_keyword(sql), "UPDATE");
         assert!(classify(sql).requires_confirmation);
+    }
+}
+
+#[cfg(test)]
+mod read_only_hardening_tests {
+    use super::*;
+
+    fn ro() -> ConnectionConfig {
+        let mut cfg = ConnectionConfig::new("test", "127.0.0.1", 3306, "u");
+        cfg.read_only = true;
+        cfg
+    }
+
+    #[test]
+    fn komentar_eksekusi_mysql_ditolak() {
+        for sql in [
+            "/*!50000 DROP TABLE t */",
+            "/*! DROP TABLE t */",
+            "/*!40101 SET @x = 1 */",
+        ] {
+            assert!(
+                enforce_read_only(&ro(), sql).is_err(),
+                "harus ditolak: {sql}"
+            );
+        }
+    }
+
+    #[test]
+    fn komentar_biasa_saja_ditolak() {
+        assert!(enforce_read_only(&ro(), "/* hanya komentar */").is_err());
+        assert!(enforce_read_only(&ro(), "-- hanya komentar").is_err());
+    }
+
+    #[test]
+    fn select_into_outfile_ditolak() {
+        assert!(enforce_read_only(&ro(), "SELECT * FROM t INTO OUTFILE '/tmp/x'").is_err());
+        assert!(enforce_read_only(&ro(), "SELECT * FROM t INTO DUMPFILE '/tmp/x'").is_err());
+    }
+
+    #[test]
+    fn for_update_dan_lock_in_share_mode_ditolak() {
+        assert!(enforce_read_only(&ro(), "SELECT * FROM t FOR UPDATE").is_err());
+        assert!(enforce_read_only(&ro(), "SELECT * FROM t LOCK IN SHARE MODE").is_err());
+    }
+
+    #[test]
+    fn select_biasa_tetap_boleh() {
+        assert!(enforce_read_only(&ro(), "SELECT * FROM t WHERE id = 1").is_ok());
+        assert!(enforce_read_only(&ro(), "/* catatan */ SELECT 1").is_ok());
     }
 }
