@@ -103,14 +103,25 @@ fn default_timeout() -> u64 {
 /// nilai menjadi dua baris perintah.
 fn check_ssh_value(field: &str, value: &str) -> crate::DbResult<()> {
     let v = value.trim();
+    // Karakter kontrol diperiksa pada nilai MENTAH: nilai "\nhost" atau
+    // "host\t" dulu lolos karena trim membuangnya lebih dulu, sementara
+    // ssh_args memakai nilai mentah.
+    if value.chars().any(|c| c.is_control()) {
+        return Err(crate::DbError::Msg(format!(
+            "SSH {field} must not contain control characters (newline, tab, NUL)"
+        )));
+    }
+    // Spasi di awal/akhir juga ditolak, bukan dibuang diam-diam: ssh_args
+    // memakai nilai apa adanya, jadi nilai yang berbeda dari trim-nya akan
+    // menghasilkan argumen yang berbeda dari yang diperiksa di sini.
+    if value != v {
+        return Err(crate::DbError::Msg(format!(
+            "SSH {field} must not start or end with spaces"
+        )));
+    }
     if v.starts_with('-') {
         return Err(crate::DbError::Msg(format!(
             "SSH {field} must not start with \"-\": ssh would read it as an option, not as a value"
-        )));
-    }
-    if v.chars().any(|c| c.is_control()) {
-        return Err(crate::DbError::Msg(format!(
-            "SSH {field} must not contain control characters (newline, tab, NUL)"
         )));
     }
     Ok(())
@@ -270,6 +281,36 @@ mod tests {
                 "harus ditolak: {host} / {user} / {remote}"
             );
         }
+    }
+
+    #[test]
+    fn control_characters_at_the_edges_are_rejected() {
+        // Nilai mentah yang dipakai ssh_args, bukan nilai setelah trim.
+        for (host, user, remote) in [
+            ("\nhost.example.com", "deploy", "127.0.0.1"),
+            ("host.example.com\t", "deploy", "127.0.0.1"),
+            ("bastion.example", "\ndeploy", "127.0.0.1"),
+            ("bastion.example", "deploy\t", "127.0.0.1"),
+            ("bastion.example", "deploy", "\n127.0.0.1"),
+            ("bastion.example", "deploy", "127.0.0.1\t"),
+        ] {
+            let cfg = with_ssh(host, user, remote);
+            let msg = cfg
+                .validate()
+                .expect_err("karakter kontrol di ujung nilai harus ditolak")
+                .to_string();
+            assert!(msg.contains("control characters"), "pesan: {msg}");
+        }
+    }
+
+    #[test]
+    fn surrounding_spaces_are_rejected_not_silently_trimmed() {
+        let cfg = with_ssh(" bastion.example", "deploy", "127.0.0.1");
+        let msg = cfg
+            .validate()
+            .expect_err("spasi di awal harus ditolak")
+            .to_string();
+        assert!(msg.contains("spaces"), "pesan: {msg}");
     }
 
     #[test]

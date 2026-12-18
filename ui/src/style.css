@@ -212,9 +212,11 @@ body {
 .qtab {
   display: flex; align-items: center; gap: 6px; padding: 4px 9px; background: transparent; color: var(--tab-text);
   border: 1px solid transparent; border-radius: 7px; font-size: 12px; cursor: pointer; max-width: 220px;
-  /* Menyusut dulu sampai batas ini, baru bilahnya menggulir. 108 px: label
-     masih bisa dibedakan ("Query 12" vs "Query 18"), bukan "Qu…". */
-  flex: 0 1 auto; min-width: 108px;
+  /* Bilahnya sudah menggulir, jadi tab tidak perlu menyusut: lebarnya mengikuti
+     judulnya supaya label tidak terpotong ("Pelanggan per kota Januari 2026").
+     Batas atas 360 px hanya untuk judul yang sangat panjang; di atas itu label
+     memakai elipsis. */
+  flex: 0 0 auto; min-width: 108px; max-width: 360px;
 }
 .qtab:hover { background: var(--surface-sunken); }
 .qtab.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; border-color: var(--accent-line); }
