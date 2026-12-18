@@ -306,12 +306,19 @@ export function errorModal(title: string, err: unknown, opts: ErrorModalOptions 
   if (canOpenSettings) {
     buttons.splice(1, 0, {
       label: "Open connection settings",
-      primary: true,
       onClick: () => {
         if (!openConnectionSettings()) toast("No connection is open yet. Create one first.", "err");
       },
     });
   }
+  // Satu aksen saja di dialog galat, pada tombol yang paling berguna: aksi ulang
+  // kalau ada, kalau tidak log sesi. Tombol lain tetap sekunder supaya tidak ada
+  // dua ajakan yang bersaing.
+  const accent =
+    buttons.find((b) => b.label === "Try again") ??
+    buttons.find((b) => b.label === "Open log") ??
+    buttons.find((b) => b.label === "Open connection settings");
+  if (accent) accent.primary = true;
   modal({ title, body, wide: true, buttons });
 }
 

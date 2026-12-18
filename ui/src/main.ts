@@ -223,6 +223,8 @@ const toolbar = el("div", { class: "toolbar", role: "toolbar", "aria-label": "Ma
 
 const newConnBtn = tbBtn("connect", "New connection", () => connectionDialog(null, refreshConnections));
 const runBtn = tbBtn("run", "Run the query in the active tab (F9)", () => runCurrent(true), "Run");
+// Aksi utama aplikasi: satu-satunya tombol beraksen penuh di toolbar.
+runBtn.classList.add("primary");
 const stopBtn = tbBtn(
   "stop",
   "Stop the running query",

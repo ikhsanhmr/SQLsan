@@ -18,6 +18,28 @@ function rule(selector: string): string {
   return css.slice(idx, css.indexOf("}", idx));
 }
 
+describe("skala tipe", () => {
+  it("tidak ada ukuran font dalam px di luar blok token", () => {
+    // Setiap ukuran yang dipakai harus punya token, supaya skala tipe bisa
+    // dibaca di satu tempat dan tidak ada angka lepas yang tumbuh diam-diam.
+    const body = css.slice(css.indexOf("--fs-meta"));
+    const outside = body
+      .split("\n")
+      .map((line, i) => ({ line, no: i }))
+      .filter(({ line }) => /font-size:\s*[\d.]+px/.test(line));
+    expect(outside.map((o) => o.line.trim())).toEqual([]);
+    const shorthand = body.split("\n").filter((line) => /font:\s*[\d.]+px/.test(line));
+    expect(shorthand).toEqual([]);
+  });
+
+  it("setiap token tipe dipakai di aturan lain", () => {
+    for (const token of ["--fs-panel", "--fs-title", "--fs-body", "--fs-code", "--fs-dialog", "--fs-section", "--fs-tree", "--fs-chip", "--fs-group", "--fs-badge"]) {
+      expect(css).toContain(`${token}:`);
+      expect(css).toContain(`var(${token})`);
+    }
+  });
+});
+
 describe("skala tipe dan jarak", () => {
   it("token didefinisikan sekali di :root", () => {
     for (const token of ["--fs-panel", "--fs-section", "--fs-meta", "--sp-1", "--sp-2", "--sp-3"]) {
