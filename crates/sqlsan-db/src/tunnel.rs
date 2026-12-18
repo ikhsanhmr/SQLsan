@@ -79,6 +79,9 @@ pub fn ssh_args(ssh: &SshConfig, local_port: u16) -> Vec<String> {
             "127.0.0.1:{}:{}:{}",
             local_port, ssh.remote_host, ssh.remote_port
         ),
+        // "--" menutup penguraian opsi: tujuan setelahnya selalu dibaca sebagai
+        // tujuan, sekalipun suatu saat validate() dilonggarkan.
+        "--".into(),
         format!("{}@{}", ssh.user, ssh.host),
     ]
 }
@@ -247,6 +250,69 @@ mod tests {
         assert!(a.contains(&"/keys/id_ed25519".to_string()));
         assert!(a.contains(&"tunnel@bastion.example".to_string()));
         assert!(a.contains(&"BatchMode=yes".to_string()));
+    }
+
+    #[test]
+    fn ssh_args_put_double_dash_before_the_destination() {
+        let ssh = SshConfig {
+            host: "bastion.example".into(),
+            port: 22,
+            user: "tunnel".into(),
+            private_key_path: "/keys/id_ed25519".into(),
+            remote_host: "10.0.0.5".into(),
+            remote_port: 3306,
+            local_port: 0,
+        };
+        let a = ssh_args(&ssh, 15000);
+        let i = a
+            .iter()
+            .position(|x| x == "--")
+            .expect("argv harus memuat --");
+        assert_eq!(
+            a.get(i + 1).map(String::as_str),
+            Some("tunnel@bastion.example")
+        );
+        assert_eq!(
+            i,
+            a.len() - 2,
+            "-- harus tepat sebelum tujuan, sebagai argumen terakhir kedua"
+        );
+    }
+
+    #[test]
+    fn normal_profile_still_produces_the_same_argv() {
+        let ssh = SshConfig {
+            host: "bastion.example".into(),
+            port: 2222,
+            user: "tunnel".into(),
+            private_key_path: "/keys/id_ed25519".into(),
+            remote_host: "10.0.0.5".into(),
+            remote_port: 3306,
+            local_port: 0,
+        };
+        let a = ssh_args(&ssh, 15000);
+        assert_eq!(
+            a,
+            vec![
+                "-N",
+                "-o",
+                "BatchMode=yes",
+                "-o",
+                "ExitOnForwardFailure=yes",
+                "-o",
+                "StrictHostKeyChecking=accept-new",
+                "-o",
+                "ServerAliveInterval=30",
+                "-i",
+                "/keys/id_ed25519",
+                "-p",
+                "2222",
+                "-L",
+                "127.0.0.1:15000:10.0.0.5:3306",
+                "--",
+                "tunnel@bastion.example",
+            ]
+        );
     }
 
     #[test]
