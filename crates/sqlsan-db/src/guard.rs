@@ -85,6 +85,19 @@ pub fn classify(sql: &str) -> SafetyVerdict {
             "UPDATE" if !has_top_level_keyword(&stripped, "WHERE") => {
                 Some("UPDATE without WHERE changes every row".to_string())
             }
+            // F27: ALTER yang membuang objek/data dan RENAME juga harus dikonfirmasi.
+            "ALTER" if has_top_level_keyword(&stripped, "DROP") => {
+                Some("ALTER ... DROP removes a column, index or partition and its data".to_string())
+            }
+            "ALTER" if has_top_level_keyword(&stripped, "TRUNCATE") => {
+                Some("ALTER ... TRUNCATE PARTITION deletes the partition's rows".to_string())
+            }
+            "RENAME" if has_top_level_keyword(&stripped, "TABLE") => {
+                Some("RENAME TABLE renames a table; queries and apps may break".to_string())
+            }
+            "INSERT" if has_top_level_keyword(&stripped, "SELECT") => {
+                Some("INSERT ... SELECT copies rows from another table".to_string())
+            }
             _ => None,
         };
         if let Some(r) = reason {
@@ -367,5 +380,47 @@ mod whitespace_bypass_tests {
     #[test]
     fn select_biasa_dengan_spasi_aneh_tetap_boleh() {
         assert!(enforce_read_only(&ro(), "SELECT  *\nFROM t WHERE id = 1").is_ok());
+    }
+}
+
+#[cfg(test)]
+mod destructive_alter_tests {
+    use super::*;
+
+    #[test]
+    fn alter_drop_minta_konfirmasi() {
+        for sql in [
+            "ALTER TABLE t DROP COLUMN x",
+            "ALTER TABLE t DROP PARTITION p0",
+            "ALTER TABLE t TRUNCATE PARTITION p0",
+        ] {
+            let v = classify(sql);
+            assert!(v.requires_confirmation, "harus dikonfirmasi: {sql}");
+        }
+    }
+
+    #[test]
+    fn rename_table_minta_konfirmasi() {
+        let v = classify("RENAME TABLE a TO b");
+        assert!(v.requires_confirmation);
+    }
+
+    #[test]
+    fn insert_select_minta_konfirmasi() {
+        let v = classify("INSERT INTO t SELECT * FROM lain");
+        assert!(v.requires_confirmation);
+    }
+
+    #[test]
+    fn alter_biasa_tidak_minta_konfirmasi() {
+        for sql in [
+            "ALTER TABLE t ADD COLUMN y INT",
+            "ALTER TABLE t MODIFY COLUMN y BIGINT",
+        ] {
+            assert!(
+                !classify(sql).requires_confirmation,
+                "tidak perlu konfirmasi: {sql}"
+            );
+        }
     }
 }

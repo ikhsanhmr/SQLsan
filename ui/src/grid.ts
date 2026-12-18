@@ -588,6 +588,20 @@ export class ResultGrid {
     }
   }
 
+  /// Tandai hasil di grid sebagai basi (mis. query terakhir gagal atau dibatalkan).
+  /// Baris lama dibuang supaya tidak disangka hasil query yang baru.
+  markStale(reason: string) {
+    this.rs = null;
+    this.resetSelection();
+    this.renderEmpty();
+    this.statusText.textContent = `No results (${reason}).`;
+  }
+
+  /// Nama kolom hasil yang sedang tampil (dipakai dialog "Add row").
+  columnNames(): string[] {
+    return this.rs ? this.rs.columns.map((c) => c.name) : [];
+  }
+
   currentSql(): string {
     return this.rs?.sql ?? "";
   }

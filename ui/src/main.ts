@@ -722,6 +722,8 @@ async function runSql(sql: string, db?: string, table?: string) {
     setStatus("Query batch completed successfully");
     renderResultTabs();
   } catch (e) {
+    // S6: hasil lama tidak boleh tampak seperti hasil query yang baru gagal.
+    grid.markStale("last query failed");
     setStatus("Query failed.");
     statusRows.textContent = "0 row(s)";
     errorModal("Query failed", e);
@@ -743,6 +745,8 @@ async function runCurrent(resetPage: boolean, page?: number) {
       firstRow.value = String(page);
       setStatus(`page ${page} · ${rs.rows.length} rows`);
     } catch (e) {
+      // S6: hasil lama tidak boleh tampak seperti hasil query yang baru gagal.
+      grid.markStale("last query failed");
       errorModal("Query failed", e);
     }
     return;
@@ -756,6 +760,43 @@ async function exportTable(db: string, table: string) {
   if (!db || !table) return toast("Select a table first.", "err");
   await runSql(`SELECT * FROM \`${db}\`.\`${table}\` LIMIT 20000;`, db, table);
   await exportCurrent();
+}
+
+/// Dialog "Add row": satu input per kolom hasil, lalu INSERT lewat backend.
+function addRowDialog() {
+  const columns = grid.columnNames();
+  if (!columns.length) {
+    toast("Run a query on a single table first.", "err");
+    return;
+  }
+  const inputs = new Map<string, HTMLInputElement>();
+  const body = el("div", { class: "form" });
+  for (const name of columns) {
+    const input = el("input", { type: "text", placeholder: "empty = NULL" }) as HTMLInputElement;
+    inputs.set(name, input);
+    body.append(el("label", { class: "field" }, [el("span", { text: name }), input]));
+  }
+  modal({
+    title: "Add row",
+    wide: true,
+    body,
+    buttons: [
+      { label: "Cancel" },
+      {
+        label: "Insert",
+        primary: true,
+        onClick: async () => {
+          const values: [string, { t: string; v?: string }][] = [];
+          for (const [name, input] of inputs) {
+            const raw = input.value;
+            values.push([name, raw === "" ? { t: "null" } : { t: "text", v: raw }]);
+          }
+          await grid.insertRow(values as never);
+          return true;
+        },
+      },
+    ],
+  });
 }
 
 async function exportCurrent() {
@@ -782,12 +823,18 @@ async function exportCurrent() {
         onClick: async () => {
           const { save } = await import("@tauri-apps/plugin-dialog");
           const ext = fmt.value === "csv" ? "csv" : fmt.value === "json" ? "json" : "sql";
+          if (fmt.value === "sql_insert" && !grid.currentTable()) {
+            toast("SQL INSERT export needs a result from a single table. Run a table query first.", "err");
+            return;
+          }
           const path = await save({ defaultPath: `result.${ext}` });
           if (!path) return;
           const opts = {
             format: fmt.value as "csv" | "json" | "sql_insert",
             database: grid.currentDatabase() || state.currentDb,
-            table: grid.currentTable() || state.currentTable,
+            // S9: tabel HARUS dari hasil query (satu tabel), bukan dari pohon objek.
+            // Query bebas (join/ad-hoc) tidak punya tabel tunggal → ekspor INSERT ditolak backend.
+            table: grid.currentTable(),
             sql,
             csv_header: true,
             batch_rows: 200,

@@ -33,11 +33,18 @@ export async function usersDialog() {
     const host = (await promptDialog("New user", "Host (e.g. % or localhost)", "%")) ?? "%";
     const pw = await promptDialog("New user", "Password", "");
     if (pw === null) return;
-    const q = (s: string) => s.replace(/'/g, "''");
-    const sql = `CREATE USER '${q(name)}'@'${q(host)}' IDENTIFIED BY '${q(pw)}';`;
+    // SQL disusun backend (quote_string), bukan di UI: password berisi backslash
+    // atau tanda kutip tidak boleh merusak pernyataan.
+    let sql = "";
+    try {
+      sql = await api.previewCreateUser(name, host, pw, null);
+    } catch (e) {
+      errorModal("Failed to prepare the statement", e);
+      return;
+    }
     if (!(await confirmDialog("Confirm", sql))) return;
     try {
-      await api.adminSql(sql, true);
+      await api.createUser(name, host, pw, null);
       toast("User created.");
       void load();
     } catch (e) {

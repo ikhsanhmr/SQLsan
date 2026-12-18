@@ -64,6 +64,22 @@ pub async fn grants(session: &Session, user: &str, host: &str) -> DbResult<Vec<S
 }
 
 /// SQL untuk membuat user. Password tidak pernah ditulis ke log.
+/// Buat user lewat jalur resmi: SQL disusun backend (quote_string), bukan UI.
+pub async fn create_user(
+    session: &Session,
+    user: &str,
+    host: &str,
+    password: &str,
+    database: Option<&str>,
+) -> DbResult<String> {
+    let sql = create_user_sql(user, host, password, database);
+    crate::guard::enforce_read_only(&session.cfg, &sql)?;
+    for stmt in crate::sqltext::split_statements(&sql) {
+        session.exec_admin(&stmt).await?;
+    }
+    Ok(sql)
+}
+
 pub fn create_user_sql(user: &str, host: &str, password: &str, database: Option<&str>) -> String {
     let mut s = format!(
         "CREATE USER {}@{} IDENTIFIED BY {};",

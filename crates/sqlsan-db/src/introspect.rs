@@ -251,11 +251,7 @@ pub async fn columns(session: &Session, db: &str, table: &str) -> DbResult<Vec<C
             // COLUMN_DEFAULT NULL berarti "tanpa default"; string kosong berarti
             // DEFAULT ''. Keduanya harus dibedakan supaya MODIFY COLUMN tidak
             // menghapus DEFAULT ''.
-            default: if row[4].is_null() {
-                None
-            } else {
-                Some(row[4].to_display())
-            },
+            default: default_from_cell(&row[4]),
             extra: row[5].to_display(),
             key: row[6].to_display(),
             charset: Some(row[7].to_display()).filter(|s| !s.is_empty()),
@@ -456,4 +452,41 @@ fn _unused(row: &sqlx::mysql::MySqlRow) -> Option<String> {
 #[allow(dead_code)]
 fn _q(name: &str) -> String {
     quote_ident(name)
+}
+
+/// COLUMN_DEFAULT NULL berarti "tanpa default"; string kosong berarti `DEFAULT ''`.
+/// Keduanya harus dibedakan supaya MODIFY COLUMN tidak menghapus `DEFAULT ''`.
+pub fn default_from_cell(cell: &crate::value::Cell) -> Option<String> {
+    if cell.is_null() {
+        None
+    } else {
+        Some(cell.to_display())
+    }
+}
+
+#[cfg(test)]
+mod default_mapping_tests {
+    use super::*;
+    use crate::value::Cell;
+
+    #[test]
+    fn null_berarti_tanpa_default() {
+        assert_eq!(default_from_cell(&Cell::Null), None);
+    }
+
+    #[test]
+    fn string_kosong_berarti_default_kosong() {
+        assert_eq!(
+            default_from_cell(&Cell::Text(String::new())),
+            Some(String::new())
+        );
+    }
+
+    #[test]
+    fn nilai_biasa_dipertahankan() {
+        assert_eq!(
+            default_from_cell(&Cell::Text("halo".into())),
+            Some("halo".into())
+        );
+    }
 }

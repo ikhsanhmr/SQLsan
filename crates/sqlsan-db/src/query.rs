@@ -143,6 +143,11 @@ pub fn decode_cell(row: &MySqlRow, i: usize) -> Cell {
             .try_get::<chrono::NaiveTime, _>(i)
             .map(|v| Cell::Text(v.format("%H:%M:%S%.f").to_string()))
             .unwrap_or_else(|_| text_or_bytes(row, i)),
+        // B6: tipe teks non-UTF8 (latin1/gbk/sjis) tetap dibaca sebagai teks.
+        // Server mengonversi ke charset koneksi (utf8mb4); kalau byte yang datang
+        // ternyata bukan UTF-8 valid, pakai decode lossy, JANGAN hex.
+        "CHAR" | "VARCHAR" | "TINYTEXT" | "TEXT" | "MEDIUMTEXT" | "LONGTEXT" | "ENUM" | "SET"
+        | "JSON" => text_lossy(row, i),
         "BLOB" | "TINYBLOB" | "MEDIUMBLOB" | "LONGBLOB" | "BINARY" | "VARBINARY" | "BIT"
         | "GEOMETRY" => bytes_or_text(row, i),
         _ => text_or_bytes(row, i),
@@ -156,6 +161,18 @@ fn text_or_bytes(row: &MySqlRow, i: usize) -> Cell {
         return Cell::Text(s);
     }
     bytes_or_text(row, i)
+}
+
+/// Kolom teks: utamakan decode UTF-8, kalau gagal pakai lossy (bukan hex).
+/// Ini yang membuat kolom latin1/gbk tidak lagi tampil sebagai deretan hex.
+fn text_lossy(row: &MySqlRow, i: usize) -> Cell {
+    if let Ok(s) = row.try_get_unchecked::<String, _>(i) {
+        return Cell::Text(s);
+    }
+    match row.try_get_unchecked::<Vec<u8>, _>(i) {
+        Ok(b) => Cell::Text(String::from_utf8_lossy(&b).to_string()),
+        Err(_) => Cell::Unsupported("<unreadable>".into()),
+    }
 }
 
 /// Kolom biner: tampilkan sebagai teks bila isinya UTF-8 yang wajar,
@@ -419,5 +436,52 @@ mod big_int_tests {
     fn teks_integer_besar_tetap_utuh() {
         let c = safe_int(9_007_199_254_740_993);
         assert_eq!(c.to_display(), "9007199254740993");
+    }
+}
+
+#[cfg(test)]
+mod regression_locks {
+    use super::*;
+
+    #[test]
+    fn paginasi_tidak_pernah_membungkus_derived_table() {
+        // Kalau ada yang mengembalikan pola "SELECT * FROM (...) AS x", tes ini gagal.
+        for q in [
+            "SELECT a.id, b.id FROM a JOIN b ON a.id = b.a_id",
+            "SELECT * FROM t ORDER BY id",
+            "SELECT * FROM t WHERE x = 1",
+        ] {
+            for page in 1..4u32 {
+                let (sql, _) = build_paged_sql(q, page, 50);
+                assert!(
+                    !sql.contains("_sqlsan_page")
+                        && !sql
+                            .trim_start()
+                            .to_uppercase()
+                            .starts_with("SELECT * FROM ("),
+                    "query dibungkus derived table: {sql}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn integer_besar_tidak_pernah_jadi_angka_json() {
+        // Nilai di luar 2^53-1 harus berupa teks, bukan angka.
+        let cells = [
+            safe_int(9_007_199_254_740_993),
+            safe_int(-9_007_199_254_740_993),
+            safe_int_u(18_446_744_073_709_551_615),
+        ];
+        for c in cells {
+            let json = serde_json::to_string(&c).unwrap();
+            assert!(
+                !json.contains("\"v\":9")
+                    && !json.contains("\"v\":-9")
+                    && !json.contains("\"v\":1"),
+                "nilai besar terkirim sebagai angka: {json}"
+            );
+            assert!(json.contains("\"t\":\"text\""), "harus jadi teks: {json}");
+        }
     }
 }

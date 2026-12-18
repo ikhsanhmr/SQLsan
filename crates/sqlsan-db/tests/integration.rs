@@ -1386,3 +1386,67 @@ async fn no_backslash_escapes_tidak_merusak_kutip() {
     let mode = rs.rows[0][0].to_display().to_uppercase();
     assert!(!mode.contains("NO_BACKSLASH_ESCAPES"), "mode: {mode}");
 }
+
+#[tokio::test]
+async fn create_user_mengutip_password_dengan_benar() {
+    let Some(c) = setup("SQLSAN_TEST_MYSQL", "mkuser").await else {
+        return;
+    };
+    let user = format!("sqlsan_uji_{}", std::process::id());
+    let pw = "p\\'; DROP TABLE x; --";
+    let sql = admin::create_user_sql(&user, "%", pw, None);
+    assert!(sql.contains("IDENTIFIED BY"), "sql: {sql}");
+    // Password tetap berada di dalam satu literal: tidak ada pernyataan kedua.
+    assert_eq!(
+        sqlsan_db::sqltext::split_statements(&sql).len(),
+        1,
+        "password tidak boleh memecah pernyataan: {sql}"
+    );
+    admin::create_user(&c.s, &user, "%", pw, None)
+        .await
+        .expect("create user harus berhasil");
+    // user benar-benar bisa login dengan password itu
+    // user baru tidak punya hak pada database uji, jadi sambung tanpa default db
+    let cfg = ConnectionConfig::new("uji", "127.0.0.1", 3306, &user);
+    let s = Session::connect(&cfg, pw).await;
+    assert!(
+        s.is_ok(),
+        "login user baru gagal: {:?}",
+        s.err().map(|e| e.to_string())
+    );
+    let _ = c.s.exec_admin(&format!("DROP USER '{}'@'%'", user)).await;
+}
+
+#[tokio::test]
+async fn kolom_teks_latin1_tampil_sebagai_teks_bukan_hex() {
+    let Some(c) = setup("SQLSAN_TEST_MYSQL", "latin1").await else {
+        return;
+    };
+    let t = format!("`{}`.`latin_uji`", c.db);
+    c.s.exec_admin(&format!(
+        "CREATE TABLE {} (id INT PRIMARY KEY, nama VARCHAR(50) CHARACTER SET latin1) DEFAULT CHARSET=latin1",
+        t
+    ))
+    .await
+    .unwrap();
+    // "café" dalam latin1: 0x63 0x61 0x66 0xE9
+    c.s.exec_admin(&format!("INSERT INTO {} VALUES (1, _latin1'caf\\xE9')", t))
+        .await
+        .unwrap();
+    let rs = query::run(
+        &c.s,
+        &format!("SELECT nama FROM {}", t),
+        &query::QueryOptions::default(),
+        true,
+    )
+    .await
+    .unwrap();
+    let cell = &rs.rows[0][0];
+    let text = cell.to_display();
+    assert!(
+        !matches!(cell, sqlsan_db::value::Cell::Blob(_)),
+        "kolom teks tidak boleh jadi Blob/hex: {text}"
+    );
+    assert!(text.starts_with("caf"), "isi: {text}");
+    let _ = c.s.exec_admin(&format!("DROP TABLE {}", t)).await;
+}

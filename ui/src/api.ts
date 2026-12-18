@@ -271,6 +271,12 @@ export const api = {
   alterTable: (current: TableDesign, desired: TableDesign) =>
     call<string[]>("db_alter_table", { current, desired }),
 
+  // user & hak akses (SQL disusun backend)
+  previewCreateUser: (user: string, host: string, password: string, database: string | null) =>
+    call<string>("db_preview_create_user", { user, host, password, database }),
+  createUser: (user: string, host: string, password: string, database: string | null) =>
+    call<string>("db_create_user", { user, host, password, database }),
+
   // backup / restore / impor
   dump: (path: string, opts: DumpOptions, overwrite = false) =>
     call<{ tables: number; rows: number; bytes: number; elapsed_ms: number }>("db_dump", { path, opts, overwrite }),

@@ -700,6 +700,35 @@ async fn db_preview_alter_table(
     ddl::preview_alter(&current, &desired).map_err(err)
 }
 
+/// SQL CREATE USER yang disusun backend (dipakai dialog untuk pratinjau).
+#[tauri::command]
+fn db_preview_create_user(
+    user: String,
+    host: String,
+    password: String,
+    database: Option<String>,
+) -> String {
+    admin::create_user_sql(&user, &host, &password, database.as_deref())
+}
+
+#[tauri::command]
+async fn db_create_user(
+    state: State<'_, Arc<AppState>>,
+    user: String,
+    host: String,
+    password: String,
+    database: Option<String>,
+) -> CmdResult<String> {
+    state
+        .with_session(move |s| async move {
+            let s = s.as_ref();
+            admin::create_user(s, &user, &host, &password, database.as_deref())
+                .await
+                .map_err(err)
+        })
+        .await
+}
+
 // ---------------------------------------------------------------- backup
 
 #[tauri::command]
@@ -1100,6 +1129,8 @@ pub fn run() {
             db_preview_edit,
             db_apply_edit,
             db_apply_batch,
+            db_preview_create_user,
+            db_create_user,
             db_export,
             db_load_design,
             db_create_table,

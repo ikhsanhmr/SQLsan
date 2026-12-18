@@ -264,6 +264,9 @@ fn build_options(
         .username(&cfg.user)
         .password(password)
         .ssl_mode(cfg.ssl_mode.to_sqlx())
+        // B6: charset koneksi utf8mb4 supaya server mengonversi kolom latin1/gbk
+        // ke UTF-8 saat dikirim (bukan dikirim sebagai byte mentah).
+        .charset("utf8mb4")
         .statement_cache_capacity(32);
     if !cfg.default_database.is_empty() {
         o = o.database(&cfg.default_database);
