@@ -365,8 +365,20 @@ function truncationLabel(): string {
   if (!truncationMessage) return "";
   const mm = typeof window.matchMedia === "function" ? window.matchMedia : undefined;
   const narrow = typeof mm === "function" ? mm.call(window, "(max-width: 1100px)").matches : false;
-  return narrow ? "Result truncated" : truncationMessage;
+  return narrow ? "Truncated" : truncationMessage;
 }
+/// Di tinggi rendah chip + tombol pindah ke bilah status supaya bilah alat tetap
+/// satu baris dan baris data tidak habis.
+function layoutTruncationBadge() {
+  const statusBar = grid.root.querySelector(".grid-status");
+  const low = window.innerHeight <= 560;
+  if (low && statusBar) {
+    if (truncationNote.parentElement !== statusBar) statusBar.append(truncationNote, pageResultsButton);
+  } else if (truncationNote.parentElement !== rtNoteGroup) {
+    rtNoteGroup.append(truncationNote, pageResultsButton);
+  }
+}
+
 function refreshTruncationLabel() {
   if (!truncationMessage) return;
   truncationNote.textContent = truncationLabel();
@@ -386,14 +398,15 @@ pageResultsButton.onclick = () => {
   void runSql(executed);
 };
 
-function showTruncation(rs: { truncated: boolean; rows: unknown[]; own_limit?: boolean }) {
-  const info = truncationInfo(rs.truncated, rs.rows.length, rs.own_limit === true);
+function showTruncation(rs: { truncated: boolean; rows: unknown[]; pageable?: boolean }) {
+  const info = truncationInfo(rs.truncated, rs.rows.length, rs.pageable === true);
   truncationMessage = info.message;
   truncationNote.textContent = truncationLabel();
   // Teks penuh tetap terbaca lewat tooltip saat bilah menyempitkannya.
   truncationNote.title = info.message;
   truncationNote.style.display = info.message ? "" : "none";
   pageResultsButton.style.display = info.canPage ? "" : "none";
+  layoutTruncationBadge();
 }
 
 /// N18a: pemberitahuan dan tombolnya harus hilang begitu hasilnya bukan milik grid.
@@ -419,6 +432,7 @@ const whereButton = tbBtn("filter", "Write the active filters into the editor as
 whereButtonEl = whereButton;
 whereButton.disabled = true;
 
+const rtNoteGroup = el("div", { class: "rt-group rt-note" });
 const resultToolbar = el("div", { class: "result-toolbar" }, [
   el("div", { class: "rt-group" }, [
     tbBtn("refresh", "Run the query again", () => runCurrent(true), "Re-run"),
@@ -428,7 +442,7 @@ const resultToolbar = el("div", { class: "result-toolbar" }, [
     copyButton,
     whereButton,
   ]),
-  el("div", { class: "rt-group rt-note" }, [truncationNote, pageResultsButton]),
+  rtNoteGroup,
   el("div", { class: "rt-group rt-end" }, [
     readOnlyCombo,
     limitRowsToggle,
@@ -1006,8 +1020,8 @@ async function runSql(sql: string, db?: string, table?: string) {
     // Kueri yang membatasi barisnya sendiri tidak bisa ditambah lewat paging:
     // backend tidak menempelkan OFFSET saat SQL sudah punya LIMIT, jadi tombolnya
     // hanya akan mengambil ulang baris yang sama (duplikat).
-    grid.setQueryLimit(rs.own_limit === true);
-    grid.setLoadMore(pageSize > 0 && rs.rows.length >= pageSize && rs.own_limit !== true, `Load ${pageSize} more`);
+    grid.setQueryLimit(rs.pageable !== true);
+    grid.setLoadMore(pageSize > 0 && rs.rows.length >= pageSize && rs.pageable === true, `Load ${pageSize} more`);
     setLastQuery(state.connectionId || "no-connection", sql);
     addEntry(state.connectionId || "no-connection", { sql, at: Date.now(), ok: true, ms: rs.elapsed_ms });
     const total = performance.now() - started;
@@ -1046,8 +1060,8 @@ async function runCurrent(resetPage: boolean, page?: number) {
       showTruncation(rs);
       firstRow.value = String(page);
       const size = grid.getPageSize();
-      grid.setQueryLimit(rs.own_limit === true);
-      grid.setLoadMore(size > 0 && rs.rows.length >= size && rs.own_limit !== true, `Load ${size} more`);
+      grid.setQueryLimit(rs.pageable !== true);
+      grid.setLoadMore(size > 0 && rs.rows.length >= size && rs.pageable === true, `Load ${size} more`);
       setStatus(`page ${page} · ${rs.rows.length} rows`);
     } catch (e) {
       // S6: hasil lama tidak boleh tampak seperti hasil query yang baru gagal.
@@ -1360,8 +1374,8 @@ async function loadMoreRows() {
     );
     grid.appendResult(rs);
     grid.setPage(page);
-    grid.setQueryLimit(rs.own_limit === true);
-    grid.setLoadMore(rs.rows.length >= size && rs.own_limit !== true, `Load ${size} more`);
+    grid.setQueryLimit(rs.pageable !== true);
+    grid.setLoadMore(rs.rows.length >= size && rs.pageable === true, `Load ${size} more`);
     renderResultTabs();
     setStatus(`Showing ${grid.rowCount()} rows so far.`);
   } catch (e) {

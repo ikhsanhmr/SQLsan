@@ -261,6 +261,8 @@ export class ResultGrid {
   }
 
   private renderEmpty() {
+    // Tanpa hasil tidak ada kolom; kepala kolom hanya memakan ruang panel.
+    this.root.classList.add("no-result");
     this.headRow.innerHTML = "";
     this.filterRow.innerHTML = "";
     this.body.innerHTML = "";
@@ -295,6 +297,7 @@ export class ResultGrid {
   private buildHead() {
     this.headRow.innerHTML = "";
     this.emptyState.style.display = "none";
+    this.root.classList.remove("no-result");
     this.scroll.style.display = "block";
     this.sizeSelect.disabled = false;
     this.filterInput.disabled = false;
