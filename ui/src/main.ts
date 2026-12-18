@@ -868,7 +868,9 @@ async function connect(id: string, opts: { quiet?: boolean; keepDatabase?: boole
     if (!opts.quiet) {
       errorModal("Connection failed", e, {
         context: cfg ? `Trying ${cfg.name}: ${cfg.user}@${cfg.host}:${cfg.port}.` : "The connection could not be opened.",
-        consequence: "No session was opened, so no query can run until a connection succeeds.",
+        consequence: state.connected
+          ? "The previous session is still open; queries keep running on it."
+          : "No session is open now, so no query can run until a connection succeeds.",
         retry: () => void connect(id, opts),
       });
     }
@@ -1062,9 +1064,14 @@ async function runSql(sql: string, db?: string, table?: string) {
     grid.markStale("last query failed");
     hideTruncation();
     setStatus("Query failed.");
+    // Kalimat akibat diturunkan dari keadaan grid yang sebenarnya, bukan dari
+    // asumsi: jalur lain bisa saja mempertahankan baris lama.
+    const cleared = grid.rowCount() === 0;
     errorModal("Query failed", e, {
-      context: "The statement was not run to completion.",
-      consequence: "The grid was cleared, so rows from an earlier query cannot be mistaken for this one.",
+      context: "Running this statement failed.",
+      consequence: cleared
+        ? "The grid is empty now: nothing on screen comes from this statement."
+        : "The rows still shown are from an earlier query, not from this one.",
       retry: () => void runSql(sql, db, table),
     });
   }
@@ -1094,9 +1101,12 @@ async function runCurrent(resetPage: boolean, page?: number) {
       // S6: hasil lama tidak boleh tampak seperti hasil query yang baru gagal.
       grid.markStale("last query failed");
       hideTruncation();
+      const cleared = grid.rowCount() === 0;
       errorModal("Query failed", e, {
-        context: `Trying to load page ${page}.`,
-        consequence: "The rows shown before were cleared; nothing on the server was changed.",
+        context: `Loading page ${page} failed.`,
+        consequence: cleared
+          ? "The grid is empty now: the rows from the previous page are gone."
+          : "The rows still shown are from the previous page, not from this one.",
         retry: () => void runCurrent(false, page),
       });
     }

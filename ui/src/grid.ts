@@ -983,6 +983,10 @@ export class ResultGrid {
       // bukan di bilah status ini.
     ].filter(Boolean);
     this.statusText.textContent = bits.join(" · ");
+    // Penanda kelas supaya CSS bisa menampilkan keterangan filter di jendela
+    // pendek: di sana teks status disembunyikan, dan filter yang aktif tidak
+    // boleh jadi tak terlihat.
+    this.root.classList.toggle("filtering", this.activeFilterCount() > 0);
     this.pageLabel.textContent = ` page ${this.page} `;
     this.prevBtn.disabled = this.page <= 1;
     // Halaman berikutnya hanya mungkin kalau kueri ini bisa dipaginasi dan halaman

@@ -23,7 +23,7 @@ export function preferencesDialog(): void {
         el("strong", { text: "Connect to the last connection on start" }),
         el("span", {
           class: "hint",
-          text: "SQLsan reopens the last connection, its database, its tabs, and the column widths.",
+          text: "Reopens the last connection, database, tabs, and column widths.",
         }),
       ]),
     ]),
@@ -51,7 +51,7 @@ export function preferencesDialog(): void {
   body.append(
     el("h3", { class: "pref-head", text: "Appearance" }),
     group,
-    el("p", { class: "hint", text: "The theme is applied immediately and remembered next time the app starts." }),
+    el("p", { class: "hint", text: "Applied immediately and remembered next time the app starts." }),
   );
 
   // --- Troubleshooting ---
@@ -70,7 +70,7 @@ export function preferencesDialog(): void {
         el("strong", { text: "Show the debug bar" }),
         el("span", {
           class: "hint",
-          text: "A thin line at the bottom of the window with the current scenario, connection, and row count. Only needed when tracing a problem; it is off by default.",
+          text: "Shows the current scenario, connection, and row count at the bottom of the window. Off by default.",
         }),
       ]),
     ]),
@@ -87,7 +87,7 @@ export function preferencesDialog(): void {
     el("label", { class: "pref-row" }, [autoBox, el("span", {}, [el("strong", { text: "Download updates automatically" })])]),
     el("p", {
       class: "hint",
-      text: "SQLsan checks for updates when it starts and every few hours, then downloads them in the background. Installing is always up to you: the app asks with a notice when the download is ready.",
+      text: "Checked at start and every few hours, then downloaded in the background. Installing is always up to you.",
     }),
   );
 
