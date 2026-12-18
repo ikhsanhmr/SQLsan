@@ -83,10 +83,11 @@ pub struct ResultSet {
     pub elapsed_ms: u64,
     /// True bila hasil dipotong karena melewati batas baris.
     pub truncated: bool,
-    /// True bila SQL pengguna sendiri sudah membatasi baris (LIMIT di tingkat atas),
-    /// sehingga paging tidak bisa dipakai untuk mengambil sisa hasil.
+    /// True bila backend benar-benar bisa memaginasi kueri ini (SELECT/WITH/TABLE
+    /// tanpa LIMIT tingkat atas dan tanpa penguncian baris). Diisi dari tempat yang
+    /// sama yang memutuskan menempelkan LIMIT/OFFSET; UI hanya membaca medan ini.
     #[serde(default)]
-    pub own_limit: bool,
+    pub pageable: bool,
     pub sql: String,
     /// Nama database yang dipakai saat query (untuk tabel tanpa kualifikasi).
     pub database: String,
@@ -103,5 +104,61 @@ impl ResultSet {
             .map(|c| quote_ident(&c.name))
             .collect::<Vec<_>>()
             .join(", ")
+    }
+}
+
+#[cfg(test)]
+mod serde_result {
+    use super::*;
+
+    /// Bentuk hasil kueri di kabel: nama medan persis seperti yang dibaca UI.
+    /// Perubahan nama/penghapusan medan harus terlihat di sini.
+    #[test]
+    fn bentuk_json_hasil_kueri() {
+        let json = serde_json::to_value(ResultSet::default()).unwrap();
+        let mut keys: Vec<&str> = json
+            .as_object()
+            .expect("ResultSet adalah objek JSON")
+            .keys()
+            .map(|k| k.as_str())
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            vec![
+                "columns",
+                "database",
+                "elapsed_ms",
+                "last_insert_id",
+                "pageable",
+                "rows",
+                "rows_affected",
+                "sql",
+                "truncated",
+            ]
+        );
+    }
+
+    #[test]
+    fn pageable_ikut_terserialisasi_dan_kompatibel_dengan_payload_lama() {
+        let rs = ResultSet {
+            truncated: true,
+            pageable: true,
+            ..Default::default()
+        };
+        let json = serde_json::to_value(&rs).unwrap();
+        assert_eq!(json.get("pageable"), Some(&serde_json::Value::Bool(true)));
+        assert!(
+            json.get("own_limit").is_none(),
+            "medan lama own_limit tidak boleh muncul lagi"
+        );
+        let back: ResultSet = serde_json::from_value(json).unwrap();
+        assert!(back.pageable);
+
+        // payload lama tanpa pageable tetap terbaca dan berarti "tidak bisa dipaginasi"
+        let mut old = serde_json::to_value(ResultSet::default()).unwrap();
+        old.as_object_mut().unwrap().remove("pageable");
+        let parsed: ResultSet = serde_json::from_value(old).unwrap();
+        assert!(!parsed.pageable);
     }
 }

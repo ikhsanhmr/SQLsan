@@ -270,49 +270,165 @@ pub fn first_keyword(sql: &str) -> String {
         .to_uppercase()
 }
 
-/// Cari kata kunci pada level atas (di luar tanda kurung).
-/// Ganti isi identifier ber-backtick dengan spasi (panjang tetap).
-fn blank_backtick_idents(sql: &str) -> String {
-    let b: Vec<char> = sql.chars().collect();
-    let mut out = String::with_capacity(sql.len());
-    let mut in_bt = false;
+/// Hasil pemindaian teks SQL: versi tersamarkan (literal, identifier backtick,
+/// dan komentar diganti spasi) plus posisi komentar di ujung teks.
+pub struct Scan {
+    /// Panjang sama dengan masukan; semua isi literal/identifier/komentar jadi spasi.
+    pub masked: String,
+    /// Indeks byte awal komentar baris yang berjalan sampai akhir teks.
+    pub trailing_line_comment: Option<usize>,
+    /// Teks berakhir di dalam komentar blok yang tidak ditutup.
+    pub unterminated_block_comment: bool,
+}
+
+/// Pindai SQL sekali jalan. Satu-satunya tempat aturan "apa itu literal, apa itu
+/// identifier, apa itu komentar" ditulis, supaya deteksi kata kunci dan
+/// penempatan klausa tidak pernah berbeda pendapat.
+pub fn scan(sql: &str) -> Scan {
+    let chars: Vec<char> = sql.chars().collect();
+    let mut byte_at: Vec<usize> = Vec::with_capacity(chars.len() + 1);
+    let mut acc = 0usize;
+    for c in &chars {
+        byte_at.push(acc);
+        acc += c.len_utf8();
+    }
+    byte_at.push(acc);
+
+    let mut masked = String::with_capacity(sql.len());
     let mut i = 0usize;
-    while i < b.len() {
-        let c = b[i];
-        if c == '`' {
-            in_bt = !in_bt;
-            out.push('`');
-        } else if in_bt {
-            out.push(' ');
-        } else {
-            out.push(c);
+    let mut st = 0u8; // 0 normal, 1 string ', 2 string ", 3 backtick, 4 komentar baris, 5 komentar blok
+    let mut line_start: Option<usize> = None;
+    while i < chars.len() {
+        let c = chars[i];
+        match st {
+            0 => {
+                if c == '\'' {
+                    st = 1;
+                    masked.push(' ');
+                } else if c == '"' {
+                    st = 2;
+                    masked.push(' ');
+                } else if c == '`' {
+                    st = 3;
+                    masked.push(' ');
+                } else if c == '-'
+                    && i + 1 < chars.len()
+                    && chars[i + 1] == '-'
+                    && (i + 2 >= chars.len() || chars[i + 2].is_whitespace())
+                {
+                    // MySQL: "--" baru komentar kalau diikuti spasi/akhir teks.
+                    // "5--3" adalah pengurangan, bukan komentar.
+                    st = 4;
+                    line_start = Some(i);
+                    masked.push_str("  ");
+                    i += 1;
+                } else if c == '#' {
+                    st = 4;
+                    line_start = Some(i);
+                    masked.push(' ');
+                } else if c == '/' && i + 1 < chars.len() && chars[i + 1] == '*' {
+                    st = 5;
+                    masked.push_str("  ");
+                    i += 1;
+                } else {
+                    masked.push(c);
+                }
+            }
+            1 => {
+                if c == '\\' && i + 1 < chars.len() {
+                    masked.push_str("  ");
+                    i += 1;
+                } else {
+                    if c == '\'' {
+                        st = 0;
+                    }
+                    masked.push(' ');
+                }
+            }
+            2 => {
+                if c == '"' {
+                    st = 0;
+                }
+                masked.push(' ');
+            }
+            3 => {
+                if c == '`' {
+                    st = 0;
+                }
+                masked.push(' ');
+            }
+            4 => {
+                if c == '\n' {
+                    st = 0;
+                    line_start = None;
+                    masked.push('\n');
+                } else {
+                    masked.push(' ');
+                }
+            }
+            _ => {
+                if c == '*' && i + 1 < chars.len() && chars[i + 1] == '/' {
+                    st = 0;
+                    masked.push_str("  ");
+                    i += 1;
+                } else {
+                    masked.push(' ');
+                }
+            }
         }
         i += 1;
     }
-    out
+    Scan {
+        masked,
+        trailing_line_comment: if st == 4 {
+            line_start.map(|ci| byte_at[ci])
+        } else {
+            None
+        },
+        unterminated_block_comment: st == 5,
+    }
+}
+
+/// Klausa tidak bisa ditempatkan dengan benar (komentar blok tidak ditutup).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClauseNotPlaced;
+
+/// Tambahkan potongan klausa di ujung kode, BUKAN setelah komentar di ujung teks.
+pub fn append_clause(sql: &str, clause: &str) -> Result<String, ClauseNotPlaced> {
+    let scan = scan(sql);
+    if scan.unterminated_block_comment {
+        return Err(ClauseNotPlaced);
+    }
+    match scan.trailing_line_comment {
+        Some(pos) => {
+            let (head, comment) = sql.split_at(pos);
+            Ok(format!("{}{} {}", head.trim_end(), clause, comment))
+        }
+        None => Ok(format!("{}{}", sql.trim_end(), clause)),
+    }
 }
 
 pub fn has_top_level_keyword(sql: &str, kw: &str) -> bool {
-    // S11: isi identifier backtick dibuang lebih dulu, supaya `where` sebagai
-    // nama kolom tidak dianggap klausa WHERE (itu mematikan konfirmasi DELETE).
-    let tanpa_ident = blank_backtick_idents(sql);
-    let s = strip_literals(&tanpa_ident).to_uppercase();
+    // S11: literal, identifier backtick, dan komentar disamarkan lebih dulu, jadi
+    // `where` sebagai nama kolom atau teks "LIMIT" di dalam string tidak dianggap
+    // klausa. Satu pemindai dipakai bersama append_clause.
+    let s = scan(sql).masked.to_uppercase();
     let kw = kw.to_uppercase();
-    let bytes: Vec<char> = s.chars().collect();
+    let chars: Vec<char> = s.chars().collect();
     let mut depth = 0i32;
     let mut i = 0usize;
-    while i < bytes.len() {
-        let c = bytes[i];
+    while i < chars.len() {
+        let c = chars[i];
         if c == '(' {
             depth += 1;
         } else if c == ')' {
             depth -= 1;
         } else if depth == 0 && (c.is_alphabetic() || c == '_') {
             let start = i;
-            while i < bytes.len() && (bytes[i].is_alphanumeric() || bytes[i] == '_') {
+            while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_') {
                 i += 1;
             }
-            let word: String = bytes[start..i].iter().collect();
+            let word: String = chars[start..i].iter().collect();
             if word == kw {
                 return true;
             }
@@ -597,5 +713,86 @@ mod tests {
         assert!(!is_quotable_ident("   "));
         assert!(!is_quotable_ident("a\nb"));
         assert!(!is_quotable_ident("a\u{0}b"));
+    }
+}
+
+#[cfg(test)]
+mod clause_placement {
+    use super::*;
+
+    #[test]
+    fn klausa_mendarat_sebelum_komentar_di_ujung() {
+        assert_eq!(
+            append_clause("SELECT 1 -- x", " LIMIT 5").unwrap(),
+            "SELECT 1 LIMIT 5 -- x"
+        );
+        assert_eq!(
+            append_clause("SELECT 1 # x", " LIMIT 5").unwrap(),
+            "SELECT 1 LIMIT 5 # x"
+        );
+        assert_eq!(
+            append_clause("SELECT 1 /* x */", " LIMIT 5").unwrap(),
+            "SELECT 1 /* x */ LIMIT 5"
+        );
+        assert_eq!(
+            append_clause("SELECT 1", " LIMIT 5").unwrap(),
+            "SELECT 1 LIMIT 5"
+        );
+        // komentar blok tidak ditutup: klausa tidak bisa ditempatkan
+        assert!(append_clause("SELECT 1 /* x", " LIMIT 5").is_err());
+    }
+
+    #[test]
+    fn dua_min_tanpa_spasi_bukan_komentar() {
+        // "5--3" adalah 5 - (-3); LIMIT tetap harus mendarat di ujung teks
+        assert_eq!(
+            append_clause("SELECT 5--3", " LIMIT 5").unwrap(),
+            "SELECT 5--3 LIMIT 5"
+        );
+        assert_eq!(
+            append_clause("SELECT 5 -- 3", " LIMIT 5").unwrap(),
+            "SELECT 5 LIMIT 5 -- 3"
+        );
+    }
+
+    #[test]
+    fn limit_di_literal_atau_backtick_bukan_klausa() {
+        assert!(!has_top_level_keyword("SELECT 'LIMIT' AS x", "LIMIT"));
+        assert!(!has_top_level_keyword(
+            "SELECT id AS `LIMIT` FROM t",
+            "LIMIT"
+        ));
+        assert!(!has_top_level_keyword(
+            "SELECT id FROM t /* LIMIT 5 */",
+            "LIMIT"
+        ));
+        assert!(!has_top_level_keyword(
+            "SELECT (SELECT 1 LIMIT 1) AS x",
+            "LIMIT"
+        ));
+        assert!(has_top_level_keyword("SELECT id FROM t LIMIT 5", "LIMIT"));
+        assert!(has_top_level_keyword("select id from t limit 5", "LIMIT"));
+    }
+
+    #[test]
+    fn backtick_di_dalam_literal_tidak_mengacaukan_pemindaian() {
+        // P2-3: literal berisi backtick dulu membuat LIMIT setelahnya tak terdeteksi
+        assert!(has_top_level_keyword(
+            "SELECT '`' AS x FROM t LIMIT 5",
+            "LIMIT"
+        ));
+        assert!(!has_top_level_keyword(
+            "SELECT '`' AS x FROM t WHERE a = 1",
+            "LIMIT"
+        ));
+        // escape backslash di dalam literal
+        assert!(!has_top_level_keyword(
+            "SELECT 'a\\' LIMIT 5' AS x",
+            "LIMIT"
+        ));
+        assert!(has_top_level_keyword(
+            "SELECT 'a\\' LIMIT 5' AS x LIMIT 3",
+            "LIMIT"
+        ));
     }
 }
