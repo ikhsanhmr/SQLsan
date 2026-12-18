@@ -1,4 +1,6 @@
 // Dialog sederhana: modal, konfirmasi, input, dan tampilan teks panjang.
+import { copyText } from "./copy";
+import { explainError, hasConnectionSettingsHandler, openConnectionSettings } from "./errors";
 // Modal ditumpuk: Escape hanya menutup dialog paling atas, dan tombol dimatikan
 // selama aksi asinkron berjalan supaya tidak terklik dua kali.
 
@@ -19,41 +21,11 @@ export function el<K extends keyof HTMLElementTagNameMap>(
 }
 
 /** Pesan galat yang bisa dibaca dari Error, string, atau galat IPC Tauri. */
-/// Kode galat MySQL yang sering muncul, dengan saran tindakan.
-const MYSQL_HINTS: [RegExp, string][] = [
-  [/\b1045\b|access denied for user/i, "Access denied: check the user name, password, and the host the server sees."],
-  [/\b1049\b|unknown database/i, "That database does not exist: reload the database list and pick an existing one."],
-  [/\b1064\b|syntax error/i, "The statement has a syntax error: check the highlighted part and run Format SQL."],
-  [/\b1146\b|doesn't exist|does not exist/i, "The table does not exist: reload the object tree, or check the selected database."],
-  [/\b2003\b|can't connect|could not connect/i, "The server is not reachable: check the host, port, and that MySQL is running."],
-  [/read-only/i, "This connection is read-only: change it in the connection settings and reconnect."],
-];
-
+// Klasifikasi galat ada di errors.ts: pesan asli tetap utuh, saran tindakan
+// ditambahkan sebagai kalimat terpisah.
 export function describeError(err: unknown): string {
-  const raw = rawErrorText(err);
-  for (const [re, hint] of MYSQL_HINTS) {
-    if (re.test(raw)) return `${hint}\n\nDetails: ${raw}`;
-  }
-  return raw;
-}
-
-function rawErrorText(err: unknown): string {
-  if (err === null || err === undefined) return "Unknown error.";
-  if (err instanceof Error) return err.message || err.name || "Unknown error.";
-  if (typeof err === "string") return err.replace(/^Error:\s*/, "");
-  if (typeof err === "object") {
-    const obj = err as Record<string, unknown>;
-    for (const key of ["message", "error", "detail", "reason"]) {
-      const value = obj[key];
-      if (typeof value === "string" && value.trim()) return value;
-    }
-    try {
-      return JSON.stringify(err);
-    } catch {
-      return String(err);
-    }
-  }
-  return String(err);
+  const info = explainError(err);
+  return info.suggestion ? `${info.suggestion}\n\nDetails: ${info.message}` : info.message;
 }
 
 export type ModalButton = {
@@ -233,8 +205,56 @@ export function textModal(title: string, text: string, extra?: Node) {
   return modal({ title, body, wide: true });
 }
 
-export function errorModal(title: string, err: unknown) {
-  textModal(title, describeError(err));
+export type ErrorModalOptions = {
+  /** Kalimat yang menjelaskan apa yang sedang dicoba saat galat muncul. */
+  context?: string;
+};
+
+/**
+ * Dialog galat: pesan asli, satu saran langkah berikutnya, dan tombol aksi.
+ * "Open connection settings" hanya muncul untuk galat yang memang bisa
+ * diperbaiki dari sana (auth, koneksi, read-only).
+ */
+export function errorModal(title: string, err: unknown, opts: ErrorModalOptions = {}) {
+  const info = explainError(err);
+  const body = el("div", { class: "err-body" });
+  if (opts.context) body.append(el("p", { class: "err-context", text: opts.context }));
+  const message = el("pre", { class: "code err-message" });
+  message.textContent = info.message;
+  body.append(message);
+  if (info.suggestion) {
+    body.append(
+      el("div", { class: "err-next" }, [
+        el("strong", { text: "What to do next" }),
+        el("p", { text: info.suggestion }),
+      ]),
+    );
+  }
+  const canOpenSettings = info.settings && hasConnectionSettingsHandler();
+  const buttons: ModalButton[] = [
+    {
+      label: "Copy message",
+      onClick: async () => {
+        const text = [title, "", info.message, info.suggestion ? `\nWhat to do next: ${info.suggestion}` : ""]
+          .join("\n")
+          .trim();
+        const ok = await copyText(text);
+        toast(ok ? "Error message copied." : "Could not copy the message.", ok ? "ok" : "err");
+        return false; // dialog tetap terbuka supaya pesan masih bisa dibaca
+      },
+    },
+    { label: "Close" },
+  ];
+  if (canOpenSettings) {
+    buttons.splice(1, 0, {
+      label: "Open connection settings",
+      primary: true,
+      onClick: () => {
+        if (!openConnectionSettings()) toast("No connection is open yet. Create one first.", "err");
+      },
+    });
+  }
+  modal({ title, body, wide: true, buttons });
 }
 
 export function toast(message: string, kind: "ok" | "err" = "ok") {

@@ -14,6 +14,6 @@ describe("sumber versi aplikasi", () => {
 
   it("judul memakai appVersion dari app_info", () => {
     expect(main).toMatch(/appVersion\s*=\s*info\.version/);
-    expect(main).toMatch(/`SQLsan\$\{ver\} - \[\$\{who\}\]`/);
+    expect(main).toMatch(/`SQLsan\$\{ver\} · \$\{who\}`/);
   });
 });

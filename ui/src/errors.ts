@@ -1,0 +1,97 @@
+// Klasifikasi galat: pesan asli tetap ditampilkan, ditambah saran langkah
+// berikutnya dan tombol aksi (buka pengaturan koneksi / salin pesan).
+export type ErrorKind =
+  | "auth"
+  | "connection"
+  | "connection-lost"
+  | "unknown-db"
+  | "missing-table"
+  | "syntax"
+  | "read-only"
+  | "constraint"
+  | "other";
+
+export type ErrorExplanation = {
+  /** Pesan asli dari server/backend, tanpa tambahan. */
+  message: string;
+  /** Satu langkah berikutnya yang bisa dikerjakan pengguna. */
+  suggestion: string;
+  kind: ErrorKind;
+  /** Galat ini bisa diperbaiki lewat pengaturan koneksi. */
+  settings: boolean;
+};
+
+type Rule = {
+  re: RegExp;
+  kind: ErrorKind;
+  suggestion: string;
+  settings?: boolean;
+};
+
+// Urutan penting: pola yang paling khas lebih dulu.
+const RULES: Rule[] = [
+  { re: /\b2003\b|can'?t connect|could not connect|connection refused/i, kind: "connection", settings: true, suggestion: "The server is not reachable. Check the host, port, VPN or firewall, and that MySQL is running, then reconnect." },
+  { re: /\b2002\b|server has gone away|gone away|\b2006\b|\b2013\b|lost connection|connection reset|broken pipe|not connected/i, kind: "connection-lost", settings: true, suggestion: "The session was dropped. Reconnect to the server; SQLsan retries the query once automatically." },
+  { re: /\b1045\b|access denied for user/i, kind: "auth", settings: true, suggestion: "Access denied. Check the user name and password, and the host the server sees for this connection." },
+  { re: /\b1130\b|is not allowed to connect/i, kind: "auth", settings: true, suggestion: "The server does not allow this host. Grant access for this host or connect from an allowed one." },
+  { re: /\b1044\b|access denied for database/i, kind: "auth", settings: true, suggestion: "The user has no rights on that database. Pick another database or grant the privilege." },
+  { re: /\b1049\b|unknown database/i, kind: "unknown-db", suggestion: "That database does not exist. Reload the database list and pick an existing one." },
+  { re: /\b1146\b|doesn'?t exist|does not exist/i, kind: "missing-table", suggestion: "The table or view does not exist. Reload the object tree, or check the selected database." },
+  { re: /\b1064\b|syntax error/i, kind: "syntax", suggestion: "The statement has a syntax error. Check the highlighted part, then run Format SQL." },
+  { re: /\b1062\b|duplicate entry/i, kind: "constraint", suggestion: "A unique key already has that value. Change the value or update the existing row." },
+  { re: /\b1451\b|\b1452\b|foreign key constraint/i, kind: "constraint", suggestion: "A foreign key blocks this change. Check the referenced rows before trying again." },
+  { re: /\b1213\b|deadlock/i, kind: "constraint", suggestion: "The statement lost a deadlock. Run it again; if it repeats, shorten the transaction." },
+  { re: /read[- ]only/i, kind: "read-only", settings: true, suggestion: "This connection is read-only. Change it in the connection settings and reconnect to write." },
+];
+
+export function rawErrorText(err: unknown): string {
+  if (err === null || err === undefined) return "Unknown error.";
+  if (err instanceof Error) return err.message || err.name || "Unknown error.";
+  if (typeof err === "string") return err.replace(/^Error:\s*/, "");
+  if (typeof err === "object") {
+    const obj = err as Record<string, unknown>;
+    for (const key of ["message", "error", "detail", "reason"]) {
+      const value = obj[key];
+      if (typeof value === "string" && value.trim()) return value;
+    }
+    try {
+      return JSON.stringify(err);
+    } catch {
+      return String(err);
+    }
+  }
+  return String(err);
+}
+
+export function explainError(err: unknown): ErrorExplanation {
+  const message = rawErrorText(err);
+  for (const rule of RULES) {
+    if (rule.re.test(message)) {
+      return { message, suggestion: rule.suggestion, kind: rule.kind, settings: rule.settings === true };
+    }
+  }
+  return { message, suggestion: "", kind: "other", settings: false };
+}
+
+/** Koneksi putus di tengah kueri: satu kali sambung ulang lalu ulangi kueri. */
+export function isConnectionLost(err: unknown): boolean {
+  const kind = explainError(err).kind;
+  return kind === "connection-lost" || kind === "connection";
+}
+
+let settingsHandler: (() => void) | null = null;
+
+/** main.ts mendaftarkan pembuka dialog koneksi; dialog galat memakainya. */
+export function setConnectionSettingsHandler(fn: (() => void) | null): void {
+  settingsHandler = fn;
+}
+
+export function hasConnectionSettingsHandler(): boolean {
+  return settingsHandler !== null;
+}
+
+export function openConnectionSettings(): boolean {
+  if (!settingsHandler) return false;
+  settingsHandler();
+  return true;
+}

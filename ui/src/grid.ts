@@ -7,6 +7,8 @@ import type { ResultSet, RowEdit } from "./api";
 import { api } from "./api";
 import { confirmDialog, describeError, el, errorModal, modal, toast } from "./dialogs";
 import { ROW_HEIGHT, cellText, filterRows, isNull, resultTable, sortRows, visibleRange, type Cell, type SortSpec } from "./lib";
+import { copyText, rowsToText, type CopyFormat } from "./copy";
+import { buildWhere } from "./where";
 
 export { ROW_HEIGHT };
 
@@ -17,6 +19,14 @@ export type GridHandlers = {
   onSelectionChange?: (count: number) => void;
   /** Sumber kolom kunci; bisa diganti saat pengujian tanpa backend. */
   keyColumns?: (database: string, table: string) => Promise<string[]>;
+  /** "Use as WHERE": kirim klausa siap tempel ke editor. */
+  onUseWhere?: (clause: string) => void;
+  /** "Load 200 more": ambil halaman berikutnya lalu tambahkan ke grid. */
+  onLoadMore?: () => void;
+  /** Lebar kolom berubah karena digeser pengguna. */
+  onWidthsChanged?: (widths: Record<string, number>) => void;
+  /** Keadaan kosong: satu langkah berikutnya yang bisa diklik. */
+  onRunRequest?: () => void;
 };
 
 export class ResultGrid {
@@ -46,6 +56,13 @@ export class ResultGrid {
   private rowIds = new Map<Cell[], number>();
   private editTarget: { database: string; table: string } | null = null;
   private keys: string[] = [];
+  /** Filter per kolom, sejajar dengan this.rs.columns. */
+  private colFilters: string[] = [];
+  private filterRow!: HTMLElement;
+  /** Lebar kolom per nama kolom, diingat lintas sesi lewat layout. */
+  private colWidths: Record<string, number> = {};
+  private loadMoreBtn!: HTMLButtonElement;
+  private clickTimer: number | null = null;
 
   constructor(private handlers: GridHandlers) {
     this.root = el("div", { class: "grid", role: "grid" });
@@ -53,7 +70,8 @@ export class ResultGrid {
     this.root.setAttribute("aria-label", "Query result");
 
     this.headRow = el("div", { class: "grid-row head-row", role: "row" });
-    const head = el("div", { class: "grid-head" }, [this.headRow]);
+    this.filterRow = el("div", { class: "grid-filter-row", role: "row", "aria-label": "Column filters" });
+    const head = el("div", { class: "grid-head" }, [this.headRow, this.filterRow]);
 
     this.spacer = el("div", { class: "grid-spacer" });
     this.body = el("div", { class: "grid-body" });
@@ -61,9 +79,12 @@ export class ResultGrid {
     this.scroll = el("div", { class: "grid-scroll" }, [this.spacer, this.body, this.noRows]);
     this.scroll.onscroll = () => this.onScroll();
 
+    const emptyRun = el("button", { type: "button", class: "empty-action", text: "Run the query (F9)" });
+    emptyRun.onclick = () => this.handlers.onRunRequest?.();
     this.emptyState = el("div", { class: "empty-state" }, [
       el("strong", { text: "No results yet" }),
       el("span", { text: "Run a query with F9 or Ctrl+Enter; the rows appear here." }),
+      emptyRun,
     ]);
 
     // kontrol bilah status: dibuat sekali supaya kotak cari tidak kehilangan fokus
@@ -95,7 +116,12 @@ export class ResultGrid {
       this.renderRows();
       this.updateStatus();
     };
+    this.loadMoreBtn = el("button", { type: "button", class: "load-more", text: "Load 200 more" }) as HTMLButtonElement;
+    this.loadMoreBtn.title = "Fetch the next 200 rows and add them below the current ones";
+    this.loadMoreBtn.style.display = "none";
+    this.loadMoreBtn.onclick = () => this.handlers.onLoadMore?.();
     const pager = el("span", { class: "pager" }, [
+      this.loadMoreBtn,
       this.prevBtn,
       this.pageLabel,
       this.nextBtn,
@@ -150,6 +176,7 @@ export class ResultGrid {
     this.rs = rs;
     this.sort = null;
     this.filter = "";
+    this.colFilters = rs.columns.map(() => "");
     this.filterInput.value = "";
     this.resetSelection();
     this.pending.clear();
@@ -167,6 +194,7 @@ export class ResultGrid {
     this.rs = null;
     this.sort = null;
     this.filter = "";
+    this.colFilters = [];
     this.filterInput.value = "";
     this.rowIds.clear();
     this.editTarget = null;
@@ -216,6 +244,7 @@ export class ResultGrid {
 
   private renderEmpty() {
     this.headRow.innerHTML = "";
+    this.filterRow.innerHTML = "";
     this.body.innerHTML = "";
     this.spacer.style.height = "0px";
     this.emptyState.style.display = "flex";
@@ -231,7 +260,18 @@ export class ResultGrid {
 
   private view(): Cell[][] {
     if (!this.rs) return [];
-    return sortRows(filterRows(this.rs.rows, this.filter), this.sort);
+    let rows = this.rs.rows;
+    const active = this.colFilters.map((v) => v.trim());
+    if (active.some(Boolean)) {
+      rows = rows.filter((row) =>
+        active.every((needle, i) => {
+          if (!needle) return true;
+          const cell = row[i];
+          return cell !== undefined && cellText(cell).toLowerCase().includes(needle.toLowerCase());
+        }),
+      );
+    }
+    return sortRows(filterRows(rows, this.filter), this.sort);
   }
 
   private buildHead() {
@@ -266,6 +306,26 @@ export class ResultGrid {
       });
       cell.dataset.col = String(i);
       cell.append(el("span", { class: "label", text: c.name }), el("span", { class: "arrow", text: "" }));
+      const grip = el("span", { class: "col-resize", title: "Drag to resize this column" });
+      grip.onclick = (ev) => ev.stopPropagation();
+      grip.onpointerdown = (ev) => {
+        ev.stopPropagation();
+        ev.preventDefault();
+        const startX = (ev as PointerEvent).clientX;
+        const startWidth = this.widthOf(c.name);
+        const move = (e: PointerEvent) => {
+          this.colWidths[c.name] = Math.max(56, Math.round(startWidth + e.clientX - startX));
+          this.applyWidths();
+        };
+        const up = () => {
+          window.removeEventListener("pointermove", move);
+          window.removeEventListener("pointerup", up);
+          this.handlers.onWidthsChanged?.({ ...this.colWidths });
+        };
+        window.addEventListener("pointermove", move);
+        window.addEventListener("pointerup", up);
+      };
+      cell.append(grip);
       cell.onclick = () => this.toggleSort(i);
       cell.onkeydown = (ev) => {
         if (ev.key === "Enter" || ev.key === " ") {
@@ -276,6 +336,77 @@ export class ResultGrid {
       this.headRow.append(cell);
     });
     this.updateHeadSort();
+    this.buildFilterRow();
+    this.applyWidths();
+  }
+
+  /** Baris filter di bawah kepala kolom: satu kotak per kolom, tanpa SQL. */
+  private buildFilterRow() {
+    this.filterRow.innerHTML = "";
+    if (!this.rs) return;
+    this.filterRow.append(
+      el("div", { class: "grid-cell rownum" }),
+      el("div", { class: "grid-cell check" }),
+    );
+    this.rs.columns.forEach((c, i) => {
+      const wrap = el("div", { class: "grid-cell filter-cell" });
+      const input = el("input", {
+        type: "search",
+        class: "col-filter",
+        placeholder: "Filter",
+        "aria-label": `Filter column ${c.name}`,
+        title: `Filter ${c.name}: type text, or a comparison such as >10`,
+      }) as HTMLInputElement;
+      input.value = this.colFilters[i] ?? "";
+      input.oninput = () => {
+        this.colFilters[i] = input.value;
+        this.scroll.scrollTop = 0;
+        this.resetSelection();
+        this.renderRows();
+        this.updateStatus();
+      };
+      wrap.append(input);
+      wrap.dataset.col = String(i);
+      this.filterRow.append(wrap);
+    });
+    this.applyWidths();
+  }
+
+  private widthOf(name: string): number {
+    const w = this.colWidths[name];
+    return Number.isFinite(w) && w >= 56 ? w : 150;
+  }
+
+  /** Terapkan lebar kolom yang diingat ke kepala dan badan grid. */
+  private applyWidths() {
+    if (!this.rs) return;
+    const cells = [...this.headRow.querySelectorAll<HTMLElement>(".grid-cell[data-col]")];
+    for (const cell of cells) {
+      const name = this.rs.columns[Number(cell.dataset.col)]?.name;
+      if (!name) continue;
+      cell.style.flex = `0 0 ${this.widthOf(name)}px`;
+    }
+    for (const cell of this.filterRow.querySelectorAll<HTMLElement>(".filter-cell[data-col]")) {
+      const name = this.rs.columns[Number(cell.dataset.col)]?.name;
+      if (!name) continue;
+      cell.style.flex = `0 0 ${this.widthOf(name)}px`;
+    }
+    for (const cell of this.body.querySelectorAll<HTMLElement>(".grid-cell[data-col]")) {
+      const name = this.rs.columns[Number(cell.dataset.col)]?.name;
+      if (!name) continue;
+      cell.style.flex = `0 0 ${this.widthOf(name)}px`;
+    }
+  }
+
+  /** Lebar kolom dari sesi sebelumnya (dipanggil main setelah hasil pertama). */
+  setColumnWidths(widths: Record<string, number>) {
+    this.colWidths = { ...widths };
+    this.applyWidths();
+  }
+
+  /** Halaman yang sedang tampil. */
+  pageNumber(): number {
+    return this.page;
   }
 
   private toggleSort(column: number) {
@@ -319,10 +450,20 @@ export class ResultGrid {
       this.body.innerHTML = "";
       this.spacer.style.height = "0px";
       this.body.setAttribute("aria-rowcount", "0");
+      const searchOnly = this.filter.trim() !== "" && this.colFilters.every((v) => v.trim() === "");
+      const filtering = this.activeFilterCount() > 0;
       this.noRows.append(
-        el("strong", { text: this.filter ? `No rows match "${this.filter}".` : "The query returned 0 rows." }),
+        el("strong", {
+          text: searchOnly
+            ? `No rows match "${this.filter}".`
+            : filtering
+              ? "No rows match the active filters."
+              : "The query returned 0 rows.",
+        }),
         el("span", {
-          text: this.filter ? "Clear the search box to see all rows again." : "Run a different query to see rows here.",
+          text: filtering
+            ? "Clear the column filters or the search box to see the rows again."
+            : "Run a different query to see rows here.",
         }),
       );
       this.updateStatus();
@@ -370,8 +511,12 @@ export class ResultGrid {
         div.onclick = (ev) => {
           ev.stopPropagation();
           this.select(id, ci);
+          // Klik = salin sel (dengan konfirmasi kecil). Dua klik tetap mengedit,
+          // jadi salinan ditunda sebentar dan dibatalkan oleh dblclick.
+          this.scheduleCellCopy(row, ci);
         };
         div.ondblclick = () => {
+          this.cancelCellCopy();
           this.select(id, ci);
           if (editable) void this.editCell(row, this.rs!.columns[ci].name, cell);
           else if (this.editTarget) toast("Editing needs a primary key in this result.", "err");
@@ -391,6 +536,7 @@ export class ResultGrid {
       this.body.append(rowEl);
     }
     this.body.setAttribute("aria-rowcount", String(rows.length));
+    this.applyWidths();
     this.updateStatus();
   }
 
@@ -436,8 +582,87 @@ export class ResultGrid {
     if (!row) return;
     const cell = row[this.selectedCol];
     const text = isNull(cell) ? "" : cellText(cell);
-    void navigator.clipboard?.writeText(text);
-    toast("Cell value copied.");
+    void copyText(text).then((ok) => toast(ok ? "Cell value copied." : "Could not copy the cell.", ok ? "ok" : "err"));
+  }
+
+  private scheduleCellCopy(row: Cell[], col: number) {
+    this.cancelCellCopy();
+    const cell = row[col];
+    const text = isNull(cell) ? "" : cellText(cell);
+    this.clickTimer = window.setTimeout(() => {
+      this.clickTimer = null;
+      void copyText(text).then((ok) => {
+        if (ok) toast(text === "" ? "NULL copied." : "Copied: " + (text.length > 40 ? text.slice(0, 40) + "…" : text));
+        else toast("Could not copy the cell.", "err");
+      });
+    }, 220);
+  }
+
+  private cancelCellCopy() {
+    if (this.clickTimer !== null) {
+      window.clearTimeout(this.clickTimer);
+      this.clickTimer = null;
+    }
+  }
+
+  /** Baris yang dipilih untuk disalin: baris tercentang, atau baris aktif. */
+  selectedRows(): Cell[][] {
+    const rows = this.view();
+    if (this.checkedIds.size) return rows.filter((r) => this.checkedIds.has(this.idOf(r)));
+    if (this.selectedId !== null) return rows.filter((r) => this.idOf(r) === this.selectedId);
+    return [];
+  }
+
+  /** Salin baris terpilih sebagai CSV, JSON, atau INSERT. */
+  async copyRows(format: CopyFormat): Promise<void> {
+    if (!this.rs) return toast("No results to copy.", "err");
+    const rows = this.selectedRows();
+    if (!rows.length) return toast("Select a row first.", "err");
+    const columns = this.rs.columns.map((c) => c.name);
+    const table = this.currentTable();
+    if (format === "insert" && !table) {
+      return toast("SQL INSERT needs a result from a single table.", "err");
+    }
+    const text = rowsToText(format, `${this.currentDatabase()}.${table}`, columns, rows);
+    const ok = await copyText(text);
+    toast(
+      ok ? `${rows.length} row(s) copied as ${format === "insert" ? "SQL INSERT" : format.toUpperCase()}.` : "Could not copy the rows.",
+      ok ? "ok" : "err",
+    );
+  }
+
+  /** Klausa WHERE/ORDER BY dari filter dan sortir yang aktif (kosong bila tidak ada). */
+  buildWhereClause(): string {
+    if (!this.rs) return "";
+    return buildWhere({
+      columns: this.rs.columns.map((c) => ({ name: c.name, type_name: c.type_name })),
+      filters: this.colFilters,
+      global: this.filter,
+      sort: this.sort,
+    });
+  }
+
+  /** Jumlah filter kolom + kotak cari yang aktif (untuk label tombol). */
+  activeFilterCount(): number {
+    return this.colFilters.filter((v) => v.trim()).length + (this.filter.trim() ? 1 : 0);
+  }
+
+  /** Tampilkan tombol "Load 200 more" saat halaman terakhir masih penuh. */
+  setLoadMore(visible: boolean, label = "Load 200 more") {
+    this.loadMoreBtn.textContent = label;
+    this.loadMoreBtn.style.display = visible ? "" : "none";
+  }
+
+  /** Tambahkan halaman berikutnya ke hasil yang sudah tampil. */
+  appendResult(rs: ResultSet) {
+    if (!this.rs) return this.setResult(rs);
+    const base = this.rs.rows.length;
+    rs.rows.forEach((row, i) => {
+      this.rowIds.set(row, base + i);
+      this.rs!.rows.push(row);
+    });
+    this.rs.truncated = rs.truncated;
+    this.renderRows();
   }
 
   private openCellMenu(ev: MouseEvent, row: Cell[], column: string, cell: Cell, editable: boolean) {
@@ -456,9 +681,18 @@ export class ResultGrid {
     add("Copy cell value", () => this.copySelectedCell());
     add("Copy row", () => {
       const text = row.map((c) => (isNull(c) ? "" : cellText(c))).join("\t");
-      void navigator.clipboard?.writeText(text);
-      toast("Row copied.");
+      void copyText(text).then((ok) => toast(ok ? "Row copied." : "Could not copy the row.", ok ? "ok" : "err"));
     });
+    menu.append(el("div", { class: "ctx-sep" }));
+    const count = this.selectedRows().length;
+    const what = count > 1 ? `${count} rows` : "row";
+    add(`Copy ${what} as CSV`, () => void this.copyRows("csv"));
+    add(`Copy ${what} as JSON`, () => void this.copyRows("json"));
+    if (this.currentTable()) add(`Copy ${what} as SQL INSERT`, () => void this.copyRows("insert"));
+    if (this.activeFilterCount() || this.sort) {
+      add("Use filters as WHERE", () => this.handlers.onUseWhere?.(this.buildWhereClause()));
+    }
+    menu.append(el("div", { class: "ctx-sep" }));
     if (editable) add("Edit cell…", () => void this.editCell(row, column, cell));
     add("Delete selected rows", () => void this.deleteSelected());
     document.body.append(menu);
@@ -602,6 +836,7 @@ export class ResultGrid {
       affected > 0 ? `${affected} rows affected` : "",
       this.rs.truncated ? "result truncated (row limit)" : "",
       this.filter ? `filter: "${this.filter}"` : "",
+      this.colFilters.some((v) => v.trim()) ? `${this.colFilters.filter((v) => v.trim()).length} column filter(s)` : "",
       target,
       this.checkedIds.size ? `${this.checkedIds.size} selected` : "",
       // S17: sortir hanya berlaku pada halaman yang sedang tampil.
