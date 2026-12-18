@@ -618,22 +618,16 @@ pub async fn import_csv<R: BufRead>(
     if let Some(f) = first.first_mut() {
         *f = f.trim_start_matches('\u{feff}').to_string();
     }
-    let cols: Vec<String> = if opts.has_header {
-        first
+    // N22: kolom ditentukan SEBELUM transaksi dibuka. Dulu jalur tanpa header
+    // membuka transaksi sendiri untuk catatan pertama lalu tidak pernah COMMIT,
+    // sehingga koneksi kembali ke pool dengan transaksi terbuka.
+    let (cols, pending_first): (Vec<String>, Option<Vec<String>>) = if opts.has_header {
+        (first, None)
     } else {
         let cols_info = introspect::columns(session, &opts.database, &opts.table).await?;
         let names: Vec<String> = cols_info.iter().map(|c| c.name.clone()).collect();
-        // catatan pertama sudah berupa data, jadi simpan untuk diproses di loop
-        let mut conn = session.admin_conn().await?;
-        sqlx::raw_sql("START TRANSACTION")
-            .execute(&mut *conn)
-            .await?;
-        let res = insert_batch(session, &mut conn, opts, &names, &[first], &mut stats).await;
-        if let Err(e) = res {
-            let _ = sqlx::raw_sql("ROLLBACK").execute(&mut *conn).await;
-            return Err(e);
-        }
-        names
+        // catatan pertama sudah berupa data, jadi diproses di loop yang sama
+        (names, Some(first))
     };
     if cols.is_empty() {
         return Err(DbError::Msg("CSV file contains only a header".into()));
@@ -642,40 +636,67 @@ pub async fn import_csv<R: BufRead>(
     sqlx::raw_sql("START TRANSACTION")
         .execute(&mut *conn)
         .await?;
-    let batch = opts.batch_rows.max(1);
+    let mut run = ImportRun {
+        session,
+        opts,
+        cols: &cols,
+        stats: &mut stats,
+        progress,
+    };
+    let inserted = insert_all(&mut conn, &mut run, pending_first, &mut stream).await;
+    if let Err(e) = inserted {
+        // semua galat (termasuk galat baca CSV dan pembatalan) menutup transaksi
+        let _ = sqlx::raw_sql("ROLLBACK").execute(&mut *conn).await;
+        return Err(e);
+    }
+    if let Err(e) = sqlx::raw_sql("COMMIT").execute(&mut *conn).await {
+        let _ = sqlx::raw_sql("ROLLBACK").execute(&mut *conn).await;
+        return Err(e.into());
+    }
+    stats.elapsed_ms = start.elapsed().as_millis() as u64;
+    Ok(stats)
+}
+
+/// Keadaan satu kali impor: sesi, pilihan impor, kolom tujuan, dan penghitung.
+struct ImportRun<'a, 'b> {
+    session: &'a Session,
+    opts: &'a ImportOptions,
+    cols: &'a [String],
+    stats: &'a mut ImportStats,
+    progress: &'a mut (dyn FnMut(u64) + Send + 'b),
+}
+
+/// Sisipkan semua catatan dalam satu transaksi yang sudah dibuka pemanggil.
+async fn insert_all<R: BufRead>(
+    conn: &mut sqlx::MySqlConnection,
+    run: &mut ImportRun<'_, '_>,
+    pending_first: Option<Vec<String>>,
+    stream: &mut CsvStream<R>,
+) -> DbResult<()> {
+    let batch = run.opts.batch_rows.max(1);
     let mut group: Vec<Vec<String>> = Vec::new();
+    if let Some(rec) = pending_first {
+        group.push(rec);
+    }
     loop {
         match stream.next_record() {
             Ok(Some(rec)) => {
                 group.push(rec);
                 if group.len() >= batch {
-                    if let Err(e) =
-                        insert_batch(session, &mut conn, opts, &cols, &group, &mut stats).await
-                    {
-                        let _ = sqlx::raw_sql("ROLLBACK").execute(&mut *conn).await;
-                        return Err(e);
-                    }
+                    insert_batch(run.session, conn, run.opts, run.cols, &group, run.stats).await?;
                     group.clear();
-                    progress(stats.rows);
+                    (run.progress)(run.stats.rows);
                 }
             }
             Ok(None) => break,
-            Err(e) => {
-                let _ = sqlx::raw_sql("ROLLBACK").execute(&mut *conn).await;
-                return Err(e);
-            }
+            Err(e) => return Err(e),
         }
     }
     if !group.is_empty() {
-        if let Err(e) = insert_batch(session, &mut conn, opts, &cols, &group, &mut stats).await {
-            let _ = sqlx::raw_sql("ROLLBACK").execute(&mut *conn).await;
-            return Err(e);
-        }
-        progress(stats.rows);
+        insert_batch(run.session, conn, run.opts, run.cols, &group, run.stats).await?;
+        (run.progress)(run.stats.rows);
     }
-    sqlx::raw_sql("COMMIT").execute(&mut *conn).await?;
-    stats.elapsed_ms = start.elapsed().as_millis() as u64;
-    Ok(stats)
+    Ok(())
 }
 
 /// Sisipkan satu kelompok catatan dalam satu INSERT.

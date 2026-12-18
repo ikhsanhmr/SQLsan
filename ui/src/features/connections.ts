@@ -64,10 +64,14 @@ function input(value: string, type = "text", ariaLabel?: string): HTMLInputEleme
 export function connectionDialog(
   existing: ConnectionConfig | null,
   onSaved: () => void,
-  opts: { wasConnectedId?: string; onDisconnected?: () => void } = {},
+  opts: {
+    wasConnectedId?: string;
+    /** N23: sambung ulang lewat pembungkus di main.ts supaya seluruh state ikut disegarkan. */
+    reconnect?: (id: string) => Promise<boolean>;
+  } = {},
 ) {
   const wasConnectedId = opts.wasConnectedId;
-  const onDisconnected = opts.onDisconnected;
+  const reconnect = opts.reconnect;
   const cfg = existing ? structuredClone(existing) : emptyConnection();
   const nameF = field("Connection name", input(cfg.name, "text", "Connection name"));
   const hostF = field("Host", input(cfg.host, "text", "Host"));
@@ -222,15 +226,17 @@ export function connectionDialog(
             // belum tersambung dan beri tahu pengguna.
             const id = await api.saveConnection(collect(), password.value || null);
             onSaved();
-            if (wasConnectedId && wasConnectedId === id) {
-              try {
-                await api.connect(id);
-                toast("Connection saved. Reconnected with the new settings.");
-              } catch (e) {
-                onDisconnected?.();
-                errorModal("Saved, but reconnecting failed", describeError(e));
+            if (wasConnectedId && wasConnectedId === id && reconnect) {
+              // N23: jangan panggil api.connect() langsung. Pembungkus connect()
+              // menyegarkan state.readOnly, state.editAllowed, daftar database,
+              // kombo database, pohon objek, dan kombo Read-Only sekaligus.
+              const ok = await reconnect(id);
+              if (!ok) {
+                // pembungkus sudah menampilkan penyebab kegagalan dan mereset tampilan
+                toast("Connection saved, but reconnecting failed. See the error dialog.", "err");
                 return false;
               }
+              toast("Connection saved. Reconnected with the new settings.");
             } else {
               toast("Connection saved.");
             }

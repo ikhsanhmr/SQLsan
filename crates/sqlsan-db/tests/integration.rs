@@ -1602,3 +1602,149 @@ async fn ekspor_sql_insert_tanpa_tabel_ditolak() {
     );
     assert!(out.is_empty());
 }
+
+#[tokio::test]
+async fn impor_csv_tanpa_header_selalu_commit() {
+    let Some(c) = setup("SQLSAN_TEST_MYSQL", "csvnh").await else {
+        return;
+    };
+    let t = format!("`{}`.`csv_tanpa_header`", c.db);
+    c.s.exec_admin(&format!(
+        "CREATE TABLE {} (id INT PRIMARY KEY, nama VARCHAR(50))",
+        t
+    ))
+    .await
+    .unwrap();
+    let csv = "1,andi\n2,budi\n";
+    let opts = dump::ImportOptions {
+        database: c.db.clone(),
+        table: "csv_tanpa_header".into(),
+        has_header: false,
+        batch_rows: 1,
+    };
+    let mut reader = std::io::Cursor::new(csv.as_bytes().to_vec());
+    let st = dump::import_csv(&c.s, &opts, &mut reader, &mut |_| {})
+        .await
+        .unwrap();
+    assert_eq!(st.rows, 2);
+    // N22: koneksi lain hanya melihat baris yang sudah di-COMMIT. Kalau transaksi
+    // impor dibiarkan terbuka, hitungan ini nol.
+    let fresh = Session::connect(&c.s.cfg, &password("SQLSAN_TEST_MYSQL"))
+        .await
+        .unwrap();
+    let n = scalar_i64(&fresh, &format!("SELECT COUNT(*) FROM {}", t)).await;
+    assert_eq!(n, 2, "baris impor harus sudah di-COMMIT");
+    let _ = c.s.exec_admin(&format!("DROP TABLE {}", t)).await;
+}
+
+#[tokio::test]
+async fn impor_csv_galat_membatalkan_semua_baris() {
+    let Some(c) = setup("SQLSAN_TEST_MYSQL", "csvfail").await else {
+        return;
+    };
+    let t = format!("`{}`.`csv_gagal`", c.db);
+    c.s.exec_admin(&format!(
+        "CREATE TABLE {} (id INT PRIMARY KEY, nama VARCHAR(50))",
+        t
+    ))
+    .await
+    .unwrap();
+    // catatan kedua kekurangan kolom: impor harus berhenti dan membatalkan yang pertama
+    let csv = "1,andi\n2\n";
+    let opts = dump::ImportOptions {
+        database: c.db.clone(),
+        table: "csv_gagal".into(),
+        has_header: false,
+        batch_rows: 1,
+    };
+    let mut reader = std::io::Cursor::new(csv.as_bytes().to_vec());
+    let res = dump::import_csv(&c.s, &opts, &mut reader, &mut |_| {}).await;
+    assert!(res.is_err(), "impor dengan catatan cacat harus gagal");
+    let fresh = Session::connect(&c.s.cfg, &password("SQLSAN_TEST_MYSQL"))
+        .await
+        .unwrap();
+    let n = scalar_i64(&fresh, &format!("SELECT COUNT(*) FROM {}", t)).await;
+    assert_eq!(n, 0, "tidak ada baris yang boleh tersisa setelah galat");
+    // koneksi pool tetap sehat sesudah rollback
+    let n2 = scalar_i64(&c.s, &format!("SELECT COUNT(*) FROM {}", t)).await;
+    assert_eq!(n2, 0);
+    let _ = c.s.exec_admin(&format!("DROP TABLE {}", t)).await;
+}
+
+#[tokio::test]
+async fn edit_batch_memeriksa_key_seperti_apply() {
+    let Some(c) = setup("SQLSAN_TEST_MYSQL", "batchkey").await else {
+        return;
+    };
+    let tanpa = format!("`{}`.`batch_tanpa_pk`", c.db);
+    c.s.exec_admin(&format!("CREATE TABLE {} (a INT, b INT)", tanpa))
+        .await
+        .unwrap();
+    c.s.exec_admin(&format!("INSERT INTO {} VALUES (1, 1)", tanpa))
+        .await
+        .unwrap();
+    let e = edit::RowEdit {
+        database: c.db.clone(),
+        table: "batch_tanpa_pk".into(),
+        kind: edit::EditKind::Update,
+        key: vec![("a".into(), Cell::Int(1))],
+        values: vec![("b".into(), Cell::Int(9))],
+    };
+    assert!(edit::apply(&c.s, &e).await.is_err());
+    // R6: jalur batch harus menolak dengan alasan yang sama
+    let err = edit::apply_batch(&c.s, std::slice::from_ref(&e))
+        .await
+        .expect_err("batch harus menolak tabel tanpa key");
+    assert!(
+        err.to_string().contains("primary/unique key"),
+        "pesan tidak menyebut key: {err}"
+    );
+    let b = scalar_i64(&c.s, &format!("SELECT b FROM {} WHERE a = 1", tanpa)).await;
+    assert_eq!(b, 1, "tidak ada perubahan yang boleh terjadi");
+
+    // tabel ber-key: key yang tidak dikirim juga ditolak, dan batch yang benar jalan
+    let ada = format!("`{}`.`batch_pk`", c.db);
+    c.s.exec_admin(&format!("CREATE TABLE {} (id INT PRIMARY KEY, v INT)", ada))
+        .await
+        .unwrap();
+    c.s.exec_admin(&format!("INSERT INTO {} VALUES (1, 0), (2, 0)", ada))
+        .await
+        .unwrap();
+    let tanpa_key = edit::RowEdit {
+        database: c.db.clone(),
+        table: "batch_pk".into(),
+        kind: edit::EditKind::Update,
+        key: vec![],
+        values: vec![("v".into(), Cell::Int(7))],
+    };
+    let err = edit::apply_batch(&c.s, std::slice::from_ref(&tanpa_key))
+        .await
+        .expect_err("key yang tidak dikirim harus ditolak");
+    // preview_sql sudah menolak UPDATE tanpa nilai key, jadi pesannya bisa dari
+    // sana atau dari ensure_keys; yang penting edit itu tidak sampai ke server.
+    assert!(
+        err.to_string().contains("key"),
+        "pesan tidak menyebut key: {err}"
+    );
+    let edits = vec![
+        edit::RowEdit {
+            database: c.db.clone(),
+            table: "batch_pk".into(),
+            kind: edit::EditKind::Update,
+            key: vec![("id".into(), Cell::Int(1))],
+            values: vec![("v".into(), Cell::Int(5))],
+        },
+        edit::RowEdit {
+            database: c.db.clone(),
+            table: "batch_pk".into(),
+            kind: edit::EditKind::Update,
+            key: vec![("id".into(), Cell::Int(2))],
+            values: vec![("v".into(), Cell::Int(6))],
+        },
+    ];
+    edit::apply_batch(&c.s, &edits).await.unwrap();
+    let sum = scalar_i64(&c.s, &format!("SELECT SUM(v) FROM {}", ada)).await;
+    assert_eq!(sum, 11);
+    let _ = c.s.exec_admin(&format!("DROP TABLE {}", tanpa)).await;
+    let _ = c.s.exec_admin(&format!("DROP TABLE {}", ada)).await;
+}

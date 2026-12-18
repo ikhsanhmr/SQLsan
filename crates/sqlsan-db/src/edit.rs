@@ -104,28 +104,37 @@ fn where_clause(key: &[(String, Cell)]) -> String {
         .join(" AND ")
 }
 
+/// Tolak edit baris yang tidak bisa diarahkan ke baris tertentu: tabel tanpa
+/// primary/unique key, atau edit yang tidak menyertakan nilai kolom key.
+/// Dipakai `apply` maupun `apply_batch`, supaya kedua jalur memeriksa hal yang sama.
+async fn ensure_keys(session: &Session, edit: &RowEdit) -> DbResult<()> {
+    if matches!(edit.kind, EditKind::Insert) {
+        return Ok(());
+    }
+    let keys = introspect::key_columns(session, &edit.database, &edit.table).await?;
+    if keys.is_empty() {
+        return Err(DbError::Denied(format!(
+            "table {} has no primary/unique key, row editing disabled",
+            edit.table
+        )));
+    }
+    let provided: Vec<&String> = edit.key.iter().map(|(c, _)| c).collect();
+    for k in &keys {
+        if !provided.contains(&k) {
+            return Err(DbError::Denied(format!(
+                "key value {} was not sent, change cancelled",
+                k
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Eksekusi perubahan. Menolak tabel tanpa key dan koneksi read-only.
 pub async fn apply(session: &Session, edit: &RowEdit) -> DbResult<u64> {
     let sql = preview_sql(edit)?;
     guard::enforce_read_only(&session.cfg, &sql)?;
-    if !matches!(edit.kind, EditKind::Insert) {
-        let keys = introspect::key_columns(session, &edit.database, &edit.table).await?;
-        if keys.is_empty() {
-            return Err(DbError::Denied(format!(
-                "table {} has no primary/unique key, row editing disabled",
-                edit.table
-            )));
-        }
-        let provided: Vec<&String> = edit.key.iter().map(|(c, _)| c).collect();
-        for k in &keys {
-            if !provided.contains(&k) {
-                return Err(DbError::Denied(format!(
-                    "key value {} was not sent, change cancelled",
-                    k
-                )));
-            }
-        }
-    }
+    ensure_keys(session, edit).await?;
     session.exec_admin(&sql).await
 }
 
@@ -136,6 +145,11 @@ pub async fn apply_batch(session: &Session, edits: &[RowEdit]) -> DbResult<Vec<S
         scripts.push(preview_sql(e)?);
     }
     guard::enforce_read_only(&session.cfg, &scripts.join("\n"))?;
+    // R6: jalur batch diperiksa sama seperti apply() sebelum transaksi dibuka,
+    // supaya UPDATE/DELETE tanpa key tidak pernah sampai ke server.
+    for e in edits {
+        ensure_keys(session, e).await?;
+    }
     let mut conn = session.admin_conn().await?;
     sqlx::raw_sql("START TRANSACTION")
         .execute(&mut *conn)

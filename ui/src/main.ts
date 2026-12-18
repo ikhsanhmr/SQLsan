@@ -2,7 +2,7 @@
 // docs/ui-sqlyog-reference.md: bilah judul, bilah menu, bilah alat + kombo database,
 // tab koneksi, panel kiri (filter + pohon objek), panel kanan (tab Query di atas,
 // tab hasil di bawah), bilah status berbagian.
-import { api, inTauri, type ConnectionConfig, type DatabaseInfo } from "./api";
+import { api, inTauri, type ColumnInfo, type ConnectionConfig, type DatabaseInfo } from "./api";
 import { initTheme } from "./theme";
 import { confirmDialog, describeError, el, errorModal, modal, toast } from "./dialogs";
 import { SqlEditor, ensureEditorTab } from "./editor";
@@ -20,7 +20,7 @@ import { connectionDialog, renderConnectionList } from "./features/connections";
 import { formatSql, statementCount } from "./format";
 import { ResultGrid } from "./grid";
 import { addEntry, clearHistory, listEntries } from "./history";
-import { needsConfirmation } from "./lib";
+import { cellText, needsConfirmation } from "./lib";
 import { applyReadOnlyCombo, editAllowedFromCombo } from "./readonly-combo";
 
 type State = {
@@ -249,7 +249,7 @@ limitRowsToggle.onchange = () => {
 };
 
 const deleteButton = tbBtn(icons.trash, "Delete selected rows", () => grid.deleteSelected());
-const addRowButton = tbBtn(icons.table, "Add row", () => addRowDialog());
+const addRowButton = tbBtn(icons.table, "Add row", () => void addRowDialog());
 deleteButton.disabled = true;
 
 const resultToolbar = el("div", { class: "result-toolbar" }, [
@@ -410,19 +410,19 @@ function renderConnTabs() {
   tab.onclick = () =>
     connectionDialog(current ?? null, refreshConnections, {
       wasConnectedId: state.connectionId ?? undefined,
-      onDisconnected: () => {
-        state.connected = false;
-        state.connectionId = "";
-        state.currentDb = "";
-        refreshTree();
-        updateTitle();
-        setStatus("Disconnected. Reconnect to continue.");
-      },
+      reconnect: (id) => connect(id),
     });
   connTabs.append(tab);
   const add = el("button", { type: "button", class: "conn-tab-add", text: "＋", title: "New connection" });
   add.onclick = () => connectionDialog(null, refreshConnections);
   connTabs.append(add);
+}
+
+/// N25: tombol Add row hanya aktif kalau hasilnya berasal dari satu tabel yang
+/// kolomnya diketahui, supaya pengguna tidak mengisi dialog lalu ditolak.
+function syncRowButtons() {
+  syncDeleteButton();
+  addRowButton.disabled = grid.columnMeta().length === 0 || !grid.currentTable();
 }
 
 function syncDeleteButton() {
@@ -511,14 +511,7 @@ async function refreshConnections() {
     (c) =>
       connectionDialog(c, refreshConnections, {
         wasConnectedId: state.connectionId ?? undefined,
-        onDisconnected: () => {
-          state.connected = false;
-          state.connectionId = "";
-          state.currentDb = "";
-          refreshTree();
-          updateTitle();
-          setStatus("Disconnected. Reconnect to continue.");
-        },
+        reconnect: (id) => connect(id),
       }),
     async (c) => {
       if (!(await confirmDialog("Delete connection", `Delete connection "${c.name}"?`, true))) return;
@@ -534,7 +527,32 @@ async function refreshConnections() {
   );
 }
 
-async function connect(id: string) {
+/// Bersihkan tampilan setelah sesi berakhir: putus koneksi biasa, atau sambung
+/// ulang yang gagal. Semua state yang bergantung pada sesi ikut direset.
+function clearConnectionView() {
+  state.connected = false;
+  state.databases = [];
+  state.currentDb = "";
+  state.currentTable = "";
+  state.readOnly = false;
+  state.editAllowed = true;
+  state.connectionId = "";
+  state.connectionName = "";
+  state.server = "";
+  tree.innerHTML = "";
+  dbCombo.innerHTML = "";
+  grid.clear();
+  syncRowButtons();
+  syncReadOnlyCombo();
+  statusRows.textContent = "0 row(s)";
+  renderConnTabs();
+  updateTitle();
+}
+
+/// N23: satu-satunya jalan menyambung. Dipakai tombol koneksi DAN dialog simpan
+/// koneksi, supaya seluruh state (readOnly, editAllowed, daftar database, kombo,
+/// pohon objek, kombo Read-Only) selalu ikut disegarkan.
+async function connect(id: string): Promise<boolean> {
   setStatus("Connecting…");
   try {
     const res = await api.connect(id);
@@ -562,9 +580,14 @@ async function connect(id: string) {
     syncReadOnlyCombo();
     renderQueryTabs();
     renderResultTabs();
+    syncRowButtons();
+    return true;
   } catch (e) {
+    // tampilan tidak boleh tetap terlihat "tersambung" padahal sesinya gagal
+    clearConnectionView();
     setStatus("Connection failed.");
-    errorModal("Connection failed", e);
+    errorModal("Connection failed", describeError(e));
+    return false;
   }
 }
 
@@ -575,23 +598,7 @@ async function disconnect() {
   } catch (e) {
     errorModal("Disconnect failed", e);
   }
-  state.connected = false;
-  state.databases = [];
-  state.currentDb = "";
-  state.currentTable = "";
-  state.readOnly = false;
-  state.editAllowed = true;
-  state.connectionId = "";
-  state.connectionName = "";
-  state.server = "";
-  tree.innerHTML = "";
-  dbCombo.innerHTML = "";
-  grid.clear();
-  syncDeleteButton();
-  syncReadOnlyCombo();
-  statusRows.textContent = "0 row(s)";
-  renderConnTabs();
-  updateTitle();
+  clearConnectionView();
   await refreshConnections();
   setStatus("Disconnected.");
 }
@@ -726,7 +733,7 @@ async function runSql(sql: string, db?: string, table?: string) {
       if (last) {
         grid.setPage(1);
         grid.setResult(last);
-        syncDeleteButton();
+        syncRowButtons();
       }
       toast(`${results.length} statements executed.`);
       setStatus(`${results.length} statements executed.`);
@@ -736,7 +743,7 @@ async function runSql(sql: string, db?: string, table?: string) {
     const rs = await api.runQuery(sql, 1, grid.getPageSize(), 20000, reasons.length > 0, editor.activeTab()?.id);
     grid.setPage(1);
     grid.setResult(rs);
-    syncDeleteButton();
+    syncRowButtons();
     firstRow.value = "1";
     addEntry(state.connectionId || "no-connection", { sql, at: Date.now(), ok: true, ms: rs.elapsed_ms });
     const total = performance.now() - started;
@@ -766,7 +773,7 @@ async function runCurrent(resetPage: boolean, page?: number) {
       const rs = await api.runQuery(executed, page, grid.getPageSize(), 20000, false, editor.activeTab()?.id);
       grid.setPage(page);
       grid.setResult(rs);
-      syncDeleteButton();
+      syncRowButtons();
       firstRow.value = String(page);
       setStatus(`page ${page} · ${rs.rows.length} rows`);
     } catch (e) {
@@ -781,40 +788,104 @@ async function runCurrent(resetPage: boolean, page?: number) {
   await runSql(sql);
 }
 
+/// Perkiraan jumlah baris tabel dari information_schema (murah, tidak membaca tabel).
+async function tableRowEstimate(db: string, table: string): Promise<number | null> {
+  const esc = (v: string) => v.replace(/'/g, "''");
+  try {
+    const rs = await api.runQuery(
+      `SELECT TABLE_ROWS FROM information_schema.TABLES WHERE TABLE_SCHEMA = '${esc(db)}' AND TABLE_NAME = '${esc(table)}'`,
+      1,
+      1,
+      10,
+      true,
+    );
+    const cell = rs.rows[0]?.[0];
+    if (!cell || cell.t === "null") return null;
+    const n = Number(cellText(cell));
+    return Number.isFinite(n) ? n : null;
+  } catch {
+    return null;
+  }
+}
+
 async function exportTable(db: string, table: string) {
   if (!db || !table) return toast("Select a table first.", "err");
-  // N18: tanpa LIMIT — ekspor harus memuat SELURUH tabel, bukan 20000 baris pertama.
   const bt = (v: string) => v.replace(/`/g, "``");
+  // N27: ekspor memuat seluruh tabel (N18). Untuk tabel besar, beri tahu dulu
+  // ukurannya sebelum seluruh isi dialirkan ke grid dan ke berkas.
+  const approx = await tableRowEstimate(db, table);
+  if (approx !== null && approx >= 100_000) {
+    const ok = await confirmDialog(
+      "Export a large table",
+      `Table ${db}.${table} has about ${approx.toLocaleString("en-US")} rows. The whole table is loaded into the grid before it is written to a file, so this can take a while and use a lot of memory. Continue?`,
+      false,
+    );
+    if (!ok) return;
+  }
+  // N18: tanpa LIMIT — ekspor harus memuat SELURUH tabel, bukan 20000 baris pertama.
   await runSql(`SELECT * FROM \`${bt(db)}\`.\`${bt(table)}\`;`, db, table);
   await exportCurrent();
 }
 
 /// Dialog "Add row": satu input per kolom hasil, lalu INSERT lewat backend.
 /// N20: tipe nilai mengikuti metadata kolom, dan NULL dibedakan dari string kosong.
-function addRowDialog() {
+async function addRowDialog() {
   const columns = grid.columnMeta();
   if (!columns.length) {
     toast("Run a query on a single table first.", "err");
     return;
   }
-  const rows = new Map<string, { input: HTMLInputElement; isNull: HTMLInputElement }>();
+  const db = grid.currentDatabase();
+  const table = grid.currentTable();
+  if (!table) {
+    toast("This result is not from a single table, so rows cannot be inserted.", "err");
+    return;
+  }
+  // N26: nullability dan default diambil dari metadata tabel. Tanpa itu semua
+  // kolom tercentang NULL, termasuk kolom NOT NULL yang pasti ditolak server.
+  let info: ColumnInfo[] = [];
+  try {
+    info = await api.columns(db, table);
+  } catch {
+    info = [];
+  }
+  const rows = new Map<string, { input: HTMLInputElement; isNull: HTMLInputElement; notNull: boolean; auto: boolean }>();
   const body = el("div", { class: "form" });
   for (const col of columns) {
+    const meta = info.find((c) => c.name === col.name);
+    const auto = !!meta && /auto_increment/i.test(meta.extra);
+    const notNull = !!meta && !meta.nullable;
+    const hasDefault = !!meta && (meta.default !== null || auto);
     const t = col.type_name.toUpperCase();
     const numeric = /INT|DECIMAL|NUMERIC|FLOAT|DOUBLE|REAL|YEAR/.test(t);
     const input = el("input", { type: numeric ? "number" : "text", placeholder: numeric ? "number" : "text" }) as HTMLInputElement;
-    const isNull = el("input", { type: "checkbox" }) as HTMLInputElement;
-    isNull.checked = true;
-    rows.set(col.name, { input, isNull });
+    const isNull = el("input", { type: "checkbox", "aria-label": `Set ${col.name} to NULL` }) as HTMLInputElement;
+    // kolom NOT NULL tidak pernah boleh NULL, jadi kotaknya dimatikan dan tidak dicentang
+    isNull.disabled = notNull;
+    isNull.checked = !notNull;
+    const hint = auto
+      ? " auto increment (leave blank to let the server choose)"
+      : notNull && !hasDefault
+        ? " required (NOT NULL, no default)"
+        : notNull
+          ? " NOT NULL (has a default)"
+          : "";
+    rows.set(col.name, { input, isNull, notNull, auto });
     body.append(
       el("label", { class: "field" }, [
         el("span", { text: `${col.name} (${col.type_name})` }),
         input,
-        el("span", { class: "hint", text: " NULL" }),
+        el("span", { class: "hint", text: hint }),
         isNull,
       ]),
     );
   }
+  body.append(
+    el("p", {
+      class: "hint",
+      text: "Leave the NULL box unticked to send a value; an empty text box sends an empty string, not NULL.",
+    }),
+  );
   modal({
     title: "Add row",
     wide: true,
@@ -827,12 +898,20 @@ function addRowDialog() {
         onClick: async () => {
           const values: [string, { t: string; v?: string | number }][] = [];
           for (const col of columns) {
-            const { input, isNull } = rows.get(col.name)!;
-            if (isNull.checked) {
+            const { input, isNull, notNull, auto } = rows.get(col.name)!;
+            if (isNull.checked && !isNull.disabled) {
               values.push([col.name, { t: "null" }]);
               continue;
             }
             const raw = input.value;
+            if (notNull && raw.trim() === "" && !auto) {
+              toast(`Column ${col.name} is NOT NULL, so it needs a value.`, "err");
+              return false;
+            }
+            if (auto && raw.trim() === "") {
+              // biarkan server memilih nilainya: kolom ini tidak dikirim
+              continue;
+            }
             const t = col.type_name.toUpperCase();
             if (/INT|YEAR/.test(t) && raw.trim() !== "" && Number.isFinite(Number(raw))) {
               values.push([col.name, { t: "int", v: Number(raw) }]);
@@ -1038,6 +1117,6 @@ renderResultTabs();
 ensureEditorTab(editor);
 renderQueryTabs();
 syncReadOnlyCombo();
-syncDeleteButton();
+syncRowButtons();
 updateTitle();
 setStatus(inTauri() ? "Ready. Choose a connection to start." : "Preview mode without backend.");
