@@ -817,7 +817,7 @@ async fn db_apply_edit(state: State<'_, Arc<AppState>>, edit: edit::RowEdit) -> 
 async fn db_apply_batch(
     state: State<'_, Arc<AppState>>,
     edits: Vec<edit::RowEdit>,
-) -> CmdResult<Vec<String>> {
+) -> CmdResult<edit::BatchResult> {
     state
         .with_session(|s| async move {
             let s = s.as_ref();

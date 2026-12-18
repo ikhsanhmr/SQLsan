@@ -2387,3 +2387,59 @@ async fn paging_mariadb_kasus_utama() {
     .await;
     let _ = s.exec_admin(&format!("DROP TABLE {}", t)).await;
 }
+
+/// N28b: jumlah baris terpengaruh harus datang dari server, supaya UI tidak
+/// mengklaim "tersimpan"/"terhapus" saat nol baris berubah (baris sudah diubah
+/// atau dihapus orang lain).
+#[tokio::test]
+async fn jumlah_baris_terpengaruh_dilaporkan_apa_adanya() {
+    let Some(c) = setup("SQLSAN_TEST_MYSQL", "aff").await else {
+        return;
+    };
+    let t = format!("`{}`.`baris_edit`", c.db);
+    c.s.exec_admin(&format!(
+        "CREATE TABLE {} (id INT NOT NULL PRIMARY KEY, nama VARCHAR(30) NOT NULL)",
+        t
+    ))
+    .await
+    .unwrap();
+    c.s.exec_admin(&format!("INSERT INTO {} VALUES (1, 'satu'), (2, 'dua')", t))
+        .await
+        .unwrap();
+
+    let update = |id: i64, nama: &str| edit::RowEdit {
+        database: c.db.clone(),
+        table: "baris_edit".into(),
+        kind: edit::EditKind::Update,
+        key: vec![("id".into(), Cell::Int(id))],
+        values: vec![("nama".into(), Cell::Text(nama.into()))],
+    };
+    // baris ada: 1 baris berubah
+    assert_eq!(edit::apply(&c.s, &update(1, "satu baru")).await.unwrap(), 1);
+    // baris tidak ada: 0 baris berubah, bukan "tersimpan"
+    assert_eq!(edit::apply(&c.s, &update(99, "hantu")).await.unwrap(), 0);
+
+    let delete = |id: i64| edit::RowEdit {
+        database: c.db.clone(),
+        table: "baris_edit".into(),
+        kind: edit::EditKind::Delete,
+        key: vec![("id".into(), Cell::Int(id))],
+        values: vec![],
+    };
+    assert_eq!(edit::apply(&c.s, &delete(2)).await.unwrap(), 1);
+    assert_eq!(edit::apply(&c.s, &delete(2)).await.unwrap(), 0);
+
+    // batch: dua pernyataan, satu mengenai baris yang sudah hilang
+    let batch = edit::apply_batch(&c.s, &[delete(1), delete(42)])
+        .await
+        .unwrap();
+    assert_eq!(batch.statements.len(), 2);
+    assert_eq!(
+        batch.affected, 1,
+        "hanya satu baris yang benar-benar terhapus"
+    );
+
+    let n = scalar_i64(&c.s, &format!("SELECT COUNT(*) FROM {}", t)).await;
+    assert_eq!(n, 0);
+    let _ = c.s.exec_admin(&format!("DROP TABLE {}", t)).await;
+}

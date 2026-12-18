@@ -74,7 +74,7 @@ describe("pesan 0 baris di dalam grid", () => {
     search.dispatchEvent(new Event("input"));
     const box = document.querySelector<HTMLElement>(".grid-norows")!;
     expect(box.style.display).toBe("flex");
-    expect(box.textContent).toContain('No rows match "zzz".');
+    expect(box.textContent).toContain('No loaded row matches "zzz".');
     grid.clear();
   });
 });

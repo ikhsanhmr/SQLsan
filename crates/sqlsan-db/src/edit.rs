@@ -140,7 +140,15 @@ pub async fn apply(session: &Session, edit: &RowEdit) -> DbResult<u64> {
 }
 
 /// Terapkan beberapa perubahan dalam satu transaksi. Semua atau tidak sama sekali.
-pub async fn apply_batch(session: &Session, edits: &[RowEdit]) -> DbResult<Vec<String>> {
+/// Hasil satu batch edit: SQL yang dijalankan dan jumlah baris yang benar-benar
+/// terpengaruh, supaya UI tidak mengklaim "tersimpan" saat nol baris berubah.
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+pub struct BatchResult {
+    pub statements: Vec<String>,
+    pub affected: u64,
+}
+
+pub async fn apply_batch(session: &Session, edits: &[RowEdit]) -> DbResult<BatchResult> {
     let mut scripts = Vec::new();
     for e in edits {
         scripts.push(preview_sql(e)?);
@@ -155,20 +163,27 @@ pub async fn apply_batch(session: &Session, edits: &[RowEdit]) -> DbResult<Vec<S
     // Objek Transaction sqlx: kalau future dibatalkan di tengah, Drop mengirim
     // ROLLBACK, jadi koneksi tidak kembali ke pool dengan transaksi terbuka.
     let mut tx = conn.begin().await?;
+    let mut affected = 0u64;
     for s in &scripts {
-        if let Err(e) = sqlx::raw_sql(sqlx::AssertSqlSafe(s.as_str()))
+        let outcome = sqlx::raw_sql(sqlx::AssertSqlSafe(s.as_str()))
             .execute(&mut *tx)
-            .await
-        {
-            // Pesan server diteruskan apa adanya (foreign key, nilai duplikat,
-            // kolom tidak ada), tanpa menempelkan SQL atau nilai baris: SQL-nya
-            // sudah dikembalikan ke UI lewat Vec<String>, dan pesan galat sering
-            // tersalin ke tangkapan layar.
-            return Err(DbError::Msg(format!("all changes were rolled back: {e}")));
+            .await;
+        match outcome {
+            Ok(done) => affected += done.rows_affected(),
+            Err(e) => {
+                // Pesan server diteruskan apa adanya (foreign key, nilai duplikat,
+                // kolom tidak ada), tanpa menempelkan SQL atau nilai baris: SQL-nya
+                // sudah dikembalikan ke UI lewat `statements`, dan pesan galat sering
+                // tersalin ke tangkapan layar.
+                return Err(DbError::Msg(format!("all changes were rolled back: {e}")));
+            }
         }
     }
     tx.commit().await?;
-    Ok(scripts)
+    Ok(BatchResult {
+        statements: scripts,
+        affected,
+    })
 }
 
 /// Kutip nilai untuk pratinjau/ekspor.

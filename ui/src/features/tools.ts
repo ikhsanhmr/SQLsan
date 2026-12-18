@@ -302,8 +302,15 @@ export async function dataSyncDialog(table: string, db: string, connections: { i
           }
           if (!(await confirmDialog("Run data sync", script, true))) return false;
           try {
-            await api.applySyncScript(script, targetConn);
-            toast("Data sync executed.");
+            const affected = await api.applySyncScript(script, targetConn);
+            // Backend mengembalikan jumlah baris terpengaruh; nol baris bukan
+            // "berhasil menyinkronkan".
+            toast(
+              affected === 0
+                ? "Data sync ran but changed no rows."
+                : `Data sync changed ${affected} rows.`,
+              affected === 0 ? "err" : undefined,
+            );
           } catch (e) {
             errorModal("Data sync failed", e);
           }

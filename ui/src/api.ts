@@ -277,7 +277,8 @@ export const api = {
   // edit baris
   previewEdit: (edit: RowEdit) => call<string>("db_preview_edit", { edit }),
   applyEdit: (edit: RowEdit) => call<number>("db_apply_edit", { edit }),
-  applyBatch: (edits: RowEdit[]) => call<string[]>("db_apply_batch", { edits }),
+  applyBatch: (edits: RowEdit[]) =>
+    call<{ statements: string[]; affected: number }>("db_apply_batch", { edits }),
 
   // ekspor
   exportQuery: (path: string, opts: ExportOptions, overwrite = false) =>
