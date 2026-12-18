@@ -1003,7 +1003,11 @@ async function runSql(sql: string, db?: string, table?: string) {
     syncRowButtons();
     firstRow.value = "1";
     const pageSize = grid.getPageSize();
-    grid.setLoadMore(pageSize > 0 && rs.rows.length >= pageSize, `Load ${pageSize} more`);
+    // Kueri yang membatasi barisnya sendiri tidak bisa ditambah lewat paging:
+    // backend tidak menempelkan OFFSET saat SQL sudah punya LIMIT, jadi tombolnya
+    // hanya akan mengambil ulang baris yang sama (duplikat).
+    grid.setQueryLimit(rs.own_limit === true);
+    grid.setLoadMore(pageSize > 0 && rs.rows.length >= pageSize && rs.own_limit !== true, `Load ${pageSize} more`);
     setLastQuery(state.connectionId || "no-connection", sql);
     addEntry(state.connectionId || "no-connection", { sql, at: Date.now(), ok: true, ms: rs.elapsed_ms });
     const total = performance.now() - started;
@@ -1042,7 +1046,8 @@ async function runCurrent(resetPage: boolean, page?: number) {
       showTruncation(rs);
       firstRow.value = String(page);
       const size = grid.getPageSize();
-      grid.setLoadMore(size > 0 && rs.rows.length >= size, `Load ${size} more`);
+      grid.setQueryLimit(rs.own_limit === true);
+      grid.setLoadMore(size > 0 && rs.rows.length >= size && rs.own_limit !== true, `Load ${size} more`);
       setStatus(`page ${page} · ${rs.rows.length} rows`);
     } catch (e) {
       // S6: hasil lama tidak boleh tampak seperti hasil query yang baru gagal.
@@ -1355,7 +1360,8 @@ async function loadMoreRows() {
     );
     grid.appendResult(rs);
     grid.setPage(page);
-    grid.setLoadMore(rs.rows.length >= size, `Load ${size} more`);
+    grid.setQueryLimit(rs.own_limit === true);
+    grid.setLoadMore(rs.rows.length >= size && rs.own_limit !== true, `Load ${size} more`);
     renderResultTabs();
     setStatus(`Showing ${grid.rowCount()} rows so far.`);
   } catch (e) {

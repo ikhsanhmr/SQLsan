@@ -54,6 +54,9 @@ export class ResultGrid {
   private nextBtn!: HTMLButtonElement;
   private pageLabel!: HTMLElement;
   private sizeSelect!: HTMLSelectElement;
+  private sizeLabel!: HTMLElement;
+  /** Kueri membatasi barisnya sendiri (LIMIT), jadi paging tidak bisa menambah apa pun. */
+  private queryLimit = false;
   private filterInput!: HTMLInputElement;
   private emptyState!: HTMLElement;
   private selectedId: number | null = null;
@@ -125,15 +128,16 @@ export class ResultGrid {
       this.updateStatus();
     };
     this.loadMoreBtn = el("button", { type: "button", class: "load-more", text: "Load 200 more" }) as HTMLButtonElement;
-    this.loadMoreBtn.title = "Fetch the next 200 rows and add them below the current ones";
+    this.loadMoreBtn.title = "Fetch the next page and add its rows below the current ones";
     this.loadMoreBtn.style.display = "none";
     this.loadMoreBtn.onclick = () => this.handlers.onLoadMore?.();
+    this.sizeLabel = el("span", { text: "  size " });
     const pager = el("span", { class: "pager" }, [
       this.loadMoreBtn,
       this.prevBtn,
       this.pageLabel,
       this.nextBtn,
-      el("span", { text: "  size " }),
+      this.sizeLabel,
       this.sizeSelect,
       this.filterInput,
     ]);
@@ -735,7 +739,24 @@ export class ResultGrid {
   /** Tampilkan tombol "Load 200 more" saat halaman terakhir masih penuh. */
   setLoadMore(visible: boolean, label = "Load 200 more") {
     this.loadMoreBtn.textContent = label;
-    this.loadMoreBtn.style.display = visible ? "" : "none";
+    // Tooltip mengikuti page size, bukan angka tetap.
+    this.loadMoreBtn.title = `Fetch the next ${this.pageSize} rows and add them below the current ones`;
+    this.loadMoreBtn.style.display = visible && !this.queryLimit ? "" : "none";
+  }
+
+  /// Kueri ber-LIMIT: paging tidak bisa menambah baris (backend tidak menempelkan
+  /// OFFSET saat SQL punya LIMIT), jadi kontrol pager yang tidak berbuat apa-apa
+  /// disembunyikan dan bilah status menyebut sumber batasnya.
+  setQueryLimit(limited: boolean) {
+    this.queryLimit = limited;
+    const show = limited ? "none" : "";
+    this.prevBtn.style.display = show;
+    this.nextBtn.style.display = show;
+    this.pageLabel.style.display = show;
+    this.sizeLabel.style.display = show;
+    this.sizeSelect.style.display = show;
+    if (limited) this.loadMoreBtn.style.display = "none";
+    this.updateStatus();
   }
 
   /** Tambahkan halaman berikutnya ke hasil yang sudah tampil. */
@@ -922,6 +943,8 @@ export class ResultGrid {
       `${this.rs.elapsed_ms} ms`,
       affected > 0 ? `${affected} rows affected` : "",
       this.rs.truncated && !narrow ? "result truncated (row limit)" : "",
+      // Satu keterangan singkat: jumlah baris berasal dari LIMIT di kueri pengguna.
+      this.queryLimit ? "query LIMIT" : "",
       this.filter ? `filter: "${this.filter}"` : "",
       this.colFilters.some((v) => v.trim()) ? `${this.colFilters.filter((v) => v.trim()).length} column filter(s)` : "",
       narrow ? "" : target,
@@ -934,8 +957,10 @@ export class ResultGrid {
     this.prevBtn.disabled = this.page <= 1;
     // N3: pernyataan tanpa result set (INSERT/UPDATE/DDL) tidak boleh punya pager,
     // karena paging akan menjalankan ulang pernyataan itu.
-    const showPager = this.rs.columns.length > 0;
-    for (const node of [this.prevBtn, this.pageLabel, this.nextBtn, this.sizeSelect, this.filterInput]) {
+    // Pager juga disembunyikan saat kueri membatasi barisnya sendiri: paging tidak
+    // bisa menambah apa pun, jadi kontrolnya hanya menyesatkan.
+    const showPager = this.rs.columns.length > 0 && !this.queryLimit;
+    for (const node of [this.prevBtn, this.pageLabel, this.nextBtn, this.sizeLabel, this.sizeSelect, this.filterInput]) {
       node.style.display = showPager ? "" : "none";
     }
   }
