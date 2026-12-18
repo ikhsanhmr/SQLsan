@@ -1821,3 +1821,44 @@ async fn pekerjaan_admin_dihitung_sibuk() {
     assert_eq!(n, 3);
     let _ = c.s.exec_admin(&format!("DROP TABLE {}", t)).await;
 }
+
+#[tokio::test]
+async fn edit_batch_galat_server_diteruskan_tanpa_sql() {
+    let Some(c) = setup("SQLSAN_TEST_MYSQL", "batcherr").await else {
+        return;
+    };
+    let t = format!("`{}`.`batch_galat`", c.db);
+    c.s.exec_admin(&format!("CREATE TABLE {} (id INT PRIMARY KEY, v INT)", t))
+        .await
+        .unwrap();
+    c.s.exec_admin(&format!("INSERT INTO {} VALUES (1, 0), (2, 0)", t))
+        .await
+        .unwrap();
+    // id 2 diubah menjadi 1: melanggar primary key, server menolak dengan 1062
+    let edits = vec![edit::RowEdit {
+        database: c.db.clone(),
+        table: "batch_galat".into(),
+        kind: edit::EditKind::Update,
+        key: vec![("id".into(), Cell::Int(2))],
+        values: vec![("id".into(), Cell::Int(1))],
+    }];
+    let err = edit::apply_batch(&c.s, &edits)
+        .await
+        .expect_err("pelanggaran primary key harus gagal");
+    let msg = err.to_string();
+    // pesan server apa adanya, bukan sekadar "cancelled"
+    assert!(
+        msg.contains("Duplicate entry") || msg.contains("1062"),
+        "pesan server tidak diteruskan: {msg}"
+    );
+    assert!(
+        msg.contains("rolled back"),
+        "harus jelas di-rollback: {msg}"
+    );
+    // SQL dan nilai baris tidak ditempelkan ke pesan galat
+    assert!(
+        !msg.contains("UPDATE"),
+        "SQL tidak boleh ikut di pesan: {msg}"
+    );
+    let _ = c.s.exec_admin(&format!("DROP TABLE {}", t)).await;
+}

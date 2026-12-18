@@ -40,12 +40,21 @@ impl AppState {
     fn new(startup: Option<cli::StartupArgs>) -> Self {
         let data_dir = data_dir();
         let _ = std::fs::create_dir_all(&data_dir);
-        AppState {
+        let state = AppState {
             session: Mutex::new(None),
             data_dir,
             startup,
             paths: paths::ApprovedPaths::new(),
+        };
+        // Folder tujuan job yang sudah tersimpan pernah dipilih lewat dialog saat
+        // job dibuat, jadi didaftarkan lagi di proses ini. Tanpa ini, backup
+        // terjadwal gagal setelah aplikasi dijalankan ulang.
+        if let Ok(store) = schedule::JobStore::load(&state.jobs_path()) {
+            for job in &store.jobs {
+                let _ = state.paths.approve(std::path::Path::new(&job.output_dir));
+            }
         }
+        state
     }
 
     /// Id koneksi yang sedang dipakai sesi aktif (kalau ada).
@@ -477,6 +486,25 @@ async fn app_pick_save_path(
     }
 }
 
+/// Dialog folder dari sisi Rust. Dipakai backup terjadwal: yang disimpan adalah
+/// foldernya, dan folder itu yang masuk daftar path yang disetujui.
+#[tauri::command]
+async fn app_pick_folder(
+    app: tauri::AppHandle,
+    state: State<'_, Arc<AppState>>,
+    title: String,
+) -> CmdResult<Option<String>> {
+    use tauri_plugin_dialog::DialogExt;
+    let chosen = app.dialog().file().set_title(title).blocking_pick_folder();
+    match chosen {
+        Some(fp) => {
+            let path = fp.into_path().map_err(err)?;
+            state.paths.approve(&path).map(Some)
+        }
+        None => Ok(None),
+    }
+}
+
 /// Dialog buka dari sisi Rust, dengan pencatatan path yang sama.
 #[tauri::command]
 async fn app_pick_open_path(
@@ -891,7 +919,7 @@ async fn db_restore(
     path: String,
     confirmed: bool,
 ) -> CmdResult<dump::RestoreStats> {
-    let path = state.paths.require(&path)?.display().to_string();
+    let path = state.paths.take(&path)?.display().to_string();
     state
         .with_session(|s| async move {
             let s = s.as_ref();
@@ -912,7 +940,7 @@ async fn db_import_csv(
     table: String,
     has_header: bool,
 ) -> CmdResult<dump::ImportStats> {
-    let path = state.paths.require(&path)?.display().to_string();
+    let path = state.paths.take(&path)?.display().to_string();
     state
         .with_session(|s| async move {
             let s = s.as_ref();
@@ -1149,6 +1177,9 @@ async fn app_save_backup_job(state: State<'_, Arc<AppState>>, job: JobInput) -> 
     let path = state.jobs_path();
     let mut store = schedule::JobStore::load(&path).map_err(err)?;
     let mut new_job = job.into_job();
+    // WAJIB: folder tujuan harus berasal dari dialog. Tanpa ini webview bisa
+    // menyimpan job yang menulis dump ke folder mana pun.
+    new_job.output_dir = paths::require_backup_dir(&state.paths, &new_job.output_dir)?;
     if let Some(old) = store.jobs.iter().find(|j| j.id == new_job.id) {
         new_job.last_run = old.last_run;
         new_job.last_result = old.last_result.clone();
@@ -1203,14 +1234,12 @@ async fn perform_backup(job: &schedule::BackupJob, state: &AppState) -> Result<S
     let session = Session::connect(&cfg, &pw)
         .await
         .map_err(|e| e.to_string())?;
-    // PENGECUALIAN YANG DISENGAJA untuk allowlist path (lihat paths::ApprovedPaths):
-    // backup terjadwal menulis ke `job.output_dir` tanpa memeriksa daftar path yang
-    // disetujui, karena folder itu dipilih pengguna lewat dialog saat job dibuat dan
-    // disimpan bersama job-nya, bukan dikirim webview pada saat penulisan. Kalau nanti
-    // folder tujuan bisa datang dari sumber lain (impor job, sinkronisasi, argumen
-    // baris perintah), jalur ini WAJIB memakai allowlist yang sama seperti db_export
-    // dan db_dump, bukan pengecualian lagi.
-    let file_path = schedule::unique_path(&job.output_dir, &job.file_name(chrono::Utc::now()))
+    // Folder tujuan diperiksa lagi DI SINI, bukan hanya saat job disimpan: berkas
+    // jobs.json bisa berubah di luar aplikasi (disunting tangan, disalin dari mesin
+    // lain), dan pemeriksaan saat simpan saja tidak menutup jalur itu. Daftar
+    // disetujui diisi dari dialog folder dan dari job yang sudah tersimpan.
+    let output_dir = paths::require_backup_dir(&state.paths, &job.output_dir)?;
+    let file_path = schedule::unique_path(&output_dir, &job.file_name(chrono::Utc::now()))
         .map_err(|e| e.to_string())?;
     let mut opts = dump::DumpOptions::new(&job.database);
     opts.include_data = job.include_data;
@@ -1277,6 +1306,7 @@ pub fn run(startup: Option<cli::StartupArgs>) {
             app_startup_connect,
             app_pick_save_path,
             app_pick_open_path,
+            app_pick_folder,
             app_list_backup_jobs,
             app_save_backup_job,
             app_delete_backup_job,

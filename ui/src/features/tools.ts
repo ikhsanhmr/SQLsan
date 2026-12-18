@@ -372,8 +372,10 @@ export async function scheduleDialog(connections: { id: string; name: string }[]
         {
           label: "Choose folder",
           onClick: async () => {
-            const p = await api.pickSavePath("Backup file name", "backup.sql");
-            if (typeof p === "string") dir.value = p.replace(/[\\/][^\\/]*$/, "");
+            // Folder hasil dialog dipakai apa adanya: backend memeriksa folder ini
+            // terhadap daftar path yang disetujui.
+            const p = await api.pickFolder("Choose the backup folder");
+            if (p) dir.value = p;
             return false;
           },
         },

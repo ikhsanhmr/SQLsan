@@ -244,6 +244,7 @@ export const api = {
   pickSavePath: (title: string, defaultName: string) =>
     call<string | null>("app_pick_save_path", { title, defaultName }),
   pickOpenPath: (title: string) => call<string | null>("app_pick_open_path", { title }),
+  pickFolder: (title: string) => call<string | null>("app_pick_folder", { title }),
 
   // metadata
   listDatabases: () => call<DatabaseInfo[]>("db_list_databases"),

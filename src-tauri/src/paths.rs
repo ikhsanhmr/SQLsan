@@ -42,6 +42,26 @@ impl ApprovedPaths {
     }
 }
 
+impl ApprovedPaths {
+    /// Seperti `require`, tapi entri dihapus setelah berhasil dipakai. Dipakai
+    /// restore dan impor CSV: keduanya membaca dan mengeksekusi isi berkas, jadi
+    /// izin sekali pakai lebih aman daripada izin yang menetap.
+    pub fn take(&self, path: &str) -> Result<PathBuf, String> {
+        let abs = self.require(path)?;
+        if let Ok(mut set) = self.set.lock() {
+            set.remove(&abs);
+        }
+        Ok(abs)
+    }
+}
+
+/// Folder tujuan backup terjadwal. Satu fungsi dipakai saat job disimpan DAN saat
+/// job dijalankan, supaya kedua titik memeriksa hal yang sama: folder harus
+/// berasal dari dialog pengguna.
+pub fn require_backup_dir(approved: &ApprovedPaths, dir: &str) -> Result<String, String> {
+    approved.require(dir).map(|p| p.display().to_string())
+}
+
 /// Bentuk absolut yang stabil untuk dibandingkan: berkas yang sudah ada
 /// dikanonikalisasi; berkas baru memakai folder induknya yang dikanonikalisasi.
 pub fn absolute(path: &Path) -> Result<PathBuf, String> {
@@ -107,6 +127,37 @@ mod tests {
         let appr = ApprovedPaths::new();
         let err = appr.require("tidak-ada-folder-x/berkas.sql").unwrap_err();
         assert!(err.contains("Cannot use the folder"), "{err}");
+    }
+
+    #[test]
+    fn take_hanya_boleh_dipakai_sekali() {
+        let d = temp_dir("sekali");
+        let appr = ApprovedPaths::new();
+        let approved = appr.approve(&d.join("data.csv")).unwrap();
+        assert!(appr.take(&approved).is_ok());
+        let err = appr.take(&approved).unwrap_err();
+        assert!(err.contains("not chosen in a file dialog"), "{err}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn folder_backup_di_luar_daftar_ditolak() {
+        let d = temp_dir("backup");
+        let appr = ApprovedPaths::new();
+        let luar = d.join("di-luar");
+        std::fs::create_dir_all(&luar).unwrap();
+        let err = require_backup_dir(&appr, &luar.display().to_string()).unwrap_err();
+        assert!(err.contains("not chosen in a file dialog"), "{err}");
+
+        // folder yang dipilih lewat dialog (di-approve) boleh dipakai
+        let dalam = d.join("dipilih");
+        std::fs::create_dir_all(&dalam).unwrap();
+        let approved = appr.approve(&dalam).unwrap();
+        assert_eq!(
+            require_backup_dir(&appr, &approved).unwrap(),
+            absolute(&dalam).unwrap().display().to_string()
+        );
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

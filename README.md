@@ -212,8 +212,11 @@ Perilaku:
 - Sandi **tidak pernah** diterima sebagai argumen biasa (`--password` ditolak),
   karena argumen terlihat oleh pengguna lain di daftar proses.
 - Argumen tidak dikenal, port bukan angka atau di luar 1-65535, atau kombinasi
-  yang tidak lengkap: SQLsan menulis pesan yang bisa dibaca ke stderr dan ke
-  `%TEMP%\sqlsan-cli-error.log`, lalu keluar dengan kode 2 tanpa membuka jendela.
+  yang tidak lengkap: SQLsan menulis pesan yang bisa dibaca ke stderr lalu keluar
+  dengan kode 2 tanpa membuka jendela. Nilai argumen tidak pernah diulang di
+  pesan (cukup nama flag-nya), dan tidak ada berkas log yang ditulis.
+- `--password-file` harus hanya bisa dibaca pemiliknya (mis. `chmod 600`); berkas
+  yang bisa dibaca pengguna lain ditolak dengan pesan yang menyebut mode-nya.
 
 ## Mengetes
 

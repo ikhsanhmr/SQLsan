@@ -37,6 +37,14 @@ pub enum Parsed {
     Connect(StartupArgs),
 }
 
+/// Nama flag saja; nilai setelah '=' disamarkan.
+fn masked(arg: &str) -> String {
+    match arg.split_once('=') {
+        Some((name, _)) => format!("{name}=***"),
+        None => arg.to_string(),
+    }
+}
+
 fn value_for(flag: &str, args: &[String], i: &mut usize) -> Result<String, String> {
     *i += 1;
     match args.get(*i) {
@@ -74,15 +82,28 @@ pub fn parse(args: &[String]) -> Result<Parsed, String> {
             "--user" => user = Some(value_for("--user", args, &mut i)?),
             "--database" => database = Some(value_for("--database", args, &mut i)?),
             "--password-file" => password_file = Some(value_for("--password-file", args, &mut i)?),
+            // `--password` dan `--password=nilai` sama-sama ditolak, dan nilainya
+            // tidak pernah digemakan.
             "--password" | "-p" => {
                 return Err(format!(
                     "a password is not accepted on the command line, because other users can see the process list. Use --password-file or type it in the connection dialog.\n\n{USAGE}"
                 ))
             }
-            other if other.starts_with('-') => {
-                return Err(format!("unknown argument: {other}\n\n{USAGE}"))
+            other if other.starts_with("--password=") => {
+                return Err(format!(
+                    "a password is not accepted on the command line, because other users can see the process list. Use --password-file or type it in the connection dialog.\n\n{USAGE}"
+                ))
             }
-            other => return Err(format!("unexpected argument: {other}\n\n{USAGE}")),
+            other if other.starts_with('-') => {
+                // Nilai argumen tidak pernah digemakan: `--apa=sandi` bisa memuat
+                // rahasia, dan pesan galat sering tersalin ke tangkapan layar.
+                return Err(format!("unknown argument: {}\n\n{USAGE}", masked(other)))
+            }
+            _ => {
+                return Err(format!(
+                    "unexpected argument: only the options listed below are accepted\n\n{USAGE}"
+                ))
+            }
         }
         i += 1;
     }
@@ -129,6 +150,19 @@ pub fn parse(args: &[String]) -> Result<Parsed, String> {
 
 /// Baca isi berkas sandi. Baris baru di ujung dibuang.
 pub fn read_password_file(path: &str) -> Result<String, String> {
+    // Berkas sandi yang bisa dibaca pengguna lain bukan berkas sandi yang layak.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let meta = std::fs::metadata(path)
+            .map_err(|e| format!("cannot read the password file {path}: {e}"))?;
+        let mode = meta.permissions().mode() & 0o777;
+        if mode & 0o077 != 0 {
+            return Err(format!(
+                "the password file {path} can be read by other users (mode {mode:o}). Restrict it first, for example: chmod 600 {path}"
+            ));
+        }
+    }
     let raw = std::fs::read_to_string(path)
         .map_err(|e| format!("cannot read the password file {path}: {e}"))?;
     let pw = raw.trim_end_matches(&['\r', '\n'][..]).to_string();
@@ -138,12 +172,11 @@ pub fn read_password_file(path: &str) -> Result<String, String> {
     Ok(pw)
 }
 
-/// Laporkan galat argumen ke stderr, simpan juga ke berkas (aplikasi Windows
-/// bertipe GUI tidak selalu punya konsol), lalu kembalikan kode keluar.
+/// Laporkan galat argumen ke stderr dan kembalikan kode keluar. Tidak menulis
+/// berkas: nama berkas tetap di folder temp mudah ditebak dan isinya bisa
+/// menyinggahkan informasi, sedangkan pesan ini hanya untuk manusia.
 pub fn report_error(msg: &str) -> i32 {
     eprintln!("sqlsan: {msg}");
-    let path = std::env::temp_dir().join("sqlsan-cli-error.log");
-    let _ = std::fs::write(&path, format!("sqlsan: {msg}\n"));
     2
 }
 
@@ -225,6 +258,40 @@ mod tests {
         assert!(e2.contains("between 1 and 65535"), "{e2}");
         let e3 = parse(&a(&["--host", "h", "--port", "0", "--user", "u"])).unwrap_err();
         assert!(e3.contains("between 1 and 65535"), "{e3}");
+    }
+
+    #[test]
+    fn nilai_argumen_tidak_digemakan() {
+        let e = parse(&a(&["--host", "h", "--port", "3306", "--user", "u", "--apa=sandi-rahasia"])).unwrap_err();
+        assert!(!e.contains("sandi-rahasia"), "nilai tidak boleh tercetak: {e}");
+        assert!(e.contains("--apa=***"), "{e}");
+
+        let e2 = parse(&a(&["--host", "h", "--port", "3306", "--user", "u", "--password=sandi-rahasia"])).unwrap_err();
+        assert!(!e2.contains("sandi-rahasia"), "sandi tidak boleh tercetak: {e2}");
+        assert!(e2.contains("not accepted on the command line"), "{e2}");
+
+        let e3 = parse(&a(&["rahasia.sql"])).unwrap_err();
+        assert!(!e3.contains("rahasia.sql"), "argumen posisional tidak boleh digemakan: {e3}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn berkas_sandi_harus_terbatas() {
+        use std::io::Write;
+        use std::os::unix::fs::PermissionsExt;
+        let p = std::env::temp_dir().join(format!("sqlsan-pw-{}.txt", std::process::id()));
+        let mut f = std::fs::File::create(&p).unwrap();
+        writeln!(f, "rahasia").unwrap();
+        drop(f);
+
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let err = read_password_file(p.to_str().unwrap()).unwrap_err();
+        assert!(err.contains("can be read by other users"), "{err}");
+        assert!(!err.contains("rahasia"), "isi berkas tidak boleh bocor: {err}");
+
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(read_password_file(p.to_str().unwrap()).unwrap(), "rahasia");
+        let _ = std::fs::remove_file(&p);
     }
 
     #[test]
