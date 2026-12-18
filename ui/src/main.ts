@@ -1185,6 +1185,9 @@ async function addRowDialog() {
     const isNull = el("input", { type: "checkbox", "aria-label": `Set ${plan.name} to NULL` }) as HTMLInputElement;
     // kolom NOT NULL tidak pernah boleh NULL, jadi kotaknya dimatikan dan tidak dicentang
     isNull.disabled = plan.notNull;
+    // Kotak yang mati tanpa alasan terlihat seperti kotak yang rusak: sebutkan
+    // kenapa kolom ini tidak bisa NULL.
+    if (plan.notNull) isNull.title = `${plan.name} is NOT NULL, so it cannot be set to NULL.`;
     isNull.checked = plan.preselectNull;
     // N28: saat NULL dicentang, kotak nilai dimatikan dan teksnya disimpan. Tanpa
     // ini teks tetap terlihat di kotak padahal yang dikirim NULL, dan pengguna

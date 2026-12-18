@@ -141,6 +141,9 @@ export async function designTableDialog(db: string, table: string | null, onDone
     design.indexes.forEach((ix, i) => {
       const name = textInput(ix.name);
       name.disabled = ix.kind === "primary";
+      // Nama indeks primary ditentukan MySQL, bukan pengguna: sebutkan alasannya
+      // supaya kotak mati itu tidak tampak seperti kolom yang rusak.
+      if (ix.kind === "primary") name.title = "The primary index is always named PRIMARY; its name cannot be changed.";
       name.onchange = () => (ix.name = name.value.trim());
       const cols = textInput(ix.columns.join(","), "col1,col2");
       cols.onchange = () =>

@@ -4,10 +4,11 @@ import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirro
 import { sql } from "@codemirror/lang-sql";
 import { HighlightStyle, bracketMatching, syntaxHighlighting } from "@codemirror/language";
 import { highlightSelectionMatches, searchKeymap } from "@codemirror/search";
-import { EditorState } from "@codemirror/state";
+import { Compartment, EditorState, type Extension } from "@codemirror/state";
 import { EditorView, drawSelection, highlightActiveLine, keymap, lineNumbers, placeholder } from "@codemirror/view";
 import { tags } from "@lezer/highlight";
 import { el } from "./dialogs";
+import { currentTheme } from "./theme";
 
 // Warna sintaks datang dari variabel tema (--syn-*), bukan nilai tetap, supaya
 // tema gelap tidak memakai palet terang.
@@ -18,6 +19,46 @@ const highlight = HighlightStyle.define([
   { tag: tags.comment, color: "var(--syn-comment)", fontStyle: "italic" },
   { tag: tags.operator, color: "var(--syn-operator)" },
 ]);
+
+/**
+ * Tema CodeMirror mengikuti tema aplikasi. Tanpa ini CodeMirror menganggap
+ * dirinya terang: aturan bawaannya `&light .cm-activeLine` (dua kelas) menang
+ * atas `.cm-activeLine` di style.css (satu kelas), jadi baris kursor tetap
+ * berlatar terang di tema gelap dan variabel --cm-active-line tidak pernah
+ * terpakai. Dengan `{ dark: true }` aturan `&dark` yang dipakai, dan tema ini
+ * memberi `.cm-activeLine` kekhususan yang sama sehingga variabel tema menang.
+ */
+function editorTheme(): Extension {
+  return EditorView.theme(
+    {
+      "&": { backgroundColor: "var(--surface)", color: "var(--text)" },
+      ".cm-content": { caretColor: "var(--text)" },
+      ".cm-gutters": {
+        backgroundColor: "var(--gutter-bg)",
+        color: "var(--gutter-text)",
+        borderRight: "1px solid var(--border-soft)",
+      },
+      ".cm-activeLine": { backgroundColor: "var(--cm-active-line)" },
+      ".cm-activeLineGutter": { backgroundColor: "var(--cm-active-line)" },
+      ".cm-selectionBackground": { backgroundColor: "var(--sel)" },
+    },
+    { dark: currentTheme() !== "light" },
+  );
+}
+
+/** Satu Compartment dipakai semua tab: tema bisa diganti tanpa membuat state baru. */
+const themeCompartment = new Compartment();
+
+// Tema aplikasi berganti (Preferences): beri tahu setiap editor yang hidup,
+// termasuk yang ada di dialog, supaya baris kursor tidak tertinggal terang.
+if (typeof window !== "undefined") {
+  window.addEventListener("sqlsan:theme", () => {
+    for (const node of document.querySelectorAll<HTMLElement>(".cm-editor")) {
+      const view = EditorView.findFromDOM(node);
+      view?.dispatch({ effects: themeCompartment.reconfigure(editorTheme()) });
+    }
+  });
+}
 
 const FOCUSABLE =
   'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
@@ -70,6 +111,7 @@ export class SqlEditor {
       doc,
       extensions: [
         lineNumbers(),
+        themeCompartment.of(editorTheme()),
         history(),
         drawSelection(),
         highlightActiveLine(),

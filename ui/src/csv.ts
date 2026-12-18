@@ -53,6 +53,10 @@ export function parseCsv(text: string, delimiter = ",", maxRecordBytes = MAX_CSV
   let field = "";
   let quoted = false;
   let started = false;
+  // Baris tanpa isi sama sekali: tidak ada tanda kutip, tidak ada pemisah, dan
+  // hanya berisi spasi. Baris seperti itu bukan catatan, jadi tidak masuk hasil.
+  // Baris "," atau "" tetap catatan: pengguna menulis kolom atau nilai kosong.
+  let blank = true;
   let recordBytes = 0;
   let line = 1;
 
@@ -63,8 +67,9 @@ export function parseCsv(text: string, delimiter = ",", maxRecordBytes = MAX_CSV
   };
   const endRow = () => {
     endField();
-    rows.push(row);
+    if (!blank) rows.push(row);
     row = [];
+    blank = true;
     recordBytes = 0;
     line++;
   };
@@ -94,10 +99,12 @@ export function parseCsv(text: string, delimiter = ",", maxRecordBytes = MAX_CSV
     if (ch === '"') {
       quoted = true;
       started = true;
+      blank = false;
       continue;
     }
     if (ch === delimiter) {
       endField();
+      blank = false;
       continue;
     }
     if (ch === "\r" || ch === "\n") {
@@ -107,11 +114,9 @@ export function parseCsv(text: string, delimiter = ",", maxRecordBytes = MAX_CSV
     }
     field += ch;
     started = true;
+    if (!/\s/.test(ch)) blank = false;
   }
   if (started || field !== "" || row.length) endRow();
-  // Hanya baris kosong di AKHIR berkas yang dibuang. Pada CSV satu kolom, baris
-  // kosong di tengah adalah data (nilai kosong), bukan baris yang bisa diabaikan.
-  while (rows.length && rows[rows.length - 1].length === 1 && rows[rows.length - 1][0].trim() === "") rows.pop();
   return rows;
 }
 

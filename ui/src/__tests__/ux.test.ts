@@ -391,8 +391,12 @@ describe("cacat kecil yang ditemukan penguji", () => {
     expect(toInsert("produk", ["id"], [[{ t: "int", v: 1 }]])).toBe("INSERT INTO `produk` (`id`) VALUES (1);");
   });
 
-  it("baris kosong pada CSV satu kolom tetap data, hanya baris akhir yang dibuang", () => {
-    expect(parseCsv("nama\nkopi\n\nteh\n\n")).toEqual([["nama"], ["kopi"], [""], ["teh"]]);
+  it("baris kosong pada CSV satu kolom dibuang, bukan menjadi nilai kosong", () => {
+    // Dulu baris kosong di tengah dianggap data, sehingga satu baris sampah
+    // ikut di-INSERT. Nilai kosong yang disengaja ditulis dengan "" dan tetap
+    // terbaca sebagai catatan.
+    expect(parseCsv("nama\nkopi\n\nteh\n\n")).toEqual([["nama"], ["kopi"], ["teh"]]);
+    expect(parseCsv('nama\nkopi\n""\nteh\n')).toEqual([["nama"], ["kopi"], [""], ["teh"]]);
   });
 
   it("kegagalan impor dinomori per baris asli, bukan per jumlah yang berhasil", () => {
