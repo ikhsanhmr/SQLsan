@@ -1243,7 +1243,13 @@ async function exportCurrent() {
     title: "Export results",
     body: el("div", { class: "form" }, [
       el("label", { class: "field" }, [el("span", { text: "Format" }), fmt]),
-      el("p", { class: "hint", text: "The file is written straight from the query result (streaming)." }),
+      el("p", {
+        class: "hint",
+        text:
+          "The query runs again when you export, so the file reflects the data at that moment. " +
+          "Without ORDER BY the rows may come out in a different order than in the grid, and rows changed since then are written as they are now. " +
+          "The row count comes from that run.",
+      }),
     ]),
     buttons: [
       { label: "Cancel" },
@@ -1277,7 +1283,7 @@ async function exportCurrent() {
               if (!(await confirmDialog("File already exists", `Overwrite ${path}?`, true))) return;
               st = await api.exportQuery(path, opts, true);
             }
-            toast(`Export finished: ${st.rows} rows, ${(st.bytes / 1024).toFixed(1)} KB.`);
+            toast(`Export finished: ${st.rows} rows written by the export run, ${(st.bytes / 1024).toFixed(1)} KB.`);
             setStatus(`Export finished: ${st.rows} rows.`);
           } catch (e) {
             errorModal("Export failed", e);

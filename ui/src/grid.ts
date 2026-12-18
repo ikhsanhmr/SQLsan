@@ -117,8 +117,9 @@ export class ResultGrid {
     };
     this.filterInput = el("input", {
       type: "search",
-      placeholder: "Search in results…",
-      "aria-label": "Search in results",
+      placeholder: "Search loaded rows…",
+      title: "Searches only the rows loaded so far, not the whole result",
+      "aria-label": "Search the loaded rows",
     }) as HTMLInputElement;
     this.filterInput.oninput = () => {
       this.filter = this.filterInput.value;
@@ -370,7 +371,10 @@ export class ResultGrid {
       el("div", { class: "grid-cell check" }),
     );
     this.rs.columns.forEach((c, i) => {
-      const wrap = el("div", { class: "grid-cell filter-cell" });
+      const wrap = el("div", {
+        class: "grid-cell filter-cell",
+        title: "Filters only the rows loaded so far",
+      });
       const input = el("input", {
         type: "search",
         class: "col-filter",
@@ -501,14 +505,16 @@ export class ResultGrid {
       this.noRows.append(
         el("strong", {
           text: searchOnly
-            ? `No rows match "${this.filter}".`
+            ? `No loaded row matches "${this.filter}".`
             : filtering
-              ? "No rows match the active filters."
+              ? "No loaded rows match the active filters."
               : "The query returned 0 rows.",
         }),
         el("span", {
+          // Filter hanya menyaring baris yang sudah dimuat; jangan berpura-pura
+          // seluruh hasil sudah dicari.
           text: filtering
-            ? "Clear the column filters or the search box to see the rows again."
+            ? "Search and column filters only look at the rows loaded so far. Clear them to see the loaded rows again, or load more rows with \"Load 200 more\" to search further."
             : "Run a different query to see rows here.",
         }),
       );
@@ -861,8 +867,17 @@ export class ResultGrid {
       const sql = await api.previewEdit(edit);
       const ok = await confirmDialog("Preview SQL", sql);
       if (!ok) return;
-      await api.applyEdit(edit);
-      toast("Changes saved.");
+      // Baris yang sudah diubah atau dihapus orang lain membuat UPDATE/DELETE
+      // mengenai nol baris; mengklaim "saved" di situ adalah kebohongan.
+      const affected = await api.applyEdit(edit);
+      if (affected === 0) {
+        toast(
+          "No rows changed: the row may have been changed or deleted by someone else. The data has been refreshed.",
+          "err",
+        );
+      } else {
+        toast(affected === 1 ? "Changes saved." : `Changes saved in ${affected} rows.`);
+      }
       this.handlers.onPage(this.page);
     } catch (e) {
       errorModal("Failed to save changes", e);
@@ -905,9 +920,21 @@ export class ResultGrid {
         true,
       );
       if (!ok) return;
-      if (edits.length === 1) await api.applyEdit(edits[0]);
-      else await api.applyBatch(edits);
-      toast(edits.length === 1 ? "Row deleted." : `${edits.length} rows deleted.`);
+      const affected =
+        edits.length === 1 ? await api.applyEdit(edits[0]) : (await api.applyBatch(edits)).affected;
+      if (affected === 0) {
+        toast(
+          "No rows deleted: the row may have been deleted or changed by someone else. The data has been refreshed.",
+          "err",
+        );
+      } else if (affected < edits.length) {
+        toast(
+          `${affected} of ${edits.length} rows deleted; the rest were already changed or deleted. The data has been refreshed.`,
+          "err",
+        );
+      } else {
+        toast(edits.length === 1 ? "Row deleted." : `${affected} rows deleted.`);
+      }
       this.resetSelection();
       this.handlers.onPage(this.page);
     } catch (e) {
@@ -958,6 +985,11 @@ export class ResultGrid {
     this.statusText.textContent = bits.join(" · ");
     this.pageLabel.textContent = ` page ${this.page} `;
     this.prevBtn.disabled = this.page <= 1;
+    // Halaman berikutnya hanya mungkin kalau kueri ini bisa dipaginasi dan halaman
+    // ini terisi penuh. Tanpa syarat itu tombolnya hanya janji kosong (dulu selalu
+    // mati karena tidak ada yang menyalakannya).
+    const fullPage = this.pageSize > 0 && this.rs.rows.length >= this.pageSize;
+    this.nextBtn.disabled = !(this.rs.pageable === true && fullPage);
     // N3: pernyataan tanpa result set (INSERT/UPDATE/DDL) tidak boleh punya pager,
     // karena paging akan menjalankan ulang pernyataan itu.
     // Pager juga disembunyikan saat kueri membatasi barisnya sendiri: paging tidak
