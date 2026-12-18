@@ -170,7 +170,7 @@ body {
   display: flex; flex-direction: column; min-height: 0; position: relative;
   background: var(--surface); border: 1px solid var(--border-soft); border-radius: 10px; overflow: hidden;
 }
-.pane-top { flex: 1 1 auto; max-height: 55vh; overflow: hidden; }
+.pane-top { flex: 0 0 auto; overflow: hidden; }
 .pane-bottom { height: 46%; flex: 0 0 auto; }
 .splitter {
   height: 6px; background: transparent; cursor: row-resize; flex: 0 0 auto; border-radius: 3px;
@@ -671,6 +671,12 @@ input, select, textarea { background: var(--surface); color: var(--text); border
 :root[data-theme="dark"] .cm-scroller { background: var(--surface); color: var(--text); }
 :root[data-theme="dark"] .cm-gutters { background: var(--gutter-bg); color: var(--gutter-text); border-right-color: var(--border); }
 :root[data-theme="blue"] .cm-editor, :root[data-theme="blue"] .cm-content, :root[data-theme="blue"] .cm-scroller { background: var(--surface); color: var(--text); }
+
+/* Tinggi <= 560 px: toolbar satu baris yang bisa digeser, bukan dua baris. */
+@media (max-height: 560px) {
+  .toolbar { flex-wrap: nowrap; overflow-x: auto; }
+  .tb-group { flex: 0 0 auto; }
+}
 
 /* Layar pendek: editor tidak boleh memakan ruang panel hasil. */
 @media (max-height: 720px) {

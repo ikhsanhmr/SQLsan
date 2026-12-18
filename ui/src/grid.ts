@@ -503,6 +503,19 @@ export class ResultGrid {
     // clientHeight area scroll, yang sudah bersih dari kepala kolom dan baris
     // filter (keduanya di luar area scroll).
     const rowH = this.rowHeight();
+    if (this.scroll.clientHeight > 0 && this.scroll.clientHeight < rowH) {
+      // Ruang tidak cukup untuk satu baris utuh: lebih baik area kosong dengan
+      // pesan daripada baris separuh yang menempel di bilah status.
+      this.body.innerHTML = "";
+      this.spacer.style.height = "0px";
+      this.noRows.style.display = "flex";
+      this.noRows.replaceChildren(
+        el("strong", { text: "Not enough room to show rows." }),
+        el("span", { text: "Enlarge the window or drag the splitter down to give the results more space." }),
+      );
+      this.updateStatus();
+      return;
+    }
     this.spacer.style.height = `${rows.length * rowH}px`;
     const { start, end } = visibleRange(this.scroll.scrollTop, this.scroll.clientHeight, rowH, rows.length);
     this.body.innerHTML = "";

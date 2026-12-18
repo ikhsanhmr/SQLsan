@@ -1438,15 +1438,18 @@ async function about() {
 
 /// Satu sumber anggaran tinggi panel: dipakai fitPanes dan splitter, bukan
 /// angka-angka tersebar. CSS tidak punya lantai tinggi sendiri.
-const TOP_MIN = 120;
-const BOTTOM_MIN = 220;
-const BOTTOM_HARD_MIN = 180;
+const TOP_MIN = 100;
+const BOTTOM_MIN = 240;
+const BOTTOM_HARD_MIN = 200;
 const SPLITTER_H = 6;
 
 function paneBudget(total: number, preferredBottom: number): { top: number; bottom: number } {
   const usable = Math.max(0, total - SPLITTER_H);
   const maxBottom = Math.max(0, usable - TOP_MIN); // panel atas tidak pernah di bawah 120
-  let bottom = preferredBottom > 0 ? preferredBottom : Math.round(usable * 0.46);
+  // Tanpa pilihan pengguna: beri panel hasil porsi yang cukup untuk delapan
+  // baris data di jendela besar, dan 260 px di jendela pendek.
+  const fallback = window.innerHeight <= 720 ? 260 : Math.round(usable * 0.68);
+  let bottom = preferredBottom > 0 ? preferredBottom : fallback;
   // Jangan pernah mengecilkan panel hasil di bawah 220 selama masih muat.
   bottom = Math.max(bottom, Math.min(BOTTOM_MIN, maxBottom));
   // Kalau total tidak cukup untuk kedua minimum, panel hasil turun lebih dulu,
@@ -1458,7 +1461,8 @@ function paneBudget(total: number, preferredBottom: number): { top: number; bott
 
 /// Terapkan anggaran ke kedua panel dan minta CodeMirror mengukur ulang.
 function applyPaneHeights(preferredBottom: number) {
-  const total = split.clientHeight - 12; // padding .split
+  // total = ruang untuk dua panel saja: padding .split dan splitter dikurangi.
+  const total = split.clientHeight - 12 - SPLITTER_H;
   if (total <= 0) return;
   const { top, bottom } = paneBudget(total, preferredBottom);
   topPane.style.height = `${top}px`;
@@ -1472,11 +1476,12 @@ function applyPaneHeights(preferredBottom: number) {
 
 /// Tinggi panel dihitung ulang dari ukuran jendela: saat start, setelah susunan
 /// dipulihkan, dan setiap jendela diubah ukurannya.
+// Tinggi yang benar-benar dipilih pengguna (dari susunan tersimpan atau tarikan
+// splitter). Bukan tinggi yang sedang tampil, karena itu berasal dari CSS.
+let preferredBottom = loadLayout().splitHeight;
+
 function fitPanes() {
-  const short = window.innerHeight <= 720;
-  const saved = bottomPane.getBoundingClientRect().height;
-  const preferred = saved > 0 ? saved : short ? 260 : 0;
-  applyPaneHeights(preferred);
+  applyPaneHeights(preferredBottom);
 }
 
 let fitTimer: number | null = null;
@@ -1511,7 +1516,8 @@ window.addEventListener("pointerup", () => {
   if (!draggingSplit) return;
   draggingSplit = false;
   splitter.classList.remove("dragging");
-  saveLayout({ splitHeight: Math.round(bottomPane.getBoundingClientRect().height) }, true);
+  preferredBottom = Math.round(bottomPane.getBoundingClientRect().height);
+  saveLayout({ splitHeight: preferredBottom }, true);
 });
 
 // S4: jendela diubah ukurannya -> grid digambar ulang.
@@ -1567,7 +1573,7 @@ function restoreLayout(layout: Layout) {
     if (active) editor.activate(active.id);
     renderQueryTabs();
   }
-  if (layout.splitHeight > 90) bottomPane.style.height = `${layout.splitHeight}px`;
+  preferredBottom = layout.splitHeight;
   grid.setColumnWidths(layout.columnWidths);
   fitPanes();
   updateTitle();
