@@ -3,6 +3,7 @@
 // tab koneksi, panel kiri (filter + pohon objek), panel kanan (tab Query di atas,
 // tab hasil di bawah), bilah status berbagian.
 import { api, inTauri, type ColumnInfo, type ConnectionConfig, type DatabaseInfo } from "./api";
+import appIcon from "./assets/app-icon.png";
 import { initTheme } from "./theme";
 import { confirmDialog, describeError, el, errorModal, modal, placeMenu, promptDialog, toast } from "./dialogs";
 import { applyDebugBarPref, createDebugBar, setDebugBarMounter } from "./debugbar";
@@ -134,7 +135,9 @@ function tbGroup(name: string, items: HTMLElement[]): HTMLElement {
   ]);
 }
 
-const brandMark = el("span", { class: "brand-mark", "aria-hidden": "true", text: "▤" });
+// Penanda merek memakai ikon aplikasi yang sama dengan ikon jendela
+// (src-tauri/icons), bukan karakter huruf: satu wajah untuk satu aplikasi.
+const brandMark = el("img", { class: "brand-mark", src: appIcon, alt: "", width: "20", height: "20" });
 const titleText = el("span", { class: "title", text: "SQLsan" });
 
 // Unduhan pembaruan berjalan sendiri di latar belakang; pemasangan menunggu
@@ -261,7 +264,10 @@ const connTabs = el("div", { class: "conn-tabs" });
 const connList = el("div", { class: "conn-list" });
 const filterInput = el("input", {
   type: "search",
-  placeholder: "Search objects (Ctrl+Shift+B)",
+  // Sidebar bisa menyempit sampai 180 px: placeholder panjang terpotong di
+  // ukuran itu, jadi teksnya pendek dan pintasannya pindah ke title.
+  placeholder: "Search objects",
+  title: "Search objects (Ctrl+Shift+B)",
   "aria-label": "Search objects",
 }) as HTMLInputElement;
 filterInput.oninput = () => refreshTree(filterInput.value);
@@ -539,7 +545,7 @@ function renderQueryTabs() {
       "aria-selected": String(isActive),
       title: t.title,
     });
-    tab.append(el("span", { class: "ico", text: "▤" }), el("span", { class: "label", text: t.title + (t.dirty ? " •" : "") }));
+    tab.append(el("img", { class: "ico tab-ico", src: appIcon, alt: "", width: "13", height: "13" }), el("span", { class: "label", text: t.title + (t.dirty ? " •" : "") }));
     const x = el("button", { type: "button", class: "x", text: "✕", title: `Close ${t.title}` });
     x.onclick = (ev) => {
       ev.stopPropagation();
