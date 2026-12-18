@@ -351,6 +351,9 @@ body {
 .pager button {
   border: 1px solid var(--border); background: var(--surface); color: var(--text);
   padding: 2px 8px; border-radius: 6px; font: inherit;
+  /* Tombol pager tidak boleh menyusut: teks yang terlipat membuat tombol lebih
+     tinggi dari baris pager dan menutupi baris data di atasnya. */
+  flex: 0 0 auto; white-space: nowrap;
 }
 .pager button:hover:not(:disabled) { background: var(--accent-soft); color: var(--accent); }
 .pager button:disabled { opacity: .45; }
