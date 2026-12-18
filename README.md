@@ -138,7 +138,7 @@ Batasan versi 0.1:
 
 Diukur di mesin pengembangan (Linux, 1 vCPU, RAM 2 GB, tanpa mesin Windows):
 
-- `cargo test -p sqlsan-db --lib`: **143 tes lulus**.
+- `cargo test -p sqlsan-db --lib`: **148 tes lulus**.
 - `cargo test -p sqlsan-db --test edge_cases`: **6 tes lulus**.
 - `cargo test -p sqlsan-db --test integration`: **55 tes**; semuanya hanya
   berjalan kalau `SQLSAN_TEST_MYSQL`/`SQLSAN_TEST_MARIADB` diset ke server

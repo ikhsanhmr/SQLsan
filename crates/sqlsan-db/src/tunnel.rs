@@ -58,6 +58,40 @@ pub fn wait_for_port(port: u16, timeout: Duration) -> DbResult<()> {
     )))
 }
 
+/// Alamat tujuan forward untuk spesifikasi `-L`.
+///
+/// `ssh` membaca spesifikasi forward sebagai `host:port:host:port`, jadi remote
+/// host IPv6 tanpa kurung siku membuat spesifikasi ambigu: "::1" menghasilkan
+/// "127.0.0.1:3306:::1:5432" yang ditolak ssh ("bad local forwarding
+/// specification"). Alamat IPv6 tanpa kurung dibungkus di sini, bukan dibebankan
+/// ke pengguna. Nilai yang sudah bertanda kurung atau bukan IPv6 dibiarkan.
+///
+/// Catatan: "2001:db8::1:3306" memang alamat IPv6 yang sah (bukan host+port),
+/// jadi ia dibungkus sebagai alamat. Port remote punya kolomnya sendiri.
+fn forward_host(remote: &str) -> String {
+    let v = remote.trim();
+    if v.starts_with('[') || !is_ipv6_literal(v) {
+        return v.to_string();
+    }
+    format!("[{v}]")
+}
+
+fn is_ipv6_literal(v: &str) -> bool {
+    if !v.contains(':') {
+        return false;
+    }
+    if v.matches("::").count() > 1 {
+        return false;
+    }
+    let parts: Vec<&str> = v.split(':').collect();
+    if parts.len() < 3 {
+        return false;
+    }
+    parts
+        .iter()
+        .all(|p| p.is_empty() || (p.len() <= 4 && p.chars().all(|c| c.is_ascii_hexdigit())))
+}
+
 /// Bangun argumen `ssh` untuk tunnel. Dipisah supaya bisa diuji tanpa menjalankan ssh.
 pub fn ssh_args(ssh: &SshConfig, local_port: u16) -> Vec<String> {
     vec![
@@ -77,7 +111,9 @@ pub fn ssh_args(ssh: &SshConfig, local_port: u16) -> Vec<String> {
         "-L".into(),
         format!(
             "127.0.0.1:{}:{}:{}",
-            local_port, ssh.remote_host, ssh.remote_port
+            local_port,
+            forward_host(&ssh.remote_host),
+            ssh.remote_port
         ),
         // "--" menutup penguraian opsi: tujuan setelahnya selalu dibaca sebagai
         // tujuan, sekalipun suatu saat validate() dilonggarkan.
@@ -312,6 +348,55 @@ mod tests {
                 "--",
                 "tunnel@bastion.example",
             ]
+        );
+    }
+
+    fn ssh_with_remote(remote: &str) -> SshConfig {
+        SshConfig {
+            host: "bastion.example".into(),
+            port: 22,
+            user: "tunnel".into(),
+            private_key_path: "/keys/id_ed25519".into(),
+            remote_host: remote.into(),
+            remote_port: 5432,
+            local_port: 0,
+        }
+    }
+
+    fn forward_arg(remote: &str) -> String {
+        let a = ssh_args(&ssh_with_remote(remote), 15000);
+        a[a.iter().position(|x| x == "-L").expect("-L ada") + 1].clone()
+    }
+
+    #[test]
+    fn ipv6_remote_host_gets_brackets() {
+        assert_eq!(forward_arg("::1"), "127.0.0.1:15000:[::1]:5432");
+        assert_eq!(
+            forward_arg("2001:db8::1"),
+            "127.0.0.1:15000:[2001:db8::1]:5432"
+        );
+    }
+
+    #[test]
+    fn ipv6_remote_host_already_bracketed_is_left_alone() {
+        assert_eq!(forward_arg("[::1]"), "127.0.0.1:15000:[::1]:5432");
+    }
+
+    #[test]
+    fn ambiguous_ipv6_with_port_like_tail_is_treated_as_an_address() {
+        // 2001:db8::1:3306 adalah alamat IPv6 yang sah, bukan host:port.
+        assert_eq!(
+            forward_arg("2001:db8::1:3306"),
+            "127.0.0.1:15000:[2001:db8::1:3306]:5432"
+        );
+    }
+
+    #[test]
+    fn plain_hostnames_and_host_with_port_are_not_bracketed() {
+        assert_eq!(forward_arg("db.example"), "127.0.0.1:15000:db.example:5432");
+        assert_eq!(
+            forward_arg("db.example:3306"),
+            "127.0.0.1:15000:db.example:3306:5432"
         );
     }
 

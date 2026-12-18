@@ -151,6 +151,13 @@ impl ConnectionConfig {
             }
             check_ssh_value("host", &ssh.host)?;
             check_ssh_value("user", &ssh.user)?;
+            if ssh.user.contains('@') {
+                // Tujuan disusun sebagai user@host; '@' di nama user membuat
+                // tujuan "a@b@host" dan autentikasi gagal tanpa penjelasan.
+                return Err(crate::DbError::Msg(
+                    "SSH user must not contain \"@\": the destination is built as user@host".into(),
+                ));
+            }
             if ssh.remote_host.trim().is_empty() {
                 return Err(crate::DbError::Msg("SSH remote host is empty".into()));
             }
@@ -263,6 +270,16 @@ mod tests {
                 "harus ditolak: {host} / {user} / {remote}"
             );
         }
+    }
+
+    #[test]
+    fn ssh_user_with_at_sign_is_rejected() {
+        let cfg = with_ssh("bastion.example", "deploy@corp", "127.0.0.1");
+        let msg = cfg
+            .validate()
+            .expect_err("user dengan @ harus ditolak")
+            .to_string();
+        assert!(msg.contains("@"), "pesan harus menyebut @: {msg}");
     }
 
     #[test]
