@@ -1,4 +1,6 @@
 // Dialog sederhana: modal, konfirmasi, input, dan tampilan teks panjang.
+// Modal ditumpuk: Escape hanya menutup dialog paling atas, dan tombol dimatikan
+// selama aksi asinkron berjalan supaya tidak terklik dua kali.
 
 export function el<K extends keyof HTMLElementTagNameMap>(
   tag: K,
@@ -16,6 +18,26 @@ export function el<K extends keyof HTMLElementTagNameMap>(
   return e;
 }
 
+/** Pesan galat yang bisa dibaca dari Error, string, atau galat IPC Tauri. */
+export function describeError(err: unknown): string {
+  if (err === null || err === undefined) return "Unknown error.";
+  if (err instanceof Error) return err.message || err.name || "Unknown error.";
+  if (typeof err === "string") return err.replace(/^Error:\s*/, "");
+  if (typeof err === "object") {
+    const obj = err as Record<string, unknown>;
+    for (const key of ["message", "error", "detail", "reason"]) {
+      const value = obj[key];
+      if (typeof value === "string" && value.trim()) return value;
+    }
+    try {
+      return JSON.stringify(err);
+    } catch {
+      return String(err);
+    }
+  }
+  return String(err);
+}
+
 export type ModalButton = {
   label: string;
   primary?: boolean;
@@ -25,6 +47,9 @@ export type ModalButton = {
 
 export type ModalOptions = { title: string; body: Node; buttons?: ModalButton[]; wide?: boolean };
 
+/** Tumpukan overlay yang terbuka; yang terakhir adalah dialog teratas. */
+const openOverlays: HTMLElement[] = [];
+
 export function modal(opts: ModalOptions): () => void {
   const overlay = el("div", { class: "overlay" });
   const box = el("div", { class: `modal${opts.wide ? " wide" : ""}` });
@@ -33,22 +58,30 @@ export function modal(opts: ModalOptions): () => void {
   box.setAttribute("aria-modal", "true");
   box.setAttribute("aria-labelledby", titleId);
   const previouslyFocused = document.activeElement as HTMLElement | null;
+  let closed = false;
   const close = () => {
+    if (closed) return;
+    closed = true;
     overlay.remove();
     document.removeEventListener("keydown", onKey, true);
+    const i = openOverlays.indexOf(overlay);
+    if (i >= 0) openOverlays.splice(i, 1);
     previouslyFocused?.focus?.();
   };
+  const isTop = () => openOverlays[openOverlays.length - 1] === overlay;
   const focusables = () =>
     [...box.querySelectorAll<HTMLElement>("button, input, select, textarea, [tabindex]:not([tabindex='-1'])")].filter(
       (e) => !e.hasAttribute("disabled"),
     );
   const onKey = (ev: KeyboardEvent) => {
     if (ev.key === "Escape") {
+      if (!isTop()) return; // dialog di bawahnya dibiarkan terbuka
       ev.preventDefault();
+      ev.stopImmediatePropagation();
       close();
       return;
     }
-    if (ev.key === "Tab") {
+    if (ev.key === "Tab" && isTop()) {
       const items = focusables();
       if (!items.length) return;
       const first = items[0];
@@ -67,22 +100,36 @@ export function modal(opts: ModalOptions): () => void {
   const body = el("div", { class: "modal-body" }, [opts.body]);
   const foot = el("div", { class: "modal-foot" });
   for (const b of opts.buttons ?? [{ label: "Close" }]) {
-    const btn = el("button", { class: b.primary ? "primary" : "", text: b.label });
+    const btn = el("button", { type: "button", class: b.primary ? "primary" : "", text: b.label });
     btn.onclick = async () => {
-      const r = b.onClick ? await b.onClick(close) : undefined;
-      if (r !== false) close();
+      if (btn.disabled) return;
+      // Nonaktifkan seluruh tombol selama aksi berjalan: tidak ada klik ganda,
+      // dan pengguna melihat dialog sedang sibuk.
+      const all = [...foot.querySelectorAll<HTMLButtonElement>("button")];
+      all.forEach((x) => (x.disabled = true));
+      box.setAttribute("aria-busy", "true");
+      try {
+        const r = b.onClick ? await b.onClick(close) : undefined;
+        if (r !== false) close();
+      } catch (e) {
+        errorModal(b.label, e);
+      } finally {
+        box.removeAttribute("aria-busy");
+        all.forEach((x) => (x.disabled = false));
+      }
     };
     foot.append(btn);
   }
-  const x = el("button", { class: "icon", text: "✕", title: "Close" });
+  const x = el("button", { type: "button", class: "icon", text: "✕", title: "Close" });
   x.onclick = close;
   head.append(x);
   box.append(head, body, foot);
   overlay.append(box);
   overlay.onclick = (ev) => {
-    if (ev.target === overlay) close();
+    if (ev.target === overlay && isTop()) close();
   };
   document.body.append(overlay);
+  openOverlays.push(overlay);
   // fokuskan tombol utama (atau kontrol pertama) supaya pembaca layar langsung membacanya
   const primary = box.querySelector<HTMLElement>(".modal-foot button.primary") ?? focusables()[0];
   setTimeout(() => primary?.focus?.(), 0);
@@ -100,7 +147,8 @@ export function confirmDialog(title: string, message: string, danger = false): P
     };
     const close = modal({
       title,
-      body: el("p", { class: danger ? "danger" : "", text: message }),
+      // pre-wrap: SQL dan daftar alasan tetap terbaca apa adanya
+      body: el("p", { class: `confirm-text${danger ? " danger" : ""}`, text: message }),
       buttons: [
         { label: "Cancel", onClick: () => finish(false) },
         {
@@ -132,7 +180,7 @@ export function promptDialog(title: string, label: string, value = ""): Promise<
         resolve(v);
       }
     };
-    const input = el("input", { type: "text", value }) as HTMLInputElement;
+    const input = el("input", { type: "text", value, "aria-label": label }) as HTMLInputElement;
     modal({
       title,
       body: el("label", { class: "field" }, [el("span", { text: label }), input]),
@@ -168,12 +216,11 @@ export function textModal(title: string, text: string, extra?: Node) {
 }
 
 export function errorModal(title: string, err: unknown) {
-  const msg = err instanceof Error ? err.message : String(err);
-  textModal(title, msg);
+  textModal(title, describeError(err));
 }
 
 export function toast(message: string, kind: "ok" | "err" = "ok") {
-  const t = el("div", { class: `toast ${kind}`, text: message });
+  const t = el("div", { class: `toast ${kind}`, role: "status", text: message });
   document.body.append(t);
   setTimeout(() => t.remove(), kind === "err" ? 9000 : 3500);
 }
