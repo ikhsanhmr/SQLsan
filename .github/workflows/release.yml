@@ -10,13 +10,19 @@ on:
         required: false
         default: ""
 
+# Token hanya membaca di seluruh workflow. Izin menulis repo diberikan khusus
+# ke job "publish", bukan ke langkah build yang menjalankan npm ci dan CLI
+# pihak ketiga sambil memegang kunci penandatangan.
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  release:
-    name: Build installer Windows + unggah ke Release
+  build:
+    name: Build installer Windows
     runs-on: windows-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
 
@@ -35,6 +41,7 @@ jobs:
           workspaces: src-tauri
 
       - name: Cek versi konsisten dan tentukan tag
+        id: meta
         shell: pwsh
         run: |
           $conf  = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
@@ -57,8 +64,8 @@ jobs:
             $tag = "v$conf"
           }
           Write-Host "Tag rilis: $tag"
-          "VERSI=$conf" >> $env:GITHUB_ENV
-          "TAG=$tag" >> $env:GITHUB_ENV
+          "version=$conf" >> $env:GITHUB_OUTPUT
+          "tag=$tag" >> $env:GITHUB_OUTPUT
 
       - name: Pasang dependensi UI
         working-directory: ui
@@ -68,6 +75,8 @@ jobs:
         working-directory: ui
         run: npm run build
 
+      # Versi CLI dipin persis karena biner ini berjalan sambil memegang kunci
+      # penandatangan updater. Perbarui lewat commit yang ditinjau.
       - name: Build installer + artefak updater (NSIS + MSI, x86_64-pc-windows-msvc)
         working-directory: src-tauri
         env:
@@ -78,12 +87,17 @@ jobs:
             Write-Error "Secret TAURI_SIGNING_PRIVATE_KEY belum diisi. Tanpa itu artefak updater tidak bisa ditandatangani."
             exit 1
           }
-          npx --yes @tauri-apps/cli@^2 build --target x86_64-pc-windows-msvc
+          npx --yes @tauri-apps/cli@2.13.1 build --target x86_64-pc-windows-msvc
         shell: pwsh
 
       - name: Siapkan aset rilis dengan nama stabil + checksum
+        id: aset
         shell: pwsh
+        env:
+          VERSI: ${{ steps.meta.outputs.version }}
+          TAG: ${{ steps.meta.outputs.tag }}
         run: |
+          $ErrorActionPreference = "Stop"
           $bundle = "src-tauri/target/x86_64-pc-windows-msvc/release/bundle"
           New-Item -ItemType Directory -Force -Path dist-release | Out-Null
 
@@ -106,31 +120,32 @@ jobs:
             Write-Host "$f  $size MB  $hash"
           }
 
-          # artefak updater: signature .sig + latest.json
+          # createUpdaterArtifacts: true -> artefak updater Windows adalah
+          # installer .exe itu sendiri plus <nama>.exe.sig.
           $sig = Get-ChildItem "$bundle/nsis/*.exe.sig" -ErrorAction SilentlyContinue | Select-Object -First 1
-          if (-not $sig) { Write-Error "Signature updater tidak ditemukan di $bundle/nsis (cek TAURI_SIGNING_PRIVATE_KEY)"; exit 1 }
+          if (-not $sig) {
+            $isi = (Get-ChildItem $bundle -Recurse -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name) -join ", "
+            Write-Error "Signature updater $exeName.sig tidak ditemukan di $bundle/nsis (cek TAURI_SIGNING_PRIVATE_KEY). Isi bundle: $isi"
+            exit 1
+          }
           Copy-Item $sig.FullName "dist-release/$exeName.sig"
+          $sigText = (Get-Content $sig.FullName -Raw).Trim()
 
-          $latestSrc = Get-ChildItem "src-tauri/target/x86_64-pc-windows-msvc/release/bundle" -Recurse -Filter latest.json -ErrorAction SilentlyContinue | Select-Object -First 1
-          if ($latestSrc) {
-            Copy-Item $latestSrc.FullName "dist-release/latest.json"
-            Write-Host "latest.json dari build: $($latestSrc.FullName)"
-          } else {
-            $sigText = (Get-Content $sig.FullName -Raw).Trim()
-            $latest = [ordered]@{
-              version  = $env:VERSI
-              notes    = "SQLsan $env:VERSI"
-              pub_date = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
-              platforms = [ordered]@{
-                "windows-x86_64" = [ordered]@{
-                  signature = $sigText
-                  url       = "https://github.com/ikhsanhmr/SQLsan/releases/download/$env:TAG/$exeName"
-                }
+          # Manifest selalu ditulis sendiri, tidak memakai latest.json dari
+          # build: isinya harus menunjuk berkas yang benar-benar diunggah.
+          $latest = [ordered]@{
+            version  = $env:VERSI
+            notes    = "SQLsan $env:VERSI"
+            pub_date = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+            platforms = [ordered]@{
+              "windows-x86_64" = [ordered]@{
+                signature = $sigText
+                url       = "https://github.com/ikhsanhmr/SQLsan/releases/download/$env:TAG/$exeName"
               }
             }
-            $latest | ConvertTo-Json -Depth 6 | Out-File -FilePath "dist-release/latest.json" -Encoding utf8
-            Write-Host "latest.json dibuat manual dari .sig"
           }
+          $latest | ConvertTo-Json -Depth 6 | Out-File -FilePath "dist-release/latest.json" -Encoding utf8
+          Write-Host "latest.json ditulis sendiri, menunjuk $exeName"
 
           $notes = @(
             "Installer Windows 10/11 64-bit untuk SQLsan $env:VERSI.",
@@ -147,19 +162,85 @@ jobs:
           ) -join "`n"
           $notes | Out-File -FilePath dist-release/RELEASE_NOTES.md -Encoding utf8
 
-      - name: Unggah ke GitHub Release
-        uses: softprops/action-gh-release@v2
+      # Penjaga terakhir: manifest harus menunjuk berkas yang ada, checksum dan
+      # tanda tangannya cocok, dan versinya sama dengan versi aplikasi.
+      - name: Verifikasi latest.json terhadap aset yang akan diunggah
+        shell: pwsh
+        env:
+          VERSI: ${{ steps.meta.outputs.version }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $manifest = Get-Content "dist-release/latest.json" -Raw | ConvertFrom-Json
+          if ($manifest.version -ne $env:VERSI) { throw "latest.json version '$($manifest.version)' tidak sama dengan versi '$env:VERSI'" }
+
+          $url = $manifest.platforms.'windows-x86_64'.url
+          if ([string]::IsNullOrWhiteSpace($url)) { throw "latest.json tidak punya platforms.windows-x86_64.url" }
+          $nama = [System.IO.Path]::GetFileName(([uri]$url).AbsolutePath)
+          $path = "dist-release/$nama"
+          if (-not (Test-Path $path)) {
+            $isi = (Get-ChildItem dist-release | Select-Object -ExpandProperty Name) -join ", "
+            throw "latest.json menunjuk '$nama' tetapi berkas itu tidak ada di dist-release (isi: $isi)"
+          }
+
+          $sigPath = "$path.sig"
+          if (-not (Test-Path $sigPath)) { throw "Tanda tangan $nama.sig tidak ada di dist-release" }
+          if ($manifest.platforms.'windows-x86_64'.signature -ne (Get-Content $sigPath -Raw).Trim()) {
+            throw "Signature di latest.json tidak sama dengan isi $nama.sig"
+          }
+
+          $shaPath = "$path.sha256"
+          if (-not (Test-Path $shaPath)) { throw "Checksum $nama.sha256 tidak ada di dist-release" }
+          $expected = ((Get-Content $shaPath -Raw).Trim() -split '\s+')[0]
+          $actual = (Get-FileHash $path -Algorithm SHA256).Hash.ToLower()
+          if ($expected -ne $actual) { throw "SHA256 $nama tidak cocok: di manifest $expected, hasil hitung $actual" }
+
+          Write-Host "Verifikasi lolos: latest.json -> $nama (sha256 $actual, tanda tangan cocok)"
+
+      - name: Simpan artifact rilis
+        uses: actions/upload-artifact@v4
         with:
-          tag_name: ${{ env.TAG }}
-          name: SQLsan ${{ env.VERSI }}
-          body_path: dist-release/RELEASE_NOTES.md
+          name: sqlsan-release
+          if-no-files-found: error
+          retention-days: 30
+          path: dist-release/*
+
+  publish:
+    name: Unggah aset ke GitHub Release
+    # Hanya terbit saat push tag, atau saat dispatch diberi tag eksplisit.
+    # Dispatch tanpa tag = uji kering: build dan verifikasi jalan, rilis tidak dibuat.
+    if: startsWith(github.ref, 'refs/tags/v') || inputs.tag != ''
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: sqlsan-release
+          path: dist
+
+      - name: Cek aset sebelum unggah
+        run: |
+          set -euo pipefail
+          v="${{ needs.build.outputs.version }}"
+          ls -l dist
+          for f in "SQLsan_${v}_x64-setup.exe" "SQLsan_${v}_x64-setup.exe.sig" "SQLsan_${v}_x64-setup.exe.sha256" "SQLsan_${v}_x64.msi" "SQLsan_${v}_x64.msi.sha256" "latest.json" "RELEASE_NOTES.md"; do
+            test -f "dist/$f" || { echo "::error::Aset $f tidak ada di artifact"; exit 1; }
+          done
+          echo "Semua aset yang dirujuk latest.json ada di artifact."
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.build.outputs.tag }}
+          name: SQLsan ${{ needs.build.outputs.version }}
+          body_path: dist/RELEASE_NOTES.md
           draft: false
           prerelease: false
           fail_on_unmatched_files: true
           files: |
-            dist-release/SQLsan_${{ env.VERSI }}_x64-setup.exe
-            dist-release/SQLsan_${{ env.VERSI }}_x64-setup.exe.sha256
-            dist-release/SQLsan_${{ env.VERSI }}_x64-setup.exe.sig
-            dist-release/SQLsan_${{ env.VERSI }}_x64.msi
-            dist-release/SQLsan_${{ env.VERSI }}_x64.msi.sha256
-            dist-release/latest.json
+            dist/SQLsan_${{ needs.build.outputs.version }}_x64-setup.exe
+            dist/SQLsan_${{ needs.build.outputs.version }}_x64-setup.exe.sig
+            dist/SQLsan_${{ needs.build.outputs.version }}_x64-setup.exe.sha256
+            dist/SQLsan_${{ needs.build.outputs.version }}_x64.msi
+            dist/SQLsan_${{ needs.build.outputs.version }}_x64.msi.sha256
+            dist/latest.json
