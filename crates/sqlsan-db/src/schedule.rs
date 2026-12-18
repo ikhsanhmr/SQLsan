@@ -23,6 +23,12 @@ pub struct BackupJob {
     pub include_data: bool,
     pub last_run: Option<DateTime<Utc>>,
     pub last_result: Option<String>,
+    /// Benar hanya bila folder tujuan sudah dipilih lewat dialog folder di versi
+    /// aplikasi ini. Job lama (dibuat sebelum pemeriksaan itu ada) bernilai false
+    /// setelah dimuat, sehingga jadwalnya tidak dijalankan sampai pengguna memilih
+    /// foldernya lagi.
+    #[serde(default)]
+    pub folder_approved: bool,
 }
 
 impl BackupJob {
@@ -39,6 +45,9 @@ impl BackupJob {
             include_data: true,
             last_run: None,
             last_result: None,
+            // Job baru dianggap belum disetujui; app_save_backup_job menaikkannya
+            // setelah folder tujuan lolos pemeriksaan dialog.
+            folder_approved: false,
         }
     }
 
@@ -177,6 +186,16 @@ mod tests {
         let mut j = BackupJob::new("harian toko", "conn-1", "toko", "/tmp/backup");
         j.every_minutes = 60;
         j
+    }
+
+    #[test]
+    fn job_lama_dimuat_sebagai_belum_disetujui() {
+        // jobs.json dari versi lama tidak punya folder_approved
+        let json = r#"{"id":"j1","name":"lama","connection_id":"c1","database":"toko",
+            "output_dir":"C:\\dump","every_minutes":60,"enabled":true,"include_data":true,
+            "last_run":null,"last_result":null}"#;
+        let j: BackupJob = serde_json::from_str(json).unwrap();
+        assert!(!j.folder_approved, "job lama harus perlu persetujuan ulang");
     }
 
     #[test]

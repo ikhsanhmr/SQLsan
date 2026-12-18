@@ -1821,3 +1821,258 @@ async fn pekerjaan_admin_dihitung_sibuk() {
     assert_eq!(n, 3);
     let _ = c.s.exec_admin(&format!("DROP TABLE {}", t)).await;
 }
+
+#[tokio::test]
+async fn edit_batch_galat_server_diteruskan_tanpa_sql() {
+    let Some(c) = setup("SQLSAN_TEST_MYSQL", "batcherr").await else {
+        return;
+    };
+    let t = format!("`{}`.`batch_galat`", c.db);
+    c.s.exec_admin(&format!("CREATE TABLE {} (id INT PRIMARY KEY, v INT)", t))
+        .await
+        .unwrap();
+    c.s.exec_admin(&format!("INSERT INTO {} VALUES (1, 0), (2, 0)", t))
+        .await
+        .unwrap();
+    // id 2 diubah menjadi 1: melanggar primary key, server menolak dengan 1062
+    let edits = vec![edit::RowEdit {
+        database: c.db.clone(),
+        table: "batch_galat".into(),
+        kind: edit::EditKind::Update,
+        key: vec![("id".into(), Cell::Int(2))],
+        values: vec![("id".into(), Cell::Int(1))],
+    }];
+    let err = edit::apply_batch(&c.s, &edits)
+        .await
+        .expect_err("pelanggaran primary key harus gagal");
+    let msg = err.to_string();
+    // pesan server apa adanya, bukan sekadar "cancelled"
+    assert!(
+        msg.contains("Duplicate entry") || msg.contains("1062"),
+        "pesan server tidak diteruskan: {msg}"
+    );
+    assert!(
+        msg.contains("rolled back"),
+        "harus jelas di-rollback: {msg}"
+    );
+    // SQL dan nilai baris tidak ditempelkan ke pesan galat
+    assert!(
+        !msg.contains("UPDATE"),
+        "SQL tidak boleh ikut di pesan: {msg}"
+    );
+    let _ = c.s.exec_admin(&format!("DROP TABLE {}", t)).await;
+}
+
+#[tokio::test]
+async fn metadata_kolom_membawa_nama_tabel() {
+    let Some(c) = setup("SQLSAN_TEST_MYSQL", "coltable").await else {
+        return;
+    };
+    let t = format!("`{}`.`kolom_tabel`", c.db);
+    c.s.exec_admin(&format!(
+        "CREATE TABLE {} (id INT PRIMARY KEY, nama VARCHAR(50))",
+        t
+    ))
+    .await
+    .unwrap();
+    let rs = query::run(
+        &c.s,
+        &format!("SELECT id, nama FROM {}", t),
+        &query::QueryOptions::default(),
+        true,
+    )
+    .await
+    .unwrap();
+    // tanpa nama tabel, grid tidak bisa mengaktifkan edit baris dan ekspor INSERT
+    assert_eq!(
+        rs.columns[0].table, "kolom_tabel",
+        "kolom: {:?}",
+        rs.columns[0]
+    );
+    assert_eq!(rs.columns[1].table, "kolom_tabel");
+
+    // hasil 0 baris pun tetap membawa kolom, supaya kepala grid dan dialog Add row hidup
+    let kosong = query::run(
+        &c.s,
+        &format!("SELECT id, nama FROM {} WHERE id = 999", t),
+        &query::QueryOptions::default(),
+        true,
+    )
+    .await
+    .unwrap();
+    assert_eq!(kosong.rows.len(), 0);
+    assert_eq!(kosong.columns.len(), 2, "kolom: {:?}", kosong.columns);
+    assert_eq!(kosong.columns[0].table, "kolom_tabel");
+    let _ = c.s.exec_admin(&format!("DROP TABLE {}", t)).await;
+}
+
+#[tokio::test]
+async fn ekspor_sql_insert_menolak_tabel_yang_tidak_cocok() {
+    let Some(c) = setup("SQLSAN_TEST_MYSQL", "exmatch").await else {
+        return;
+    };
+    let t = format!("`{}`.`tujuan`", c.db);
+    let lain = format!("`{}`.`lain`", c.db);
+    c.s.exec_admin(&format!(
+        "CREATE TABLE {} (id INT PRIMARY KEY, nama VARCHAR(50))",
+        t
+    ))
+    .await
+    .unwrap();
+    c.s.exec_admin(&format!(
+        "CREATE TABLE {} (id INT PRIMARY KEY, nama VARCHAR(50))",
+        lain
+    ))
+    .await
+    .unwrap();
+    c.s.exec_admin(&format!("INSERT INTO {} VALUES (1, 'a')", t))
+        .await
+        .unwrap();
+
+    // 1) tabel yang dikirim pemanggil tidak cocok dengan sumber kolom query
+    let mut out: Vec<u8> = Vec::new();
+    let opts = export::ExportOptions {
+        format: export::ExportFormat::SqlInsert,
+        database: c.db.clone(),
+        table: "lain".into(),
+        sql: format!("SELECT id, nama FROM {}", t),
+        csv_header: false,
+        batch_rows: 10,
+    };
+    let err = export::export(&c.s, &opts, &mut out, &mut |_| {})
+        .await
+        .expect_err("tabel yang tidak cocok harus ditolak");
+    let msg = err.to_string();
+    assert!(
+        msg.contains("tujuan") && msg.contains("lain"),
+        "pesan: {msg}"
+    );
+    assert!(out.is_empty());
+
+    // 2) query dari beberapa tabel juga ditolak
+    let mut out2: Vec<u8> = Vec::new();
+    let opts2 = export::ExportOptions {
+        format: export::ExportFormat::SqlInsert,
+        database: c.db.clone(),
+        table: "tujuan".into(),
+        sql: format!(
+            "SELECT a.id, b.nama FROM {} a JOIN {} b ON a.id = b.id",
+            t, lain
+        ),
+        csv_header: false,
+        batch_rows: 10,
+    };
+    let err2 = export::export(&c.s, &opts2, &mut out2, &mut |_| {})
+        .await
+        .expect_err("join harus ditolak");
+    assert!(err2.to_string().contains("single table"), "pesan: {err2}");
+
+    // 3) query yang benar tetap boleh, jadi penjaganya tidak terlalu ketat
+    let mut out3: Vec<u8> = Vec::new();
+    let opts3 = export::ExportOptions {
+        format: export::ExportFormat::SqlInsert,
+        database: c.db.clone(),
+        table: "tujuan".into(),
+        sql: format!("SELECT id, nama FROM {}", t),
+        csv_header: false,
+        batch_rows: 10,
+    };
+    export::export(&c.s, &opts3, &mut out3, &mut |_| {})
+        .await
+        .expect("ekspor yang sah harus jalan");
+    let text = String::from_utf8_lossy(&out3);
+    assert!(text.contains("INSERT INTO"), "hasil: {text}");
+    let _ = c.s.exec_admin(&format!("DROP TABLE {}", t)).await;
+    let _ = c.s.exec_admin(&format!("DROP TABLE {}", lain)).await;
+}
+
+#[tokio::test]
+async fn hasil_tepat_sama_dengan_batas_tidak_dianggap_terpotong() {
+    let Some(c) = setup("SQLSAN_TEST_MYSQL", "trunc").await else {
+        return;
+    };
+    let t = format!("`{}`.`baris_uji`", c.db);
+    c.s.exec_admin(&format!("CREATE TABLE {} (id INT PRIMARY KEY)", t))
+        .await
+        .unwrap();
+    c.s.exec_admin(&format!("INSERT INTO {} VALUES (1),(2),(3),(4),(5)", t))
+        .await
+        .unwrap();
+    let sql = format!("SELECT id FROM {} ORDER BY id", t);
+
+    // batas 5, isi 5: tidak terpotong
+    let pas = query::run(
+        &c.s,
+        &sql,
+        &query::QueryOptions {
+            page: 0,
+            page_size: 0,
+            max_rows: 5,
+            key: String::new(),
+        },
+        true,
+    )
+    .await
+    .unwrap();
+    assert_eq!(pas.rows.len(), 5);
+    assert!(!pas.truncated, "tepat 5 dari 5 bukan hasil terpotong");
+
+    // batas 4, isi 5: baris kelima ada, jadi terpotong
+    let potong = query::run(
+        &c.s,
+        &sql,
+        &query::QueryOptions {
+            page: 0,
+            page_size: 0,
+            max_rows: 4,
+            key: String::new(),
+        },
+        true,
+    )
+    .await
+    .unwrap();
+    assert_eq!(potong.rows.len(), 4);
+    assert!(
+        potong.truncated,
+        "baris ke-5 ada, jadi harus ditandai terpotong"
+    );
+
+    // LIMIT milik pengguna dikenali, supaya UI tidak menawarkan paging
+    let limit = query::run(
+        &c.s,
+        &format!("{} LIMIT 2", sql),
+        &query::QueryOptions::default(),
+        true,
+    )
+    .await
+    .unwrap();
+    assert!(limit.own_limit, "LIMIT pengguna harus dikenali");
+    assert!(!pas.own_limit);
+    let _ = c.s.exec_admin(&format!("DROP TABLE {}", t)).await;
+}
+
+#[tokio::test]
+async fn galat_callback_ekspor_tidak_meninggalkan_slot_kueri() {
+    let Some(c) = setup("SQLSAN_TEST_MYSQL", "slot").await else {
+        return;
+    };
+    let t = format!("`{}`.`slot_uji`", c.db);
+    c.s.exec_admin(&format!("CREATE TABLE {} (id INT PRIMARY KEY)", t))
+        .await
+        .unwrap();
+    c.s.exec_admin(&format!("INSERT INTO {} VALUES (1),(2),(3)", t))
+        .await
+        .unwrap();
+    // callback gagal di baris pertama: dulu keluar lewat `?` tanpa membersihkan slot
+    let err = query::run_stream(&c.s, &format!("SELECT id FROM {}", t), |_, _| {
+        Err(sqlsan_db::error::DbError::Msg("callback gagal".into()))
+    })
+    .await
+    .expect_err("callback yang gagal harus mengembalikan galat");
+    assert!(err.to_string().contains("callback gagal"));
+    assert!(
+        c.s.current_query_for("").is_none(),
+        "slot kueri harus kosong supaya Cancel tidak menembak koneksi yang salah"
+    );
+    let _ = c.s.exec_admin(&format!("DROP TABLE {}", t)).await;
+}

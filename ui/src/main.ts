@@ -4,10 +4,11 @@
 // tab hasil di bawah), bilah status berbagian.
 import { api, inTauri, type ColumnInfo, type ConnectionConfig, type DatabaseInfo } from "./api";
 import { initTheme } from "./theme";
-import { confirmDialog, describeError, el, errorModal, modal, promptDialog, toast } from "./dialogs";
+import { confirmDialog, describeError, el, errorModal, modal, placeMenu, promptDialog, toast } from "./dialogs";
 import { createDebugBar } from "./debugbar";
 import { isConnectionLost, setConnectionSettingsHandler } from "./errors";
 import { loadLayout, saveLayout, type Layout } from "./layout";
+import { buildFilteredQuery, duplicateColumns } from "./sqlfilter";
 import { loadPrefs } from "./prefs";
 import { lastQuery, listSaved, deleteSaved, saveQuery, setLastQuery } from "./saved-queries";
 import { SqlEditor, ensureEditorTab } from "./editor";
@@ -29,6 +30,7 @@ import { addEntry, clearHistory, listEntries } from "./history";
 import { cellText, needsConfirmation } from "./lib";
 import { largeExportMessage, planColumns, shouldWarnLargeExport, type ColumnPlan } from "./rowplan";
 import { planStartup } from "./startup";
+import { truncationInfo } from "./truncation";
 import { applyReadOnlyCombo, editAllowedFromCombo } from "./readonly-combo";
 
 type State = {
@@ -271,6 +273,11 @@ const sidebar = el("aside", { class: "sidebar" }, [
 ]);
 
 const editor = new SqlEditor();
+// Tombol Use as WHERE dibuat setelah grid, jadi pegangan ini dipakai handler grid.
+let whereButtonEl: HTMLButtonElement | null = null;
+function syncWhereButton() {
+  if (whereButtonEl) whereButtonEl.disabled = !grid.canUseWhere();
+}
 const grid = new ResultGrid({
   onPage: (p) => void runCurrent(false, p),
   getEditable: () => !state.readOnly && state.editAllowed,
@@ -279,6 +286,7 @@ const grid = new ResultGrid({
   onUseWhere: (clause) => applyWhereToEditor(clause),
   onLoadMore: () => void loadMoreRows(),
   onWidthsChanged: (widths) => saveLayout({ columnWidths: widths }),
+  onFilterChange: () => syncWhereButton(),
   onRunRequest: () => void runCurrent(true),
 });
 
@@ -346,6 +354,55 @@ limitRowsToggle.onchange = async () => {
   if (state.connected) void runCurrent(true);
 };
 
+// N18: hasil yang dipotong batas baris diberitahukan di bilah hasil, dengan
+// tombol untuk menjelajah sisanya lewat paging.
+const truncationNote = el("span", { class: "truncation-chip truncation-note" });
+truncationNote.style.display = "none";
+// Kalimat penuh untuk bilah lebar, label pendek saat bilah sempit (kalimat penuh
+// tetap di tooltip). Satu elemen saja: tampil/tidaknya diputuskan di sini, bukan CSS.
+let truncationMessage = "";
+function truncationLabel(): string {
+  if (!truncationMessage) return "";
+  const mm = typeof window.matchMedia === "function" ? window.matchMedia : undefined;
+  const narrow = typeof mm === "function" ? mm.call(window, "(max-width: 1100px)").matches : false;
+  return narrow ? "Result truncated" : truncationMessage;
+}
+function refreshTruncationLabel() {
+  if (!truncationMessage) return;
+  truncationNote.textContent = truncationLabel();
+}
+window.addEventListener("resize", refreshTruncationLabel);
+const pageResultsButton = el("button", { type: "button", class: "tb-btn page-results-btn", text: "Page results" }) as HTMLButtonElement;
+pageResultsButton.style.display = "none";
+pageResultsButton.onclick = () => {
+  // N18c: yang dijalankan adalah SQL yang menghasilkan grid ini, bukan isi editor
+  // (tab bisa sudah diubah, dan isinya bisa SQL lain).
+  const executed = grid.currentSql().trim();
+  if (!executed) return toast("No query to page through.", "err");
+  // paging dinyalakan lalu query yang sama dijalankan lagi dari halaman 1
+  limitRowsToggle.checked = true;
+  grid.setPageSize(Math.max(1, Number(rowLimit.value) || 200));
+  pageResultsButton.style.display = "none";
+  void runSql(executed);
+};
+
+function showTruncation(rs: { truncated: boolean; rows: unknown[]; own_limit?: boolean }) {
+  const info = truncationInfo(rs.truncated, rs.rows.length, rs.own_limit === true);
+  truncationMessage = info.message;
+  truncationNote.textContent = truncationLabel();
+  // Teks penuh tetap terbaca lewat tooltip saat bilah menyempitkannya.
+  truncationNote.title = info.message;
+  truncationNote.style.display = info.message ? "" : "none";
+  pageResultsButton.style.display = info.canPage ? "" : "none";
+}
+
+/// N18a: pemberitahuan dan tombolnya harus hilang begitu hasilnya bukan milik grid.
+function hideTruncation() {
+  truncationMessage = "";
+  truncationNote.style.display = "none";
+  pageResultsButton.style.display = "none";
+}
+
 const deleteButton = tbBtn("trash", "Delete the selected rows", () => grid.deleteSelected());
 const addRowButton = tbBtn("table", "Add a row to this table", () => void addRowDialog());
 deleteButton.disabled = true;
@@ -359,6 +416,7 @@ const whereButton = tbBtn("filter", "Write the active filters into the editor as
   if (!clause) return toast("Set a filter or sort a column first.", "err");
   applyWhereToEditor(clause);
 });
+whereButtonEl = whereButton;
 whereButton.disabled = true;
 
 const resultToolbar = el("div", { class: "result-toolbar" }, [
@@ -370,6 +428,7 @@ const resultToolbar = el("div", { class: "result-toolbar" }, [
     copyButton,
     whereButton,
   ]),
+  el("div", { class: "rt-group rt-note" }, [truncationNote, pageResultsButton]),
   el("div", { class: "rt-group rt-end" }, [
     readOnlyCombo,
     limitRowsToggle,
@@ -566,10 +625,8 @@ function openMenu(name: string) {
   const menu = el("div", { class: "ctxmenu", role: "menu" });
   const idx = menuNames.indexOf(name) + 1;
   const rect = (document.querySelector(`.menubar button:nth-child(${idx})`) as HTMLElement)?.getBoundingClientRect();
-  if (rect) {
-    menu.style.left = `${rect.left}px`;
-    menu.style.top = `${rect.bottom}px`;
-  }
+  const atX = rect ? rect.left : 4;
+  const atY = rect ? rect.bottom : 4;
   const item = (label: string, fn: () => void) => {
     const b = el("button", { type: "button", role: "menuitem", text: label });
     b.onclick = () => {
@@ -616,7 +673,7 @@ function openMenu(name: string) {
   } else {
     item("About SQLsan", () => about());
   }
-  document.body.append(menu);
+  placeMenu(menu, atX, atY);
   const close = () => {
     menu.remove();
     document.removeEventListener("click", close);
@@ -670,6 +727,7 @@ function clearConnectionView() {
   tree.innerHTML = "";
   dbCombo.innerHTML = "";
   grid.clear();
+  hideTruncation();
   syncRowButtons();
   syncReadOnlyCombo();
   renderConnTabs();
@@ -714,6 +772,9 @@ function applyConnected(
   renderQueryTabs();
   renderResultTabs();
   syncRowButtons();
+  // Tata letak baru selesai berubah (pohon, tab, panel); hitung tinggi panel.
+  if (typeof requestAnimationFrame === "function") requestAnimationFrame(fitPanes);
+  else fitPanes();
 }
 
 /// Koneksi dari argumen baris perintah (dipakai tombol "Open in SQLsan" di Larasan).
@@ -743,6 +804,8 @@ async function startupFromCommandLine(): Promise<boolean> {
   setStatus("Connecting…");
   try {
     const res = await api.startupConnect();
+    // peringatan dari backend (mis. izin berkas sandi) harus terlihat, bukan senyap
+    if (res.warning) toast(res.warning, "err");
     const info = await api.sessionInfo();
     applyConnected(res, info?.connection.id ?? "cli", info?.connection ?? null);
     return true;
@@ -925,6 +988,8 @@ async function runSql(sql: string, db?: string, table?: string) {
         grid.setPage(1);
         grid.setResult(last);
         syncRowButtons();
+        if (last) showTruncation(last);
+        fitPanes();
       }
       toast(`${results.length} statements executed.`);
       setStatus(`${results.length} statements executed.`);
@@ -938,17 +1003,27 @@ async function runSql(sql: string, db?: string, table?: string) {
     syncRowButtons();
     firstRow.value = "1";
     const pageSize = grid.getPageSize();
-    grid.setLoadMore(pageSize > 0 && rs.rows.length >= pageSize, `Load ${pageSize} more`);
+    // Kueri yang membatasi barisnya sendiri tidak bisa ditambah lewat paging:
+    // backend tidak menempelkan OFFSET saat SQL sudah punya LIMIT, jadi tombolnya
+    // hanya akan mengambil ulang baris yang sama (duplikat).
+    grid.setQueryLimit(rs.own_limit === true);
+    grid.setLoadMore(pageSize > 0 && rs.rows.length >= pageSize && rs.own_limit !== true, `Load ${pageSize} more`);
     setLastQuery(state.connectionId || "no-connection", sql);
     addEntry(state.connectionId || "no-connection", { sql, at: Date.now(), ok: true, ms: rs.elapsed_ms });
     const total = performance.now() - started;
     setStatus(`Query finished in ${(total / 1000).toFixed(2)} s.`);
+    showTruncation(rs);
+    // Panel hasil baru saja mendapat kepala kolom, bilah filter, dan chip
+    // peringatan; tinggi tetapnya berubah, jadi anggaran panel dihitung ulang
+    // supaya tiga baris data benar-benar muat.
+    fitPanes();
     paintDebug();
     editor.markClean();
     renderResultTabs();
   } catch (e) {
     // S6: hasil lama tidak boleh tampak seperti hasil query yang baru gagal.
     grid.markStale("last query failed");
+    hideTruncation();
     setStatus("Query failed.");
     errorModal("Query failed", e);
   }
@@ -968,13 +1043,16 @@ async function runCurrent(resetPage: boolean, page?: number) {
       grid.setPage(page);
       grid.setResult(rs);
       syncRowButtons();
+      showTruncation(rs);
       firstRow.value = String(page);
       const size = grid.getPageSize();
-      grid.setLoadMore(size > 0 && rs.rows.length >= size, `Load ${size} more`);
+      grid.setQueryLimit(rs.own_limit === true);
+      grid.setLoadMore(size > 0 && rs.rows.length >= size && rs.own_limit !== true, `Load ${size} more`);
       setStatus(`page ${page} · ${rs.rows.length} rows`);
     } catch (e) {
       // S6: hasil lama tidak boleh tampak seperti hasil query yang baru gagal.
       grid.markStale("last query failed");
+      hideTruncation();
       errorModal("Query failed", e);
     }
     return;
@@ -1211,9 +1289,33 @@ function historyDialog() {
 /// Tulis klausa filter ke editor: menambah ke SQL yang ada, atau menjadi isi
 /// editor kalau masih kosong.
 function applyWhereToEditor(clause: string) {
-  const current = editor.activeSql().trim();
-  const next = current ? `${current.replace(/;\s*$/, "")}\n${clause};\n` : `${clause};\n`;
-  editor.setSql(next);
+  const current = editor.activeSql();
+  if (!current.trim()) {
+    editor.setSql(`${clause};\n`);
+    renderQueryTabs();
+    persistTabs();
+    toast("Filter written into the editor. Run it with F9.");
+    return;
+  }
+  // Kolom hasil dengan nama kembar tanpa alias akan ditolak MySQL (1060) saat
+  // dibungkus, jadi pengguna diberi tahu lebih dulu, bukan dibiarkan menebak.
+  const dupes = duplicateColumns(grid.columnNames());
+  if (dupes.length) {
+    toast(
+      `This result has more than one column named "${dupes[0]}". Give them different aliases (AS ...) in the query, run it again, then use the filter.`,
+      "err",
+      9000,
+    );
+    return;
+  }
+  // Bungkus kueri pengguna sebagai tabel turunan: WHERE di luar selalu berbicara
+  // tentang kolom hasil, jadi alias dan nama kolom apa pun sah.
+  const wrapped = buildFilteredQuery(current, clause);
+  if (!wrapped.ok) {
+    toast(wrapped.reason, "err", 9000);
+    return;
+  }
+  editor.setSql(`${wrapped.sql}\n`);
   renderQueryTabs();
   persistTabs();
   toast("Filter written into the editor. Run it with F9.");
@@ -1224,8 +1326,8 @@ function openCopyMenu(anchor: HTMLElement) {
   document.querySelectorAll(".ctxmenu").forEach((n) => n.remove());
   const menu = el("div", { class: "ctxmenu", role: "menu" });
   const rect = anchor.getBoundingClientRect();
-  menu.style.left = `${rect.left}px`;
-  menu.style.top = `${rect.bottom + 2}px`;
+  const atX = rect.left;
+  const atY = rect.bottom + 2;
   const add = (label: string, fn: () => void) => {
     const b = el("button", { type: "button", role: "menuitem", text: label });
     b.onclick = () => {
@@ -1237,7 +1339,7 @@ function openCopyMenu(anchor: HTMLElement) {
   add("Copy as CSV", () => void grid.copyRows("csv"));
   add("Copy as JSON", () => void grid.copyRows("json"));
   add("Copy as SQL INSERT", () => void grid.copyRows("insert"));
-  document.body.append(menu);
+  placeMenu(menu, atX, atY);
   const close = () => {
     menu.remove();
     document.removeEventListener("click", close);
@@ -1258,7 +1360,8 @@ async function loadMoreRows() {
     );
     grid.appendResult(rs);
     grid.setPage(page);
-    grid.setLoadMore(rs.rows.length >= size, `Load ${size} more`);
+    grid.setQueryLimit(rs.own_limit === true);
+    grid.setLoadMore(rs.rows.length >= size && rs.own_limit !== true, `Load ${size} more`);
     renderResultTabs();
     setStatus(`Showing ${grid.rowCount()} rows so far.`);
   } catch (e) {
@@ -1403,6 +1506,92 @@ async function about() {
   });
 }
 
+/// Satu sumber anggaran tinggi panel: dipakai fitPanes dan splitter, bukan
+/// angka-angka tersebar. CSS tidak punya lantai tinggi sendiri.
+const TOP_MIN = 100;
+// Lantai panel hasil dihitung, bukan ditebak: tinggi tetap panel (strip tab, bilah
+// alat, kepala kolom + baris filter, bilah status) ditambah tiga baris data.
+const RESULT_CHROME_FALLBACK = 184; // hasil ukur saat panel hasil belum ada di DOM
+const MIN_DATA_ROWS = 3;
+
+function rowHeight(): number {
+  const raw = getComputedStyle(document.documentElement).getPropertyValue("--row-h").trim();
+  const px = parseFloat(raw);
+  return Number.isFinite(px) && px > 0 ? px : 26;
+}
+
+/** Tinggi bagian panel hasil yang tidak ikut bergulir, diukur dari DOM. */
+function resultChromeHeight(): number {
+  // .grid-head sudah memuat baris filter, jadi jangan dijumlah dua kali.
+  const parts = [".rtabs", ".result-toolbar", ".grid-head", ".grid-status"];
+  let total = 0;
+  for (const sel of parts) {
+    const node = document.querySelector(sel) as HTMLElement | null;
+    if (!node) continue;
+    const h = node.getBoundingClientRect().height;
+    if (h > 0) total += h;
+  }
+  return total > 0 ? total : RESULT_CHROME_FALLBACK;
+}
+
+function bottomMin(): number {
+  // +4: garis panel dan pembulatan subpiksel, supaya baris ketiga tidak terpotong.
+  return Math.round(resultChromeHeight() + MIN_DATA_ROWS * rowHeight() + 4);
+}
+const BOTTOM_HARD_MIN = 200;
+const SPLITTER_H = 6;
+
+function paneBudget(total: number, preferredBottom: number): { top: number; bottom: number } {
+  const usable = Math.max(0, total - SPLITTER_H);
+  const maxBottom = Math.max(0, usable - TOP_MIN); // panel atas tidak pernah di bawah 120
+  // Tanpa pilihan pengguna: beri panel hasil porsi yang cukup untuk delapan
+  // baris data di jendela besar, dan 260 px di jendela pendek.
+  const fallback = window.innerHeight <= 720 ? 260 : Math.round(usable * 0.68);
+  let bottom = preferredBottom > 0 ? preferredBottom : fallback;
+  // Jangan pernah mengecilkan panel hasil di bawah 220 selama masih muat.
+  const minBottom = bottomMin();
+  bottom = Math.max(bottom, Math.min(minBottom, maxBottom));
+  // Kalau total tidak cukup untuk kedua minimum, panel hasil turun lebih dulu,
+  // tidak pernah di bawah 180, dan jumlah keduanya tidak boleh melebihi total.
+  if (maxBottom < minBottom) bottom = Math.max(Math.min(bottom, maxBottom), Math.min(BOTTOM_HARD_MIN, maxBottom));
+  bottom = Math.max(0, Math.min(bottom, maxBottom));
+  return { top: usable - bottom, bottom };
+}
+
+/// Terapkan anggaran ke kedua panel dan minta CodeMirror mengukur ulang.
+function applyPaneHeights(preferredBottom: number) {
+  // total = ruang untuk dua panel saja: padding .split dan splitter dikurangi.
+  const total = split.clientHeight - 12 - SPLITTER_H;
+  if (total <= 0) return;
+  const { top, bottom } = paneBudget(total, preferredBottom);
+  topPane.style.height = `${top}px`;
+  bottomPane.style.height = `${bottom}px`;
+  const strip = queryTabs.getBoundingClientRect().height || 32;
+  const hostH = Math.max(56, Math.round(top - strip - 6));
+  editor.hostEl().style.height = `${hostH}px`;
+  editor.measure();
+  grid.redraw();
+}
+
+/// Tinggi panel dihitung ulang dari ukuran jendela: saat start, setelah susunan
+/// dipulihkan, dan setiap jendela diubah ukurannya.
+// Tinggi yang benar-benar dipilih pengguna (dari susunan tersimpan atau tarikan
+// splitter). Bukan tinggi yang sedang tampil, karena itu berasal dari CSS.
+let preferredBottom = loadLayout().splitHeight;
+
+function fitPanes() {
+  applyPaneHeights(preferredBottom);
+}
+
+let fitTimer: number | null = null;
+window.addEventListener("resize", () => {
+  if (fitTimer !== null) window.clearTimeout(fitTimer);
+  fitTimer = window.setTimeout(() => {
+    fitTimer = null;
+    fitPanes();
+  }, 120);
+});
+
 // UI-12: splitter benar-benar bisa ditarik untuk mengubah tinggi panel hasil.
 let draggingSplit = false;
 splitter.addEventListener("pointerdown", (ev) => {
@@ -1418,17 +1607,16 @@ splitter.addEventListener("pointerdown", (ev) => {
 window.addEventListener("pointermove", (ev) => {
   if (!draggingSplit) return;
   const rect = split.getBoundingClientRect();
-  const height = Math.min(rect.height - 90, Math.max(90, rect.bottom - ev.clientY));
-  bottomPane.style.height = `${height}px`;
-  // S4: tinggi tampak berubah, jadi grid harus dirender ulang (render virtual
-  // menghitung baris terlihat dari clientHeight).
-  grid.redraw();
+  // Klik menunjuk tinggi yang diinginkan; anggaran yang memutuskan batasnya.
+  const desired = Math.round(rect.bottom - ev.clientY - 6);
+  applyPaneHeights(desired);
 });
 window.addEventListener("pointerup", () => {
   if (!draggingSplit) return;
   draggingSplit = false;
   splitter.classList.remove("dragging");
-  saveLayout({ splitHeight: Math.round(bottomPane.getBoundingClientRect().height) }, true);
+  preferredBottom = Math.round(bottomPane.getBoundingClientRect().height);
+  saveLayout({ splitHeight: preferredBottom }, true);
 });
 
 // S4: jendela diubah ukurannya -> grid digambar ulang.
@@ -1484,8 +1672,9 @@ function restoreLayout(layout: Layout) {
     if (active) editor.activate(active.id);
     renderQueryTabs();
   }
-  if (layout.splitHeight > 90) bottomPane.style.height = `${layout.splitHeight}px`;
+  preferredBottom = layout.splitHeight;
   grid.setColumnWidths(layout.columnWidths);
+  fitPanes();
   updateTitle();
 }
 
@@ -1534,4 +1723,7 @@ renderQueryTabs();
 syncReadOnlyCombo();
 syncRowButtons();
 updateTitle();
+// Saat start tinggi jendela belum tentu terukur; hitung sekali setelah tata letak.
+if (typeof requestAnimationFrame === "function") requestAnimationFrame(fitPanes);
+else fitPanes();
 setStatus(inTauri() ? "Ready. Choose a connection to start." : "Preview mode without backend.");

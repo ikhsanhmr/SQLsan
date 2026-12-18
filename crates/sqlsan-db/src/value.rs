@@ -83,6 +83,10 @@ pub struct ResultSet {
     pub elapsed_ms: u64,
     /// True bila hasil dipotong karena melewati batas baris.
     pub truncated: bool,
+    /// True bila SQL pengguna sendiri sudah membatasi baris (LIMIT di tingkat atas),
+    /// sehingga paging tidak bisa dipakai untuk mengambil sisa hasil.
+    #[serde(default)]
+    pub own_limit: bool,
     pub sql: String,
     /// Nama database yang dipakai saat query (untuk tabel tanpa kualifikasi).
     pub database: String,

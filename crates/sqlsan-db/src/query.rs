@@ -58,17 +58,34 @@ pub fn build_paged_sql(sql: &str, page: u32, page_size: u32) -> (String, bool) {
     }
 }
 
+/// Nama tabel asal sebuah kolom, tanpa awalan schema. Kosong bila kolom berasal
+/// dari ekspresi atau server tidak memberi tahu.
+fn column_table<C: Column>(c: &C) -> String {
+    match c.origin().table_column() {
+        Some(tc) => {
+            let t = tc.table.to_string();
+            match t.rsplit_once('.') {
+                Some((_, base)) => base.to_string(),
+                None => t,
+            }
+        }
+        None => String::new(),
+    }
+}
+
+fn column_meta<C: Column>(c: &C) -> ColumnMeta {
+    let table = column_table(c);
+    ColumnMeta {
+        name: c.name().to_string(),
+        type_name: c.type_info().name().to_string(),
+        nullable: false,
+        table: table.clone(),
+        org_table: table,
+    }
+}
+
 pub fn columns_of(row: &MySqlRow) -> Vec<ColumnMeta> {
-    row.columns()
-        .iter()
-        .map(|c| ColumnMeta {
-            name: c.name().to_string(),
-            type_name: c.type_info().name().to_string(),
-            nullable: false,
-            table: String::new(),
-            org_table: String::new(),
-        })
-        .collect()
+    row.columns().iter().map(column_meta).collect()
 }
 
 /// Batas presisi ganda IEEE-754. Integer di luar ini dikirim sebagai teks supaya
@@ -213,15 +230,25 @@ pub async fn fetch_rows(
                     if rs.columns.is_empty() {
                         rs.columns = columns_of(&row);
                     }
-                    if rs.rows.len() as u32 >= max_rows {
-                        // S7: jangan terus menarik baris dari server; hentikan stream
-                        // supaya koneksi tidak sibuk dan tab lain tidak menunggu.
+                    // N18: hasil baru dianggap terpotong kalau baris ke-(max+1)
+                    // benar-benar ada. Hasil yang jumlahnya tepat sama dengan batas
+                    // tidak boleh dilaporkan terpotong. max_rows = 0 berarti tanpa batas.
+                    if max_rows > 0 && rs.rows.len() as u32 >= max_rows {
                         rs.truncated = true;
                         break;
                     }
                     rs.rows.push(decode_row(&row));
                 }
             }
+        }
+    }
+    // Hasil tanpa baris tetap harus punya kolom: kepala grid, ekspor CSV, dan
+    // dialog Add row memakai metadata itu. Tanpa baris, metadata diambil dari
+    // prepared statement (satu round trip tambahan, hanya untuk hasil kosong).
+    if rs.columns.is_empty() && crate::sqltext::first_keyword(sql).eq_ignore_ascii_case("SELECT") {
+        use sqlx::SqlSafeStr;
+        if let Ok(stmt) = conn.prepare(sqlx::AssertSqlSafe(sql).into_sql_str()).await {
+            rs.columns = stmt.columns().iter().map(column_meta).collect();
         }
     }
     rs.elapsed_ms = start.elapsed().as_millis() as u64;
@@ -252,10 +279,13 @@ pub async fn run(
     }
     let mut conn = session.work_conn().await?;
     let id = connection_id(&mut conn).await.ok();
-    session.set_current_query(&opts.key, id);
+    // Penjaga: slot dibersihkan juga kalau fetch_rows galat atau dibatalkan.
+    let _slot = session.hold_query_slot(&opts.key, id);
     let result = fetch_rows(&mut conn, &paged_sql, opts.max_rows).await;
-    session.set_current_query(&opts.key, None);
     let mut rs = result?;
+    // N18d: kalau SQL pengguna sudah punya LIMIT sendiri, paging tidak bisa dipakai
+    // untuk mengambil sisa baris; UI perlu tahu itu untuk tidak menawarkan tombol.
+    rs.own_limit = crate::sqltext::has_top_level_keyword(sql, "LIMIT");
     // Simpan SQL asli: UI memakai ini untuk ekspor, dan ekspor harus mengambil
     // SELURUH hasil, bukan hanya halaman yang sedang tampil.
     rs.sql = sql.to_string();
@@ -323,7 +353,9 @@ where
     }
     let mut conn = session.work_conn().await?;
     let id = connection_id(&mut conn).await.ok();
-    session.set_current_query("", id);
+    // R5: penjaga ini juga menutup jalur galat callback ekspor, yang dulu keluar
+    // lewat `?` dan meninggalkan id koneksi di slot sehingga Cancel salah sasaran.
+    let _slot = session.hold_query_slot("", id);
     let mut count: u64 = 0;
     let mut cols: Vec<ColumnMeta> = Vec::new();
     {
@@ -342,14 +374,10 @@ where
                 }
                 Ok(Some(Either::Left(_))) => {}
                 Ok(None) => break,
-                Err(e) => {
-                    session.set_current_query("", None);
-                    return Err(DbError::Sqlx(e));
-                }
+                Err(e) => return Err(DbError::Sqlx(e)),
             }
         }
     }
-    session.set_current_query("", None);
     Ok(count)
 }
 
@@ -362,21 +390,37 @@ pub async fn columns_only(session: &Session, sql: &str) -> DbResult<ResultSet> {
     let stmt = conn
         .prepare(sqlx::AssertSqlSafe(body).into_sql_str())
         .await?;
-    let columns: Vec<ColumnMeta> = stmt
-        .columns()
-        .iter()
-        .map(|c| ColumnMeta {
-            name: c.name().to_string(),
-            type_name: c.type_info().name().to_string(),
-            nullable: false,
-            table: String::new(),
-            org_table: String::new(),
-        })
-        .collect();
+    let columns: Vec<ColumnMeta> = stmt.columns().iter().map(column_meta).collect();
     Ok(ResultSet {
         columns,
         ..Default::default()
     })
+}
+
+/// Tabel tunggal yang menjadi sumber kolom query, diturunkan dari metadata
+/// server (bukan dari pemanggil). None bila kolomnya berasal dari beberapa
+/// tabel, dari ekspresi, atau bukan hasil SELECT.
+pub async fn single_table_of(session: &Session, sql: &str) -> DbResult<Option<String>> {
+    let mut conn = session.work_conn().await?;
+    use sqlx::SqlSafeStr;
+    let stmt = match conn.prepare(sqlx::AssertSqlSafe(sql).into_sql_str()).await {
+        Ok(st) => st,
+        // pernyataan yang tidak bisa disiapkan bukan kandidat ekspor INSERT
+        Err(_) => return Ok(None),
+    };
+    let mut found: Option<String> = None;
+    for c in stmt.columns() {
+        let table = column_table(c);
+        if table.is_empty() {
+            return Ok(None);
+        }
+        match &found {
+            None => found = Some(table),
+            Some(existing) if existing.eq_ignore_ascii_case(&table) => {}
+            Some(_) => return Ok(None),
+        }
+    }
+    Ok(found)
 }
 
 pub async fn connection_id(conn: &mut sqlx::MySqlConnection) -> DbResult<u64> {

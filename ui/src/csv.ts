@@ -109,8 +109,43 @@ export function parseCsv(text: string, delimiter = ",", maxRecordBytes = MAX_CSV
     started = true;
   }
   if (started || field !== "" || row.length) endRow();
-  // baris kosong di akhir berkas bukan data
-  return rows.filter((r) => !(r.length === 1 && r[0].trim() === ""));
+  // Hanya baris kosong di AKHIR berkas yang dibuang. Pada CSV satu kolom, baris
+  // kosong di tengah adalah data (nilai kosong), bukan baris yang bisa diabaikan.
+  while (rows.length && rows[rows.length - 1].length === 1 && rows[rows.length - 1][0].trim() === "") rows.pop();
+  return rows;
+}
+
+export type Mapping = { source: number; target: string };
+
+/**
+ * Pemetaan awal: hanya nama yang sama persis (tanpa beda huruf besar/kecil) yang
+ * dipetakan. Sisanya "Skip", bukan menebak ke kolom pertama - menebak membuat
+ * beberapa kolom sumber menulis ke satu kolom tujuan.
+ */
+export function defaultMapping(sourceNames: string[], targets: string[]): Mapping[] {
+  return sourceNames.map((name, i) => {
+    const exact = targets.find((t) => t.toLowerCase() === name.trim().toLowerCase());
+    return { source: i, target: exact ?? "" };
+  });
+}
+
+/** Tujuan yang dipakai lebih dari satu kolom sumber. */
+export function duplicateTargets(mapping: Mapping[]): string[] {
+  const seen = new Map<string, number>();
+  for (const m of mapping) {
+    if (!m.target) continue;
+    seen.set(m.target, (seen.get(m.target) ?? 0) + 1);
+  }
+  return [...seen.entries()].filter(([, n]) => n > 1).map(([t]) => t);
+}
+
+export type ImportFailure = { row: number; message: string };
+
+/** Ringkasan hasil impor yang bisa dibaca, dengan nomor baris asli. */
+export function summarizeImport(imported: number, failures: ImportFailure[]): string {
+  if (!failures.length) return `${imported} row(s) imported.`;
+  const first = failures[0];
+  return `${imported} row(s) imported, ${failures.length} failed (first at row ${first.row}: ${first.message}).`;
 }
 
 /** Lebar kolom seragam: baris pendek diisi string kosong. */

@@ -212,8 +212,33 @@ Perilaku:
 - Sandi **tidak pernah** diterima sebagai argumen biasa (`--password` ditolak),
   karena argumen terlihat oleh pengguna lain di daftar proses.
 - Argumen tidak dikenal, port bukan angka atau di luar 1-65535, atau kombinasi
-  yang tidak lengkap: SQLsan menulis pesan yang bisa dibaca ke stderr dan ke
-  `%TEMP%\sqlsan-cli-error.log`, lalu keluar dengan kode 2 tanpa membuka jendela.
+  yang tidak lengkap: SQLsan menulis pesan yang bisa dibaca ke stderr lalu keluar
+  dengan kode 2 tanpa membuka jendela. Nilai argumen tidak pernah diulang di
+  pesan (cukup nama flag-nya), dan tidak ada berkas log yang ditulis.
+- `--password-file` sebaiknya hanya bisa dibaca pemiliknya. Perilakunya berbeda
+  per sistem, dan ini disebut apa adanya:
+  - Linux/macOS: berkas dengan mode longgar (mis. `chmod 644`) **ditolak**.
+  - Windows: SQLsan membaca security descriptor berkas lewat API Windows
+    (`GetNamedSecurityInfoW`), mengubahnya menjadi SDDL, lalu memakai DAFTAR-PUTIH:
+    setiap entri yang mengizinkan harus terbukti milik akun Anda sendiri, SYSTEM,
+    atau Administrators. Selain itu diperingatkan, termasuk grup domain, Everyone,
+    Users, Authenticated Users, dan entri yang tidak bisa dinilai (ACE bersyarat
+    atau objek). SDDL memakai SID, bukan nama grup, jadi hasilnya sama di Windows
+    berbahasa apa pun.
+  - Pemilik berkas ikut diperiksa, bukan dipercaya: berkas yang dimiliki akun lain
+    (misalnya dibuat lebih dulu di folder yang bisa ditulis bersama) dilaporkan,
+    karena pemilik selalu bisa membaca dan mengubah izinnya.
+  - Kalau security descriptor atau SID akun Anda tidak bisa dibaca, atau berkasnya
+    tidak punya daftar akses sama sekali, aplikasi tetap menyambung tetapi
+    menampilkan peringatan. Keadaan yang tidak terbaca tidak pernah dianggap aman.
+  - Pada mesin yang gabung domain, nama akun di pesan peringatan bisa muncul
+    terlambat beberapa detik: SQLsan menanyakan nama SID ke Windows, dan untuk SID
+    domain pertanyaan itu diteruskan ke server domain. Kalau server domain tidak
+    bisa dihubungi, pesannya hanya menampilkan SID tanpa nama. Pemeriksaan izinnya
+    sendiri tetap berjalan dan hasilnya tidak berubah; yang bisa lambat hanya
+    tampilan namanya. Ini disengaja: pencarian nama dilakukan di jalur yang sama
+    dengan penyambungan, dan memindahkannya ke latar belakang akan mengubah alur
+    koneksi, jadi risikonya dicatat di sini alih-alih diperbaiki tergesa-gesa.
 
 ## Mengetes
 

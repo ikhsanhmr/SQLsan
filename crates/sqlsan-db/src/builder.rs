@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::error::{DbError, DbResult};
-use crate::sqltext::{is_simple_ident, qualify, quote_ident, quote_string};
+use crate::sqltext::{is_quotable_ident, qualify, quote_ident, quote_string};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -116,9 +116,9 @@ pub struct QuerySpec {
 }
 
 fn check_ident(name: &str, what: &str) -> DbResult<()> {
-    if !is_simple_ident(name) {
+    if !is_quotable_ident(name) {
         return Err(DbError::Msg(format!(
-            "{} is not valid: use letters, digits and underscores only",
+            "{} is not valid: it is empty or contains control characters",
             what
         )));
     }
@@ -319,13 +319,35 @@ mod tests {
     }
 
     #[test]
-    fn injection_in_ident_is_rejected() {
+    fn identifier_berbahaya_tetap_di_dalam_kutip() {
+        // Nama seperti ini identifier sah, jadi diterima. Keamanannya dari
+        // quote_ident: backtick digandakan sehingga tidak bisa keluar dari kutipan.
         let mut s = spec();
         s.columns = vec!["id; DROP TABLE x".into()];
-        assert!(build(&s).is_err());
+        let sql = build(&s).unwrap();
+        assert!(sql.contains("SELECT `id; DROP TABLE x` FROM"), "sql: {sql}");
+        // titik koma di dalam identifier tetap di dalam backtick; pernyataan hanya
+        // berakhir dengan satu titik koma di ujung
+        assert!(sql.trim_end().ends_with("LIMIT 10;"), "sql: {sql}");
+        assert!(!sql.contains("DROP TABLE x` FROM `toko`;"), "sql: {sql}");
+
         let mut s2 = spec();
         s2.table = "barang` --".into();
-        assert!(build(&s2).is_err());
+        let sql2 = build(&s2).unwrap();
+        assert!(sql2.contains("`barang`` --`"), "sql: {sql2}");
+        // tidak ada komentar SQL yang terbentuk di luar kutipan
+        assert!(
+            !sql2.replace("`barang`` --`", "").contains("--"),
+            "sql: {sql2}"
+        );
+
+        // nama kosong dan berisi karakter kendali tetap ditolak
+        let mut s3 = spec();
+        s3.table = "  ".into();
+        assert!(build(&s3).is_err());
+        let mut s4 = spec();
+        s4.table = "a\nb".into();
+        assert!(build(&s4).is_err());
     }
 
     #[test]

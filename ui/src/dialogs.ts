@@ -257,8 +257,21 @@ export function errorModal(title: string, err: unknown, opts: ErrorModalOptions 
   modal({ title, body, wide: true, buttons });
 }
 
-export function toast(message: string, kind: "ok" | "err" = "ok") {
+/** Pesan singkat di bawah tengah jendela. `ms` memperpanjang waktu tampil untuk
+ * pesan yang perlu dibaca (mis. sortir grid tidak ikut masuk ke kueri). */
+/** Tempatkan menu konteks di dalam jendela, memakai ukuran menu yang sebenarnya. */
+export function placeMenu(menu: HTMLElement, x: number, y: number) {
+  if (!menu.isConnected) document.body.append(menu);
+  const rect = menu.getBoundingClientRect();
+  const margin = 4;
+  const left = Math.max(margin, Math.min(x, window.innerWidth - rect.width - margin));
+  const top = Math.max(margin, Math.min(y, window.innerHeight - rect.height - margin));
+  menu.style.left = `${left}px`;
+  menu.style.top = `${top}px`;
+}
+
+export function toast(message: string, kind: "ok" | "err" = "ok", ms?: number) {
   const t = el("div", { class: `toast ${kind}`, role: "status", text: message });
   document.body.append(t);
-  setTimeout(() => t.remove(), kind === "err" ? 9000 : 3500);
+  setTimeout(() => t.remove(), ms ?? (kind === "err" ? 9000 : 3500));
 }

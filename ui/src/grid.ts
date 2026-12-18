@@ -5,12 +5,18 @@
 //  - edit/hapus hanya memakai tabel dari metadata kolom hasil (bukan tabel terakhir dibuka).
 import type { ResultSet, RowEdit } from "./api";
 import { api } from "./api";
-import { confirmDialog, describeError, el, errorModal, modal, toast } from "./dialogs";
+import { confirmDialog, describeError, el, errorModal, modal, placeMenu, toast } from "./dialogs";
 import { ROW_HEIGHT, cellText, filterRows, isNull, resultTable, sortRows, visibleRange, type Cell, type SortSpec } from "./lib";
 import { copyText, rowsToText, type CopyFormat } from "./copy";
 import { buildWhere } from "./where";
 
 export { ROW_HEIGHT };
+
+/** Lebar bilah sempit: jsdom tidak punya matchMedia, jadi harus dijaga. */
+function isNarrowViewport(): boolean {
+  const mm = typeof window !== "undefined" ? window.matchMedia : undefined;
+  return typeof mm === "function" ? mm.call(window, "(max-width: 1100px)").matches : false;
+}
 
 export type GridHandlers = {
   onPage: (page: number) => void;
@@ -27,6 +33,8 @@ export type GridHandlers = {
   onWidthsChanged?: (widths: Record<string, number>) => void;
   /** Keadaan kosong: satu langkah berikutnya yang bisa diklik. */
   onRunRequest?: () => void;
+  /** Filter atau sortir berubah (tombol Use as WHERE ikut aktif/nonaktif). */
+  onFilterChange?: () => void;
 };
 
 export class ResultGrid {
@@ -46,6 +54,9 @@ export class ResultGrid {
   private nextBtn!: HTMLButtonElement;
   private pageLabel!: HTMLElement;
   private sizeSelect!: HTMLSelectElement;
+  private sizeLabel!: HTMLElement;
+  /** Kueri membatasi barisnya sendiri (LIMIT), jadi paging tidak bisa menambah apa pun. */
+  private queryLimit = false;
   private filterInput!: HTMLInputElement;
   private emptyState!: HTMLElement;
   private selectedId: number | null = null;
@@ -117,15 +128,16 @@ export class ResultGrid {
       this.updateStatus();
     };
     this.loadMoreBtn = el("button", { type: "button", class: "load-more", text: "Load 200 more" }) as HTMLButtonElement;
-    this.loadMoreBtn.title = "Fetch the next 200 rows and add them below the current ones";
+    this.loadMoreBtn.title = "Fetch the next page and add its rows below the current ones";
     this.loadMoreBtn.style.display = "none";
     this.loadMoreBtn.onclick = () => this.handlers.onLoadMore?.();
+    this.sizeLabel = el("span", { text: "  size " });
     const pager = el("span", { class: "pager" }, [
       this.loadMoreBtn,
       this.prevBtn,
       this.pageLabel,
       this.nextBtn,
-      el("span", { text: "  size " }),
+      this.sizeLabel,
       this.sizeSelect,
       this.filterInput,
     ]);
@@ -187,6 +199,11 @@ export class ResultGrid {
     this.buildHead();
     this.renderRows();
     this.updateStatus();
+    this.handlers.onFilterChange?.();
+    // Tampilan mungkin belum selesai ditata saat hasil tiba (panel baru diubah
+    // ukurannya), dan render virtual menghitung baris dari tinggi tampak. Gambar
+    // ulang sekali setelah tata letak selesai supaya baris tidak kosong.
+    if (typeof requestAnimationFrame === "function") requestAnimationFrame(() => this.redraw());
     void this.loadKeys();
   }
 
@@ -201,6 +218,7 @@ export class ResultGrid {
     this.keys = [];
     this.resetSelection();
     this.renderEmpty();
+    this.handlers.onFilterChange?.();
   }
 
   /** Muat kolom kunci untuk tabel hasil (bukan tabel yang terakhir dibuka). */
@@ -364,12 +382,20 @@ export class ResultGrid {
         this.resetSelection();
         this.renderRows();
         this.updateStatus();
+        this.handlers.onFilterChange?.();
       };
       wrap.append(input);
       wrap.dataset.col = String(i);
       this.filterRow.append(wrap);
     });
     this.applyWidths();
+  }
+
+  /** Tinggi baris dari computed style (satu sumber: --row-h), bukan angka cadangan. */
+  private rowHeight(): number {
+    const raw = getComputedStyle(this.root).getPropertyValue("--row-h").trim();
+    const n = Number.parseFloat(raw);
+    return Number.isFinite(n) && n > 0 ? n : ROW_HEIGHT;
   }
 
   private widthOf(name: string): number {
@@ -418,6 +444,7 @@ export class ResultGrid {
     this.updateHeadSort();
     this.renderRows();
     this.updateStatus();
+    this.handlers.onFilterChange?.();
   }
 
   private updateHeadSort() {
@@ -427,13 +454,29 @@ export class ResultGrid {
       cell.classList.toggle("sorted", sorted);
       cell.setAttribute("aria-sort", sorted ? (this.sort!.descending ? "descending" : "ascending") : "none");
       const arrow = cell.querySelector(".arrow");
-      if (arrow) arrow.textContent = sorted ? (this.sort!.descending ? " ▼" : " ▲") : "";
+      // S17: penanda "halaman ini saja" ditaruh di kepala kolom, dekat kontrol
+      // sortirnya, bukan hanya di bilah status. Sortir tetap di klien.
+      const paged = this.pageSize > 0;
+      if (arrow) {
+        arrow.textContent = sorted ? (this.sort!.descending ? " ▼" : " ▲") : "";
+        arrow.setAttribute(
+          "title",
+          sorted && paged
+            ? "Sorted within this page only (paging is on, so other pages are not sorted)"
+            : "",
+        );
+      }
+      cell.title = sorted && paged ? `${this.rs?.columns[i]?.name ?? ""} — sorted within this page only` : "";
+      cell.classList.toggle("sorted-paged", sorted && paged);
     }
   }
 
   private onScroll() {
-    // kepala kolom mengikuti geseran horizontal badan grid
-    this.headRow.style.transform = `translateX(${-this.scroll.scrollLeft}px)`;
+    // Kepala kolom DAN baris filter harus ikut geseran horizontal badan grid,
+    // kalau tidak kotak filter tampak di bawah kolom yang salah.
+    const shift = `translateX(${-this.scroll.scrollLeft}px)`;
+    this.headRow.style.transform = shift;
+    this.filterRow.style.transform = shift;
     this.renderRows();
   }
 
@@ -466,13 +509,40 @@ export class ResultGrid {
             : "Run a different query to see rows here.",
         }),
       );
+      // Setiap keadaan kosong harus punya satu langkah yang bisa diklik.
+      const action = filtering
+        ? el("button", { type: "button", class: "empty-action", text: "Clear filters" })
+        : el("button", { type: "button", class: "empty-action", text: "Run the query again" });
+      if (filtering) {
+        action.onclick = () => this.clearFilters();
+      } else {
+        action.onclick = () => this.handlers.onRunRequest?.();
+      }
+      this.noRows.append(action);
       this.updateStatus();
       return;
     }
-    this.spacer.style.height = `${rows.length * ROW_HEIGHT}px`;
-    const { start, end } = visibleRange(this.scroll.scrollTop, this.scroll.clientHeight, ROW_HEIGHT, rows.length);
+    // Tinggi baris dibaca dari computed style; viewport baris memakai
+    // clientHeight area scroll, yang sudah bersih dari kepala kolom dan baris
+    // filter (keduanya di luar area scroll).
+    const rowH = this.rowHeight();
+    if (this.scroll.clientHeight > 0 && this.scroll.clientHeight < rowH) {
+      // Ruang tidak cukup untuk satu baris utuh: lebih baik area kosong dengan
+      // pesan daripada baris separuh yang menempel di bilah status.
+      this.body.innerHTML = "";
+      this.spacer.style.height = "0px";
+      this.noRows.style.display = "flex";
+      this.noRows.replaceChildren(
+        el("strong", { text: "Not enough room to show rows." }),
+        el("span", { text: "Enlarge the window or drag the splitter down to give the results more space." }),
+      );
+      this.updateStatus();
+      return;
+    }
+    this.spacer.style.height = `${rows.length * rowH}px`;
+    const { start, end } = visibleRange(this.scroll.scrollTop, this.scroll.clientHeight, rowH, rows.length);
     this.body.innerHTML = "";
-    this.body.style.transform = `translateY(${start * ROW_HEIGHT}px)`;
+    this.body.style.transform = `translateY(${start * rowH}px)`;
     this.body.setAttribute("role", "rowgroup");
     const editable = this.canEdit();
     for (let r = start; r < end; r++) {
@@ -623,7 +693,9 @@ export class ResultGrid {
     if (format === "insert" && !table) {
       return toast("SQL INSERT needs a result from a single table.", "err");
     }
-    const text = rowsToText(format, `${this.currentDatabase()}.${table}`, columns, rows);
+    const db = this.currentDatabase();
+    const target = db ? `${db}.${table}` : table;
+    const text = rowsToText(format, target, columns, rows);
     const ok = await copyText(text);
     toast(
       ok ? `${rows.length} row(s) copied as ${format === "insert" ? "SQL INSERT" : format.toUpperCase()}.` : "Could not copy the rows.",
@@ -642,6 +714,23 @@ export class ResultGrid {
     });
   }
 
+  /** Buang semua filter (kolom dan kotak cari) lalu tampilkan semua baris. */
+  clearFilters() {
+    this.filter = "";
+    this.filterInput.value = "";
+    this.colFilters = (this.rs?.columns ?? []).map(() => "");
+    for (const input of Array.from(this.filterRow.querySelectorAll<HTMLInputElement>(".col-filter"))) input.value = "";
+    this.resetSelection();
+    this.renderRows();
+    this.updateStatus();
+    this.handlers.onFilterChange?.();
+  }
+
+  /** Ada filter atau sortir yang bisa ditulis menjadi WHERE? */
+  canUseWhere(): boolean {
+    return this.activeFilterCount() > 0 || this.sort !== null;
+  }
+
   /** Jumlah filter kolom + kotak cari yang aktif (untuk label tombol). */
   activeFilterCount(): number {
     return this.colFilters.filter((v) => v.trim()).length + (this.filter.trim() ? 1 : 0);
@@ -650,7 +739,24 @@ export class ResultGrid {
   /** Tampilkan tombol "Load 200 more" saat halaman terakhir masih penuh. */
   setLoadMore(visible: boolean, label = "Load 200 more") {
     this.loadMoreBtn.textContent = label;
-    this.loadMoreBtn.style.display = visible ? "" : "none";
+    // Tooltip mengikuti page size, bukan angka tetap.
+    this.loadMoreBtn.title = `Fetch the next ${this.pageSize} rows and add them below the current ones`;
+    this.loadMoreBtn.style.display = visible && !this.queryLimit ? "" : "none";
+  }
+
+  /// Kueri ber-LIMIT: paging tidak bisa menambah baris (backend tidak menempelkan
+  /// OFFSET saat SQL punya LIMIT), jadi kontrol pager yang tidak berbuat apa-apa
+  /// disembunyikan dan bilah status menyebut sumber batasnya.
+  setQueryLimit(limited: boolean) {
+    this.queryLimit = limited;
+    const show = limited ? "none" : "";
+    this.prevBtn.style.display = show;
+    this.nextBtn.style.display = show;
+    this.pageLabel.style.display = show;
+    this.sizeLabel.style.display = show;
+    this.sizeSelect.style.display = show;
+    if (limited) this.loadMoreBtn.style.display = "none";
+    this.updateStatus();
   }
 
   /** Tambahkan halaman berikutnya ke hasil yang sudah tampil. */
@@ -668,8 +774,6 @@ export class ResultGrid {
   private openCellMenu(ev: MouseEvent, row: Cell[], column: string, cell: Cell, editable: boolean) {
     document.querySelectorAll(".ctxmenu").forEach((n) => n.remove());
     const menu = el("div", { class: "ctxmenu" });
-    menu.style.left = `${ev.clientX}px`;
-    menu.style.top = `${ev.clientY}px`;
     const add = (label: string, fn: () => void) => {
       const b = el("button", { type: "button", text: label });
       b.onclick = () => {
@@ -695,7 +799,7 @@ export class ResultGrid {
     menu.append(el("div", { class: "ctx-sep" }));
     if (editable) add("Edit cell…", () => void this.editCell(row, column, cell));
     add("Delete selected rows", () => void this.deleteSelected());
-    document.body.append(menu);
+    placeMenu(menu, ev.clientX, ev.clientY);
     const close = () => {
       menu.remove();
       document.removeEventListener("click", close);
@@ -830,25 +934,33 @@ export class ResultGrid {
     const rows = this.view();
     const affected = this.rs.rows_affected;
     const target = this.editTarget ? `${this.editTarget.database}.${this.editTarget.table}` : "not a single table (edit off)";
+    // Di bilah sempit ruang pager sempit: keterangan truncation sudah ada di toolbar
+    // hasil dan target edit dipakai di tempat lain, jadi keduanya tidak ditulis di
+    // sini supaya tidak ada teks terpotong yang terbaca seperti kerusakan.
+    const narrow = isNarrowViewport();
     const bits = [
       `${rows.length} rows shown`,
       `${this.rs.elapsed_ms} ms`,
       affected > 0 ? `${affected} rows affected` : "",
-      this.rs.truncated ? "result truncated (row limit)" : "",
+      this.rs.truncated && !narrow ? "result truncated (row limit)" : "",
+      // Satu keterangan singkat: jumlah baris berasal dari LIMIT di kueri pengguna.
+      this.queryLimit ? "query LIMIT" : "",
       this.filter ? `filter: "${this.filter}"` : "",
       this.colFilters.some((v) => v.trim()) ? `${this.colFilters.filter((v) => v.trim()).length} column filter(s)` : "",
-      target,
+      narrow ? "" : target,
       this.checkedIds.size ? `${this.checkedIds.size} selected` : "",
-      // S17: sortir hanya berlaku pada halaman yang sedang tampil.
-      this.sort && this.pageSize > 0 ? "sorted on this page only" : "",
+      // S17: penanda sortir-per-halaman ada di kepala kolom (dekat kontrol sortir),
+      // bukan di bilah status ini.
     ].filter(Boolean);
     this.statusText.textContent = bits.join(" · ");
     this.pageLabel.textContent = ` page ${this.page} `;
     this.prevBtn.disabled = this.page <= 1;
     // N3: pernyataan tanpa result set (INSERT/UPDATE/DDL) tidak boleh punya pager,
     // karena paging akan menjalankan ulang pernyataan itu.
-    const showPager = this.rs.columns.length > 0;
-    for (const node of [this.prevBtn, this.pageLabel, this.nextBtn, this.sizeSelect, this.filterInput]) {
+    // Pager juga disembunyikan saat kueri membatasi barisnya sendiri: paging tidak
+    // bisa menambah apa pun, jadi kontrolnya hanya menyesatkan.
+    const showPager = this.rs.columns.length > 0 && !this.queryLimit;
+    for (const node of [this.prevBtn, this.pageLabel, this.nextBtn, this.sizeLabel, this.sizeSelect, this.filterInput]) {
       node.style.display = showPager ? "" : "none";
     }
   }
