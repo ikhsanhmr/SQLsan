@@ -231,6 +231,14 @@ Perilaku:
   - Kalau security descriptor atau SID akun Anda tidak bisa dibaca, atau berkasnya
     tidak punya daftar akses sama sekali, aplikasi tetap menyambung tetapi
     menampilkan peringatan. Keadaan yang tidak terbaca tidak pernah dianggap aman.
+  - Pada mesin yang gabung domain, nama akun di pesan peringatan bisa muncul
+    terlambat beberapa detik: SQLsan menanyakan nama SID ke Windows, dan untuk SID
+    domain pertanyaan itu diteruskan ke server domain. Kalau server domain tidak
+    bisa dihubungi, pesannya hanya menampilkan SID tanpa nama. Pemeriksaan izinnya
+    sendiri tetap berjalan dan hasilnya tidak berubah; yang bisa lambat hanya
+    tampilan namanya. Ini disengaja: pencarian nama dilakukan di jalur yang sama
+    dengan penyambungan, dan memindahkannya ke latar belakang akan mengubah alur
+    koneksi, jadi risikonya dicatat di sini alih-alih diperbaiki tergesa-gesa.
 
 ## Mengetes
 

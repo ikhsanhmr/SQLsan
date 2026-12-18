@@ -120,7 +120,14 @@ pub fn analyze(sddl: &str, owner_sid: &str, user_sid: &str) -> AclReport {
             continue;
         }
         let safe = is_trusted(sid) || (!user_sid.trim().is_empty() && sid.eq_ignore_ascii_case(user_sid.trim()));
-        if !safe && !report.unexpected.iter().any(|s| s == sid) {
+        // Pemilik yang sudah dilaporkan sebagai pemilik asing tidak diulang di
+        // daftar ACE, supaya SID-nya tidak disebut dua kali dalam satu pesan.
+        let already_reported_as_owner = report
+            .foreign_owner
+            .as_deref()
+            .map(|o| o.eq_ignore_ascii_case(sid))
+            .unwrap_or(false);
+        if !safe && !already_reported_as_owner && !report.unexpected.iter().any(|s| s == sid) {
             report.unexpected.push(sid.to_string());
         }
     }
@@ -137,24 +144,22 @@ pub fn warning_text(report: &AclReport, name_of: &dyn Fn(&str) -> Option<String>
         Some(n) => format!("{n} ({sid})"),
         None => sid.to_string(),
     };
-    if report.no_dacl {
-        return Some(
-            "The password file has no access list at all, so every account can read it. Restrict it to your own account, for example: icacls \"file\" /inheritance:r /grant:r \"%USERNAME%:R\""
-                .to_string(),
-        );
-    }
-    if report.missing_dacl_info {
-        return Some(
-            "SQLsan could not read the access list of the password file, so it cannot confirm who can read it. Make sure only your own account can read it."
-                .to_string(),
-        );
-    }
+    // Semua alasan dikumpulkan lebih dulu, termasuk pemilik: fakta pemilik tidak
+    // boleh hilang hanya karena ada masalah DACL lain.
     let mut reasons: Vec<String> = Vec::new();
     if let Some(owner) = &report.foreign_owner {
         reasons.push(format!(
             "the file is owned by another account ({}), which can read it and change its permissions",
             label(owner)
         ));
+    }
+    if report.no_dacl {
+        reasons.push("it has no access list at all, so every account can read it".to_string());
+    }
+    if report.missing_dacl_info {
+        reasons.push(
+            "its access list could not be read, so SQLsan cannot confirm who can read it".to_string(),
+        );
     }
     if !report.unexpected.is_empty() {
         let list = report
@@ -166,7 +171,9 @@ pub fn warning_text(report: &AclReport, name_of: &dyn Fn(&str) -> Option<String>
         reasons.push(format!("it can be read by {list}"));
     }
     if report.unknown_ace {
-        reasons.push("it has an access entry SQLsan cannot evaluate (conditional or object ACE)".to_string());
+        reasons.push(
+            "it has an access entry SQLsan cannot evaluate (conditional or object ACE)".to_string(),
+        );
     }
     Some(format!(
         "The password file is not limited to your account: {}. Restrict it, or recreate it in a folder only you can write to, for example: icacls \"file\" /inheritance:r /grant:r \"%USERNAME%:R\"",
@@ -407,7 +414,7 @@ mod tests {
         assert!(r.missing_dacl_info);
         assert!(!r.is_safe());
         let msg = warning_text(&r, &no_names).unwrap();
-        assert!(msg.contains("could not read the access list"), "{msg}");
+        assert!(msg.contains("access list could not be read"), "{msg}");
     }
 
     #[test]
@@ -468,7 +475,46 @@ mod tests {
         let r = analyze(&sddl, ME, ME);
         assert!(r.no_dacl);
         assert!(!r.is_safe());
-        assert!(warning_text(&r, &no_names).unwrap().contains("no access list"));
+        assert!(warning_text(&r, &no_names).unwrap().contains("no access list at all"));
+    }
+
+    #[test]
+    fn beberapa_alasan_muncul_bersama() {
+        // pemilik akun lain + ACE asing + ACE yang tidak bisa dinilai
+        let sddl = format!(
+            "O:{OTHER}D:AI(A;;FR;;;WD)(A;;FA;;;SY)(XA;;FR;;;{ME};(Member_of{{SID(S-1-1-0)}}))"
+        );
+        let r = analyze(&sddl, OTHER, ME);
+        assert_eq!(r.foreign_owner.as_deref(), Some(OTHER));
+        assert_eq!(r.unexpected, vec!["WD"]);
+        assert!(r.unknown_ace);
+        let msg = warning_text(&r, &no_names).unwrap();
+        assert!(msg.contains("owned by another account"), "{msg}");
+        assert!(msg.contains("can be read by WD"), "{msg}");
+        assert!(msg.contains("cannot evaluate"), "{msg}");
+    }
+
+    #[test]
+    fn pemilik_disebut_walau_dacl_tidak_terbaca() {
+        // P2-1: fakta pemilik tidak boleh hilang saat informasi DACL tidak ada
+        let sddl = format!("O:{OTHER}");
+        let r = analyze(&sddl, OTHER, ME);
+        assert!(r.missing_dacl_info);
+        let msg = warning_text(&r, &no_names).unwrap();
+        assert!(msg.contains("owned by another account"), "{msg}");
+        assert!(msg.contains(OTHER), "{msg}");
+        assert!(msg.contains("access list could not be read"), "{msg}");
+    }
+
+    #[test]
+    fn pemilik_tidak_disebut_dua_kali() {
+        // satu-satunya ACE milik pemilik asing: SID-nya hanya muncul sekali
+        let sddl = format!("O:{OTHER}D:AI(A;;FA;;;{OTHER})");
+        let r = analyze(&sddl, OTHER, ME);
+        assert_eq!(r.foreign_owner.as_deref(), Some(OTHER));
+        assert!(r.unexpected.is_empty(), "unexpected: {:?}", r.unexpected);
+        let msg = warning_text(&r, &no_names).unwrap();
+        assert_eq!(msg.matches(OTHER).count(), 1, "pesan: {msg}");
     }
 
     #[test]
