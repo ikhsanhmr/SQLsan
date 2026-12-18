@@ -497,7 +497,19 @@ async function openTable(db: string, table: string) {
 }
 
 async function runSql(sql: string, db?: string, table?: string) {
-  const reasons = needsConfirmation(sql);
+  // Backend adalah satu-satunya sumber aturan konfirmasi; versi klien hanya dipakai
+  // di mode pratinjau (tanpa backend).
+  let reasons: string[];
+  if (inTauri()) {
+    try {
+      const verdict = await api.classify(sql);
+      reasons = verdict.requires_confirmation ? verdict.reasons : [];
+    } catch {
+      reasons = needsConfirmation(sql);
+    }
+  } else {
+    reasons = needsConfirmation(sql);
+  }
   if (reasons.length) {
     if (!(await confirmDialog("Confirm destructive statement", reasons.join("\n") + "\n\n" + sql, true))) return;
   }
@@ -581,15 +593,23 @@ async function exportCurrent() {
           const ext = fmt.value === "csv" ? "csv" : fmt.value === "json" ? "json" : "sql";
           const path = await save({ defaultPath: `result.${ext}` });
           if (!path) return;
+          const opts = {
+            format: fmt.value as "csv" | "json" | "sql_insert",
+            database: grid.currentDatabase(),
+            table: grid.currentTable(),
+            sql,
+            csv_header: true,
+            batch_rows: 200,
+          };
           try {
-            const st = await api.exportQuery(path, {
-              format: fmt.value as "csv" | "json" | "sql_insert",
-              database: grid.currentDatabase(),
-              table: grid.currentTable(),
-              sql,
-              csv_header: true,
-              batch_rows: 200,
-            });
+            let st;
+            try {
+              st = await api.exportQuery(path, opts, false);
+            } catch (e) {
+              if (!String(e).includes("already exists")) throw e;
+              if (!(await confirmDialog("File already exists", `Overwrite ${path}?`, true))) return;
+              st = await api.exportQuery(path, opts, true);
+            }
             toast(`Export finished: ${st.rows} rows, ${(st.bytes / 1024).toFixed(1)} KB.`);
             setStatus(`Export finished: ${st.rows} rows.`);
           } catch (e) {

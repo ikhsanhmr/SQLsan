@@ -257,8 +257,8 @@ export const api = {
   applyBatch: (edits: RowEdit[]) => call<string[]>("db_apply_batch", { edits }),
 
   // ekspor
-  exportQuery: (path: string, opts: ExportOptions) =>
-    call<{ rows: number; bytes: number; elapsed_ms: number }>("db_export", { path, opts }),
+  exportQuery: (path: string, opts: ExportOptions, overwrite = false) =>
+    call<{ rows: number; bytes: number; elapsed_ms: number }>("db_export", { path, opts, overwrite }),
 
   // desain tabel
   loadDesign: (db: string, table: string) => call<TableDesign>("db_load_design", { db, table }),
@@ -267,8 +267,8 @@ export const api = {
     call<string[]>("db_alter_table", { current, desired }),
 
   // backup / restore / impor
-  dump: (path: string, opts: DumpOptions) =>
-    call<{ tables: number; rows: number; bytes: number; elapsed_ms: number }>("db_dump", { path, opts }),
+  dump: (path: string, opts: DumpOptions, overwrite = false) =>
+    call<{ tables: number; rows: number; bytes: number; elapsed_ms: number }>("db_dump", { path, opts, overwrite }),
   restore: (path: string) =>
     call<{ statements: number; elapsed_ms: number }>("db_restore", { path }),
   importCsv: (path: string, database: string, table: string, hasHeader: boolean) =>
@@ -286,6 +286,12 @@ export const api = {
   setVariable: (name: string, value: string, global: boolean) =>
     call<string>("db_set_variable", { name, value, global }),
   adminSql: (sql: string, confirmed: boolean) => call<void>("db_admin_sql", { sql, confirmed }),
+
+  // klasifikasi guard (satu sumber aturan dengan backend)
+  classify: (sql: string) =>
+    call<{ requires_confirmation: boolean; reasons: string[]; risky_statements: string[] }>("db_classify_sql", {
+      sql,
+    }),
 
   // explain
   explain: (sql: string) => call<{ kind: string; body: string }>("db_explain", { sql }),

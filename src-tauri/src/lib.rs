@@ -12,7 +12,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use sqlsan_db::config::ConnectionConfig;
 use sqlsan_db::value::ResultSet;
-use sqlsan_db::{admin, builder, ddl, dump, edit, explain, export, introspect, query, schedule, store, sync, Session};
+use sqlsan_db::{admin, builder, ddl, dump, edit, explain, export, introspect, output, query, schedule, store, sync, Session};
 use tauri::State;
 use tokio::sync::Mutex;
 
@@ -591,6 +591,13 @@ async fn db_apply_batch(
         .await
 }
 
+/// Klasifikasi pernyataan menurut guard yang sama dengan jalur eksekusi,
+/// supaya UI tidak punya aturan konfirmasi sendiri.
+#[tauri::command]
+async fn db_classify_sql(sql: String) -> CmdResult<sqlsan_db::guard::SafetyVerdict> {
+    Ok(sqlsan_db::guard::classify(&sql))
+}
+
 // ---------------------------------------------------------------- ekspor
 
 #[tauri::command]
@@ -598,14 +605,16 @@ async fn db_export(
     state: State<'_, Arc<AppState>>,
     path: String,
     opts: export::ExportOptions,
+    overwrite: bool,
 ) -> CmdResult<export::ExportStats> {
     state
-        .with_session(|s| async move {
+        .with_session(move |s| async move {
             let s = s.as_ref();
-            use std::io::Write;
-            let mut file = std::io::BufWriter::new(std::fs::File::create(&path).map_err(err)?);
-            let stats = export::export(s, &opts, &mut file, &mut |_| {}).await.map_err(err)?;
-            file.flush().map_err(err)?;
+            let mut out = output::OutputFile::create(&path, overwrite)?;
+            let stats = export::export(s, &opts, out.writer(), &mut |_| {})
+                .await
+                .map_err(err)?;
+            out.commit()?;
             Ok(stats)
         })
         .await
@@ -658,14 +667,16 @@ async fn db_dump(
     state: State<'_, Arc<AppState>>,
     path: String,
     opts: dump::DumpOptions,
+    overwrite: bool,
 ) -> CmdResult<dump::DumpStats> {
     state
-        .with_session(|s| async move {
+        .with_session(move |s| async move {
             let s = s.as_ref();
-            use std::io::Write;
-            let mut file = std::io::BufWriter::new(std::fs::File::create(&path).map_err(err)?);
-            let stats = dump::dump(s, &opts, &mut file, &mut |_, _, _| {}).await.map_err(err)?;
-            file.flush().map_err(err)?;
+            let mut out = output::OutputFile::create(&path, overwrite)?;
+            let stats = dump::dump(s, &opts, out.writer(), &mut |_, _, _| {})
+                .await
+                .map_err(err)?;
+            out.commit()?;
             Ok(stats)
         })
         .await
@@ -962,10 +973,12 @@ async fn run_job(state: &AppState, id: &str) -> CmdResult<String> {
     let file_path = schedule::unique_path(&job.output_dir, &job.file_name(chrono::Utc::now())).map_err(err)?;
     let mut opts = dump::DumpOptions::new(&job.database);
     opts.include_data = job.include_data;
-    let mut file = std::io::BufWriter::new(std::fs::File::create(&file_path).map_err(err)?);
-    let result = dump::dump(&session, &opts, &mut file, &mut |_, _, _| {}).await;
-    use std::io::Write;
-    let _ = file.flush();
+    let mut out = output::OutputFile::create(&file_path.display().to_string(), false)?;
+    let result = dump::dump(&session, &opts, out.writer(), &mut |_, _, _| {}).await;
+    let result = match result {
+        Ok(st) => out.commit().map(|_| st).map_err(err),
+        Err(e) => Err(err(e)),
+    };
     let (msg, status) = match result {
         Ok(st) => (
             format!("ok: {} rows -> {}", st.rows, file_path.display()),
@@ -1054,6 +1067,7 @@ pub fn run() {
             db_set_variable,
             db_admin_sql,
             db_explain,
+            db_classify_sql,
             db_analyze,
             db_profile,
             db_build_query,

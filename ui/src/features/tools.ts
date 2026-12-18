@@ -14,7 +14,13 @@ export async function explainDialog(sql: string) {
       // ANALYZE dan profile MENJALANKAN pernyataannya; guard yang sama dengan
       // eksekusi biasa berlaku, jadi minta konfirmasi lebih dulu di klien.
       let confirmed = false;
-      const reasons = needsConfirmation(sql);
+      let reasons: string[] = [];
+      try {
+        const v = await api.classify(sql);
+        reasons = v.requires_confirmation ? v.reasons : [];
+      } catch {
+        reasons = needsConfirmation(sql);
+      }
       if (mode !== "explain" && reasons.length) {
         confirmed = await confirmDialog("Confirm destructive statement", reasons.join("\n") + "\n\n" + sql, true);
         if (!confirmed) {

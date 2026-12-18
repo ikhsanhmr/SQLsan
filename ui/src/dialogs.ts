@@ -28,8 +28,42 @@ export type ModalOptions = { title: string; body: Node; buttons?: ModalButton[];
 export function modal(opts: ModalOptions): () => void {
   const overlay = el("div", { class: "overlay" });
   const box = el("div", { class: `modal${opts.wide ? " wide" : ""}` });
-  const close = () => overlay.remove();
-  const head = el("div", { class: "modal-head" }, [el("strong", { text: opts.title })]);
+  const titleId = `modal-title-${Math.random().toString(36).slice(2, 8)}`;
+  box.setAttribute("role", "dialog");
+  box.setAttribute("aria-modal", "true");
+  box.setAttribute("aria-labelledby", titleId);
+  const previouslyFocused = document.activeElement as HTMLElement | null;
+  const close = () => {
+    overlay.remove();
+    document.removeEventListener("keydown", onKey, true);
+    previouslyFocused?.focus?.();
+  };
+  const focusables = () =>
+    [...box.querySelectorAll<HTMLElement>("button, input, select, textarea, [tabindex]:not([tabindex='-1'])")].filter(
+      (e) => !e.hasAttribute("disabled"),
+    );
+  const onKey = (ev: KeyboardEvent) => {
+    if (ev.key === "Escape") {
+      ev.preventDefault();
+      close();
+      return;
+    }
+    if (ev.key === "Tab") {
+      const items = focusables();
+      if (!items.length) return;
+      const first = items[0];
+      const last = items[items.length - 1];
+      if (ev.shiftKey && document.activeElement === first) {
+        ev.preventDefault();
+        last.focus();
+      } else if (!ev.shiftKey && document.activeElement === last) {
+        ev.preventDefault();
+        first.focus();
+      }
+    }
+  };
+  document.addEventListener("keydown", onKey, true);
+  const head = el("div", { class: "modal-head" }, [el("strong", { id: titleId, text: opts.title })]);
   const body = el("div", { class: "modal-body" }, [opts.body]);
   const foot = el("div", { class: "modal-foot" });
   for (const b of opts.buttons ?? [{ label: "Close" }]) {
@@ -49,6 +83,9 @@ export function modal(opts: ModalOptions): () => void {
     if (ev.target === overlay) close();
   };
   document.body.append(overlay);
+  // fokuskan tombol utama (atau kontrol pertama) supaya pembaca layar langsung membacanya
+  const primary = box.querySelector<HTMLElement>(".modal-foot button.primary") ?? focusables()[0];
+  setTimeout(() => primary?.focus?.(), 0);
   return close;
 }
 
