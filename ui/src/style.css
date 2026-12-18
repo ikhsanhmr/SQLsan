@@ -198,7 +198,7 @@ body {
   display: flex; flex-direction: column; min-height: 0; position: relative;
   background: var(--surface); border: 1px solid var(--border-soft); border-radius: 10px; overflow: hidden;
 }
-.pane-top { flex: 1 1 auto; max-height: 55vh; }
+.pane-top { flex: 1 1 auto; max-height: 55vh; overflow: hidden; }
 .pane-bottom { height: 46%; flex: 0 0 auto; }
 .splitter {
   height: 6px; background: transparent; cursor: row-resize; flex: 0 0 auto; border-radius: 3px;
@@ -243,7 +243,7 @@ body {
 .editor.is-empty .editor-host { display: none; }
 .editor-host { flex: 1; overflow: auto; background: var(--surface); }
 .tab-pane { height: 100%; }
-.cm-editor { height: 100%; }
+.cm-editor, .cm-scroller { height: 100%; }
 .cm-scroller { font-family: var(--mono); font-size: 12.5px; }
 .cm-gutters { background: var(--gutter-bg); border-right: 1px solid var(--border-soft); color: var(--gutter-text); }
 .cm-editor .cm-placeholder { color: var(--muted); font-style: italic; }
@@ -705,8 +705,7 @@ input, select, textarea { background: var(--surface); color: var(--text); border
   .pane-top { max-height: 34vh; min-height: 140px; }
   /* Rantai height:100% CodeMirror bisa runtuh saat panel editor dipaksa pendek;
      min-height menjaga 3-4 baris SQL tetap terlihat. */
-  .editor-host { min-height: 84px; }
-  .cm-editor, .cm-scroller { min-height: 84px; }
+  .editor-host { min-height: 64px; }
   .pane-bottom { min-height: 260px; }
   .grid-filter-row { height: 26px; }
   .col-filter { height: 19px; }

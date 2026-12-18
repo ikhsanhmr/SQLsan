@@ -1454,9 +1454,19 @@ function fitPanes() {
   // batas bawah, bukan tinggi tetap.
   // Jendela pendek: editor tepat di batas bawahnya (140 px), sisanya untuk panel
   // hasil. Keduanya batas bawah; sisa ruang diberikan ke grid.
+  // 240 px membuat grid hanya 2 baris; 260 px memberi 3 baris data sementara
+  // editor tetap di batas bawahnya (140 px).
   if (short) bottom = Math.max(260, total - 140 - gap);
+  // Panel editor di batas bawahnya; sisa ruang diberikan ke grid.
   bottom = Math.max(160, Math.min(bottom, total - 140));
   bottomPane.style.height = `${Math.round(bottom)}px`;
+  // CodeMirror tidak membaca perubahan ukuran wadahnya sendiri: beri tinggi
+  // eksplisit pada wadah, lalu minta EditorView mengukur ulang.
+  const strip = queryTabs.getBoundingClientRect().height || 32;
+  const topH = topPane.getBoundingClientRect().height || total - bottom - gap;
+  const hostH = Math.max(64, Math.round(topH - strip - 6));
+  editor.hostEl().style.height = `${hostH}px`;
+  editor.measure();
   grid.redraw();
 }
 
