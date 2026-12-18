@@ -169,3 +169,9 @@ export class SqlEditor {
     this.tabBar.append(add);
   }
 }
+
+/// Pastikan selalu ada satu tab editor. Tanpa ini jendela baru punya area editor
+/// kosong: pengguna tidak bisa menulis SQL sebelum menyambung ke server.
+export function ensureEditorTab(editor: SqlEditor): void {
+  if (!editor.activeTab()) editor.addTab("Query 1");
+}

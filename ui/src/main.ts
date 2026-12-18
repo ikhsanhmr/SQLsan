@@ -5,7 +5,7 @@
 import { api, inTauri, type ConnectionConfig, type DatabaseInfo } from "./api";
 import { initTheme } from "./theme";
 import { confirmDialog, el, errorModal, modal, toast } from "./dialogs";
-import { SqlEditor } from "./editor";
+import { SqlEditor, ensureEditorTab } from "./editor";
 import { createUpdaterControl } from "./features/updater";
 
 // Modul dialog dimuat saat dipakai: startup hanya memuat shell + editor.
@@ -91,7 +91,7 @@ function tbBtn(path: string, title: string, fn: () => void | Promise<void>) {
   return b;
 }
 
-const titleText = el("span", { text: "SQLsan 0.1.2 - [not connected]" });
+const titleText = el("span", { text: "SQLsan" });
 const titlebar = el("div", { class: "titlebar" }, [
   titleText,
   el("div", { class: "titlebar-right" }, [createUpdaterControl()]),
@@ -175,6 +175,7 @@ const sidebar = el("aside", { class: "sidebar" }, [
 ]);
 
 const editor = new SqlEditor();
+ensureEditorTab(editor);
 const grid = new ResultGrid({
   onPage: (p) => void runCurrent(false, p),
   getEditable: () => !state.readOnly,
@@ -258,12 +259,16 @@ function setStatus(text: string) {
   statusMessage.textContent = text;
 }
 
+/// Versi aplikasi dari backend (env CARGO_PKG_VERSION); satu-satunya sumber.
+let appVersion = "";
+
 function updateTitle() {
   const cfg = state.connections.find((c) => c.id === state.connectionId);
   const who = state.connected
     ? `${state.connectionName}/${state.currentDb || "-"} - ${cfg?.user ?? ""}@${cfg?.host ?? ""}`
     : "not connected";
-  titleText.textContent = `SQLsan 0.1 - [${who}]`;
+  const ver = appVersion ? ` ${appVersion}` : "";
+  titleText.textContent = `SQLsan${ver} - [${who}]`;
   statusConn.textContent = `Connections: ${state.connected ? 1 : 0}`;
 }
 
@@ -689,6 +694,8 @@ async function about() {
   let info = { version: "-", os: "-", data_dir: "-", config_path: "-" };
   try {
     info = await api.appInfo();
+    appVersion = info.version;
+    updateTitle();
   } catch {
     /* mode pratinjau */
   }
@@ -731,6 +738,19 @@ window.addEventListener("keydown", (ev) => {
 });
 
 void refreshConnections();
+
+// Versi aplikasi diambil sekali saat start supaya judul jendela benar sejak awal.
+if (inTauri()) {
+  void api
+    .appInfo()
+    .then((i) => {
+      appVersion = i.version;
+      updateTitle();
+    })
+    .catch(() => {
+      /* biarkan judul tanpa versi kalau backend belum siap */
+    });
+}
 renderConnTabs();
 renderResultTabs();
 renderQueryTabs();

@@ -26,6 +26,16 @@ function input(value: string, type = "text"): HTMLInputElement {
   return el("input", { type, value }) as HTMLInputElement;
 }
 
+/// Validasi minimum sebelum menyimpan; pesan pertama yang gagal dikembalikan.
+export function validate(cfg: ConnectionConfig): string | null {
+  if (!cfg.host.trim()) return "Host is required.";
+  if (!cfg.user.trim()) return "User is required.";
+  if (!Number.isFinite(cfg.port) || cfg.port <= 0 || cfg.port > 65535) return "Port must be between 1 and 65535.";
+  if (cfg.ssh && !cfg.ssh.host.trim()) return "SSH host is required when the SSH tunnel is enabled.";
+  if (cfg.ssh && !cfg.ssh.private_key_path.trim()) return "SSH private key path is required.";
+  return null;
+}
+
 export function connectionDialog(existing: ConnectionConfig | null, onSaved: () => void) {
   const cfg = existing ? structuredClone(existing) : emptyConnection();
   const name = input(cfg.name);
@@ -137,6 +147,11 @@ export function connectionDialog(existing: ConnectionConfig | null, onSaved: () 
         label: "Save",
         primary: true,
         onClick: async () => {
+          const invalid = validate(collect());
+          if (invalid) {
+            toast(invalid, "err");
+            return false;
+          }
           try {
             await api.saveConnection(collect(), password.value || null);
             toast("Connection saved.");
