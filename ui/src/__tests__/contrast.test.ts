@@ -75,6 +75,26 @@ const PAIRS: [string, string][] = [
   ["code-text", "code-bg"],
   ["accent", "surface"],
   ["danger", "surface"],
+  // warna yang dulu ditulis tetap di dalam aturan
+  ["status-text", "chrome"],
+  ["text", "modal-head-b"],
+  ["conn-tab-text", "conn-tab-bg"],
+  ["conn-tab-production-text", "conn-tab-production-bg"],
+  ["text", "fieldset-bg"],
+  ["null-cell", "surface"],
+  ["caret-text", "surface"],
+  ["tab-x-text", "conn-tab-bg"],
+  ["toast-text", "toast-bg"],
+  ["toast-err-text", "toast-err-bg"],
+  ["banner-text", "banner-bg"],
+  ["primary-text", "primary-bg"],
+  ["erd-title", "erd-fill"],
+  ["syn-keyword", "surface"],
+  ["syn-string", "surface"],
+  ["syn-number", "surface"],
+  ["syn-comment", "surface"],
+  ["syn-operator", "surface"],
+  ["text", "cm-active-line"],
 ];
 
 function blend(fg: string, bg: string, alpha: number): string {
@@ -106,4 +126,76 @@ describe("kontras tema", () => {
       expect(bad.concat(badDisabled), `kontras kurang: ${bad.concat(badDisabled).map((b) => `${b.pair} (${b.r})`).join(", ")}`).toEqual([]);
     });
   }
+});
+
+describe("disiplin warna", () => {
+  it("tidak ada warna tetap di luar blok tema", () => {
+    // buang blok :root dan :root[data-theme=...]; sisanya hanya boleh memakai var()
+    let rest = "";
+    let i = 0;
+    while (i < css.length) {
+      const m = /:root(\[data-theme="[a-z]+"\])?\s*\{/.exec(css.slice(i));
+      if (!m) {
+        rest += css.slice(i);
+        break;
+      }
+      rest += css.slice(i, i + m.index);
+      let depth = 0;
+      let j = i + m.index + m[0].length - 1;
+      for (; j < css.length; j++) {
+        if (css[j] === "{") depth++;
+        else if (css[j] === "}") {
+          depth--;
+          if (depth === 0) break;
+        }
+      }
+      i = j + 1;
+    }
+    const offenders = rest
+      .split("\n")
+      .map((line, n) => ({ line: line.trim(), n: n + 1 }))
+      .filter((x) => /#[0-9a-fA-F]{3,8}\b|rgba?\(/.test(x.line));
+    expect(offenders, `warna tetap di luar blok tema: ${offenders.map((o) => o.line).join(" | ")}`).toEqual([]);
+  });
+
+  it("setiap tema mendefinisikan semua variabel tema dasar", () => {
+    const required = [
+      "--status-text",
+      "--modal-head-a",
+      "--modal-head-b",
+      "--conn-tab-bg",
+      "--conn-tab-text",
+      "--conn-tab-production-bg",
+      "--fieldset-bg",
+      "--null-cell",
+      "--win-btn-bg",
+      "--caret-text",
+      "--tab-x-text",
+      "--drow-line",
+      "--toast-bg",
+      "--toast-text",
+      "--toast-err-bg",
+      "--toast-err-text",
+      "--banner-bg",
+      "--banner-text",
+      "--primary-bg",
+      "--primary-border",
+      "--primary-text",
+      "--erd-fill",
+      "--erd-stroke",
+      "--erd-title",
+      "--cm-active-line",
+      "--syn-keyword",
+      "--syn-string",
+      "--syn-number",
+      "--syn-comment",
+      "--syn-operator",
+      "--overlay-bg",
+      "--focus-ring",
+    ];
+    for (const [name, vars] of Object.entries(themes)) {
+      const missing = required.filter((v) => !(v.slice(2) in vars));
+      expect(missing, `tema ${name} kurang: ${missing.join(", ")}`).toEqual([]);
+    }
+  });
 });
