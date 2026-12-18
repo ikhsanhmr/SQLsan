@@ -22,3 +22,11 @@ describe("keamanan grid", () => {
     expect(main).toMatch(/const targetTable = table \?\? ""/);
   });
 });
+
+describe("kombo read-only", () => {
+  it("kombo disinkronkan dengan setelan koneksi", () => {
+    expect(main).toMatch(/function syncReadOnlyCombo\(\)/);
+    expect(main).toMatch(/editOption\.disabled = state\.readOnly/);
+    expect(main).toMatch(/syncReadOnlyCombo\(\);\n\s*renderQueryTabs\(\);/);
+  });
+});

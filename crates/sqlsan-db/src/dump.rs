@@ -105,15 +105,34 @@ pub async fn dump<W: Write>(
             stats.tables += 1;
         }
         if opts.include_data && !is_view {
-            let sql = format!("SELECT * FROM {}", qualify(&opts.database, name));
-            let mut cols: Vec<String> = Vec::new();
+            // B10: kolom GENERATED tidak boleh menerima nilai saat INSERT.
+            let col_info = introspect::columns(session, &opts.database, name).await?;
+            let writable: Vec<String> = col_info
+                .iter()
+                .filter(|c| {
+                    let e = c.extra.to_uppercase();
+                    !(e.contains("GENERATED") || e.contains("VIRTUAL") || e.contains("STORED"))
+                })
+                .map(|c| c.name.clone())
+                .collect();
+            if writable.is_empty() {
+                // semua kolom dihasilkan server: tidak ada data yang bisa dipulihkan
+                continue;
+            }
+            let sql = format!(
+                "SELECT {} FROM {}",
+                writable
+                    .iter()
+                    .map(|c| quote_ident(c))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                qualify(&opts.database, name)
+            );
+            let mut cols: Vec<String> = writable;
             let mut batch: Vec<String> = Vec::new();
             let batch_size = opts.row_batch.max(1);
             let mut io_err: Option<std::io::Error> = None;
-            let rows = crate::query::run_stream(session, &sql, |c, row| {
-                if cols.is_empty() {
-                    cols = c.iter().map(|x| x.name.clone()).collect();
-                }
+            let rows = crate::query::run_stream(session, &sql, |_c, row| {
                 let vals = row
                     .iter()
                     .map(|cell| cell.to_sql_literal())

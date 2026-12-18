@@ -199,7 +199,24 @@ const hintLine = el("div", {
 const readOnlyCombo = el("select", { class: "combo", title: "Allow row editing?" }) as HTMLSelectElement;
 for (const [v, l] of [["readonly", "Read-Only"], ["edit", "Editable"]])
   readOnlyCombo.append(el("option", { value: v, text: l }) as HTMLOptionElement);
+// S5: kombo harus mengikuti setelan koneksi, dan koneksi read-only tidak boleh
+// bisa "dibuat editable" dari toolbar.
+function syncReadOnlyCombo() {
+  const editOption = readOnlyCombo.querySelector('option[value="edit"]') as HTMLOptionElement | null;
+  if (editOption) editOption.disabled = state.readOnly;
+  readOnlyCombo.value = state.readOnly ? "readonly" : readOnlyCombo.value;
+  readOnlyCombo.title = state.readOnly
+    ? "This connection is read-only; editing is disabled in the connection settings."
+    : "Allow row editing?";
+  grid.setEditable(!state.readOnly && readOnlyCombo.value === "edit");
+}
+
 readOnlyCombo.onchange = () => {
+  if (state.readOnly) {
+    readOnlyCombo.value = "readonly";
+    toast("This connection is read-only. Change it in the connection settings.", "err");
+    return;
+  }
   grid.setEditable(readOnlyCombo.value === "edit");
   setStatus(readOnlyCombo.value === "edit" ? "Grid is editable (primary key required)." : "Grid is read-only.");
 };
@@ -471,6 +488,7 @@ async function connect(id: string) {
     updateTitle();
     setStatus(`Connected to ${res.server.version}`);
     if (!editor.activeTab()) editor.addTab("Query 1");
+    syncReadOnlyCombo();
     renderQueryTabs();
     renderResultTabs();
   } catch (e) {

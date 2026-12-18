@@ -64,6 +64,27 @@ pub fn columns_of(row: &MySqlRow) -> Vec<ColumnMeta> {
         .collect()
 }
 
+/// Batas presisi ganda IEEE-754. Integer di luar ini dikirim sebagai teks supaya
+/// kunci BIGINT tidak berubah nilainya saat melewati JSON (mis. 9007199254740993
+/// menjadi 9007199254740992 dan UPDATE/DELETE mengenai baris yang salah).
+const SAFE_JS_INT: i64 = 9_007_199_254_740_991;
+
+fn safe_int(v: i64) -> Cell {
+    if v.abs() > SAFE_JS_INT {
+        Cell::Text(v.to_string())
+    } else {
+        Cell::Int(v)
+    }
+}
+
+fn safe_int_u(v: u64) -> Cell {
+    if v > SAFE_JS_INT as u64 {
+        Cell::Text(v.to_string())
+    } else {
+        Cell::UInt(v)
+    }
+}
+
 pub fn decode_row(row: &MySqlRow) -> Vec<Cell> {
     (0..row.columns().len())
         .map(|i| decode_cell(row, i))
@@ -85,11 +106,11 @@ pub fn decode_cell(row: &MySqlRow, i: usize) -> Cell {
         "TINYINT" | "SMALLINT" | "MEDIUMINT" | "INT" | "BIGINT" | "YEAR" => {
             if unsigned {
                 row.try_get::<u64, _>(i)
-                    .map(Cell::UInt)
+                    .map(|v| safe_int_u(v))
                     .unwrap_or_else(|_| text_or_bytes(row, i))
             } else {
                 row.try_get::<i64, _>(i)
-                    .map(Cell::Int)
+                    .map(|v| safe_int(v))
                     .unwrap_or_else(|_| text_or_bytes(row, i))
             }
         }
@@ -337,5 +358,34 @@ mod tests {
     fn cte_is_paged() {
         let (_, paged) = build_paged_sql("WITH x AS (SELECT 1) SELECT * FROM x", 1, 10);
         assert!(paged);
+    }
+}
+
+#[cfg(test)]
+mod big_int_tests {
+    use super::*;
+
+    #[test]
+    fn integer_besar_jadi_teks() {
+        assert_eq!(
+            safe_int(9_007_199_254_740_993),
+            Cell::Text("9007199254740993".into())
+        );
+        assert_eq!(safe_int(42), Cell::Int(42));
+        assert_eq!(
+            safe_int(-9_007_199_254_740_993),
+            Cell::Text("-9007199254740993".into())
+        );
+        assert_eq!(
+            safe_int_u(18_446_744_073_709_551_615),
+            Cell::Text("18446744073709551615".into())
+        );
+        assert_eq!(safe_int_u(7), Cell::UInt(7));
+    }
+
+    #[test]
+    fn teks_integer_besar_tetap_utuh() {
+        let c = safe_int(9_007_199_254_740_993);
+        assert_eq!(c.to_display(), "9007199254740993");
     }
 }

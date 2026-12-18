@@ -61,7 +61,14 @@ pub struct FkDef {
     pub on_delete: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+/// Ganti nama kolom yang diminta eksplisit oleh UI.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ColumnRename {
+    pub from: String,
+    pub to: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct TableDesign {
     pub database: String,
     pub name: String,
@@ -71,6 +78,9 @@ pub struct TableDesign {
     pub engine: String,
     pub charset: String,
     pub comment: String,
+    /// Ganti nama kolom yang diminta pengguna (mis. lewat dialog konfirmasi UI).
+    #[serde(default)]
+    pub renames: Vec<ColumnRename>,
 }
 
 impl TableDesign {
@@ -95,6 +105,7 @@ impl TableDesign {
             }],
             foreign_keys: Vec::new(),
             engine: "InnoDB".into(),
+            renames: Vec::new(),
             charset: "utf8mb4".into(),
             comment: String::new(),
         }
@@ -122,7 +133,7 @@ pub fn column_sql(c: &ColumnDef) -> String {
     }
     s.push_str(if c.nullable { " NULL" } else { " NOT NULL" });
     if let Some(d) = &c.default {
-        if !d.is_empty() {
+        {
             let upper = d.to_uppercase();
             let raw = upper == "NULL"
                 || upper == "CURRENT_TIMESTAMP"
@@ -222,7 +233,26 @@ pub fn alter_statements(current: &TableDesign, desired: &TableDesign) -> DbResul
     let target = qualify(&desired.database, &desired.name);
     let mut clauses: Vec<String> = Vec::new();
 
+    // B7: ganti nama kolom TIDAK ditebak. Rename dikirim eksplisit oleh UI
+    // (desired.renames); tanpa itu, kolom yang hilang tetap DROP + ADD seperti biasa
+    // tetapi UI wajib mengonfirmasi daftar kolom yang akan dihapus.
+    let renamed_from: Vec<String> = desired.renames.iter().map(|r| r.from.clone()).collect();
+    let renamed_to: Vec<String> = desired.renames.iter().map(|r| r.to.clone()).collect();
+    for r in &desired.renames {
+        if let Some(new_col) = desired.columns.iter().find(|c| c.name == r.to) {
+            if current.columns.iter().any(|c| c.name == r.from) {
+                clauses.push(format!(
+                    "CHANGE COLUMN {} {}",
+                    quote_ident(&r.from),
+                    column_sql(new_col)
+                ));
+            }
+        }
+    }
     for c in &desired.columns {
+        if renamed_to.contains(&c.name) {
+            continue;
+        }
         match current.columns.iter().find(|x| x.name == c.name) {
             None => clauses.push(format!("ADD COLUMN {}", column_sql(c))),
             Some(old) if !same_column(old, c) => {
@@ -232,6 +262,9 @@ pub fn alter_statements(current: &TableDesign, desired: &TableDesign) -> DbResul
         }
     }
     for old in &current.columns {
+        if renamed_from.contains(&old.name) {
+            continue;
+        }
         if !desired.columns.iter().any(|c| c.name == old.name) {
             clauses.push(format!("DROP COLUMN {}", quote_ident(&old.name)));
         }
@@ -358,6 +391,7 @@ pub async fn load_design(session: &Session, db: &str, table: &str) -> DbResult<T
         },
         charset,
         comment,
+        renames: Vec::new(),
     })
 }
 
@@ -468,5 +502,67 @@ mod tests {
         let s = fk_clause(&f);
         assert!(s.contains("ON DELETE SET NULL"));
         assert!(s.contains("ON UPDATE CASCADE"));
+    }
+}
+
+#[cfg(test)]
+mod ddl_release_tests {
+    use super::*;
+
+    fn base() -> TableDesign {
+        let mut d = TableDesign::blank("toko", "barang");
+        let mut c = ColumnDef::new("nama", "VARCHAR(100)");
+        c.nullable = false;
+        d.columns.push(c);
+        d
+    }
+
+    #[test]
+    fn default_kosong_tetap_ditulis() {
+        let mut d = base();
+        d.columns[0].default = Some(String::new());
+        let sql = create_table_sql(&d).unwrap();
+        assert!(sql.contains("DEFAULT ''"), "sql: {sql}");
+    }
+
+    #[test]
+    fn default_null_tetap_ditulis() {
+        let mut d = base();
+        d.columns[0].nullable = true;
+        d.columns[0].default = Some("NULL".into());
+        let sql = create_table_sql(&d).unwrap();
+        assert!(sql.contains("DEFAULT NULL"), "sql: {sql}");
+    }
+
+    #[test]
+    fn ganti_nama_kolom_pakai_change_column() {
+        let current = base();
+        let mut desired = base();
+        let old_name = desired.columns[0].name.clone();
+        desired.columns[0].name = "nama_barang".into();
+        desired.renames.push(ColumnRename {
+            from: old_name,
+            to: "nama_barang".into(),
+        });
+        let stmts = alter_statements(&current, &desired).unwrap();
+        assert_eq!(stmts.len(), 1, "stmts: {stmts:?}");
+        assert!(stmts[0].contains("CHANGE COLUMN"), "stmts: {stmts:?}");
+        assert!(stmts[0].contains("nama_barang"));
+        assert!(
+            !stmts[0].contains("DROP COLUMN"),
+            "isi kolom tidak boleh hilang"
+        );
+    }
+
+    #[test]
+    fn kolom_baru_dengan_tipe_beda_tetap_add_drop() {
+        let current = base();
+        let mut desired = base();
+        desired.columns[0].name = "umur".into();
+        desired.columns[0].data_type = "INT".into();
+        let stmts = alter_statements(&current, &desired).unwrap();
+        let joined = stmts.join("; ");
+        assert!(joined.contains("DROP COLUMN"), "joined: {joined}");
+        assert!(joined.contains("ADD COLUMN"), "joined: {joined}");
     }
 }
