@@ -1,0 +1,109 @@
+// Uji kontras otomatis: setiap pasangan warna teks/latar dari variabel tema
+// harus >= 4.5:1 (WCAG AA untuk teks normal). Cacat "teks gelap di latar gelap"
+// jadi ketahuan tanpa perlu melihat tangkapan layar.
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { describe, expect, it } from "vitest";
+
+const css = readFileSync(resolve(__dirname, "../style.css"), "utf8");
+
+function block(selector: string): Record<string, string> {
+  const idx = css.indexOf(selector);
+  if (idx < 0) return {};
+  const open = css.indexOf("{", idx);
+  const close = css.indexOf("}", open);
+  const body = css.slice(open + 1, close);
+  const out: Record<string, string> = {};
+  for (const m of body.matchAll(/--([a-z0-9-]+)\s*:\s*([^;]+);/g)) out[m[1]] = m[2].trim();
+  return out;
+}
+
+const base = block(":root {");
+const themes: Record<string, Record<string, string>> = {
+  light: base,
+  dark: { ...base, ...block(':root[data-theme="dark"]') },
+  blue: { ...base, ...block(':root[data-theme="blue"]') },
+};
+
+function expand(vars: Record<string, string>, name: string, depth = 0): string {
+  const raw = vars[name];
+  if (!raw) throw new Error(`variabel tema tidak ada: --${name}`);
+  const m = raw.match(/^var\(--([a-z0-9-]+)\)$/);
+  if (m && depth < 5) return expand(vars, m[1], depth + 1);
+  return raw;
+}
+
+function parseColor(c: string): [number, number, number] {
+  const hex = c.trim().replace("#", "");
+  const full = hex.length === 3 ? hex.split("").map((x) => x + x).join("") : hex;
+  if (!/^[0-9a-f]{6}$/i.test(full)) throw new Error(`warna tidak didukung: ${c}`);
+  return [parseInt(full.slice(0, 2), 16), parseInt(full.slice(2, 4), 16), parseInt(full.slice(4, 6), 16)];
+}
+
+function luminance(rgb: [number, number, number]): number {
+  const f = rgb.map((v) => {
+    const s = v / 255;
+    return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+  });
+  return 0.2126 * f[0] + 0.7152 * f[1] + 0.0722 * f[2];
+}
+
+function ratio(fg: string, bg: string): number {
+  const a = luminance(parseColor(fg));
+  const b = luminance(parseColor(bg));
+  const [hi, lo] = a > b ? [a, b] : [b, a];
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+// pasangan [teks, latar] yang benar-benar dipakai di UI
+const PAIRS: [string, string][] = [
+  ["text", "chrome"],
+  ["text", "surface"],
+  ["text", "surface-alt"],
+  ["text", "chrome-dark"],
+  ["muted", "chrome"],
+  ["muted", "surface"],
+  ["titlebar-text", "head-b"],
+  ["tab-text", "tab-bg"],
+  ["tab-active-text", "tab-active-bg"],
+  ["tab-num-text", "tab-num-bg"],
+  ["text", "grid-head-b"],
+  ["text", "grid-even"],
+  ["text", "grid-selected"],
+  ["gutter-text", "gutter-bg"],
+  ["pop-head", "surface"],
+  ["code-text", "code-bg"],
+  ["accent", "surface"],
+  ["danger", "surface"],
+];
+
+function blend(fg: string, bg: string, alpha: number): string {
+  const a = parseColor(fg);
+  const b = parseColor(bg);
+  const mix = a.map((v, i) => Math.round(v * alpha + b[i] * (1 - alpha)));
+  return "#" + mix.map((v) => v.toString(16).padStart(2, "0")).join("");
+}
+
+// tab nonaktif memakai opacity .55; teks yang dihasilkan tetap harus terbaca
+const DISABLED: [string, string, number][] = [["tab-text-disabled", "tab-bg", 1]];
+
+describe("kontras tema", () => {
+  for (const [name, vars] of Object.entries(themes)) {
+    it(`${name}: semua pasangan >= 4.5:1`, () => {
+      const report = PAIRS.map(([fg, bg]) => {
+        const r = ratio(expand(vars, fg), expand(vars, bg));
+        return { pair: `${fg} di ${bg}`, r: Math.round(r * 100) / 100 };
+      });
+      const bad = report.filter((x) => x.r < 4.5);
+      // cetak semua angka supaya bisa dilaporkan
+      console.log(name, report.map((x) => `${x.pair}=${x.r}`).join(" | "));
+      const disabled = DISABLED.map(([fg, bg, a]) => {
+        const r = ratio(a >= 1 ? expand(vars, fg) : blend(expand(vars, fg), expand(vars, bg), a), expand(vars, bg));
+        return { pair: `${fg}@${a} di ${bg}`, r: Math.round(r * 100) / 100 };
+      });
+      console.log(name, "disabled", disabled.map((x) => `${x.pair}=${x.r}`).join(" | "));
+      const badDisabled = disabled.filter((x) => x.r < 4.5);
+      expect(bad.concat(badDisabled), `kontras kurang: ${bad.concat(badDisabled).map((b) => `${b.pair} (${b.r})`).join(", ")}`).toEqual([]);
+    });
+  }
+});
