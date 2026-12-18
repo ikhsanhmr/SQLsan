@@ -1,7 +1,7 @@
 // Alat tahap 2 & 3: EXPLAIN/profiler, query builder, ER diagram, sinkronisasi, backup terjadwal.
 import { save } from "@tauri-apps/plugin-dialog";
 import { api, type BackupJob, type DatabaseInfo, type QuerySpec, type SchemaDiff } from "../api";
-import { confirmDialog, el, errorModal, modal, toast } from "../dialogs";
+import { confirmDialog, describeError, el, errorModal, modal, toast } from "../dialogs";
 import { buildErd, erdSize, needsConfirmation } from "../lib";
 
 export async function explainDialog(sql: string) {
@@ -39,7 +39,7 @@ export async function explainDialog(sql: string) {
         timing.textContent = mode === "explain" ? "EXPLAIN FORMAT=JSON" : "EXPLAIN ANALYZE";
       }
     } catch (e) {
-      pre.textContent = String(e);
+      pre.textContent = describeError(e);
     }
   };
   void load("explain");

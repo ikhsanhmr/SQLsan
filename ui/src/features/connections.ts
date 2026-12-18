@@ -1,6 +1,6 @@
 // Manajer koneksi: simpan, tes, edit, hapus. Password masuk Windows Credential Manager.
 import { api, type ConnectionConfig, type SslMode } from "../api";
-import { el, errorModal, modal, toast } from "../dialogs";
+import { describeError, el, errorModal, modal, toast } from "../dialogs";
 
 export function emptyConnection(): ConnectionConfig {
   return {
@@ -18,34 +18,59 @@ export function emptyConnection(): ConnectionConfig {
   };
 }
 
-function field(label: string, inputEl: HTMLElement): HTMLElement {
-  return el("label", { class: "field" }, [el("span", { text: label }), inputEl]);
-}
+const portOk = (n: number) => Number.isFinite(n) && n > 0 && n <= 65535;
 
-function input(value: string, type = "text"): HTMLInputElement {
-  return el("input", { type, value }) as HTMLInputElement;
+/// Semua masalah pada konfigurasi koneksi (dipakai untuk menandai kolom formulir).
+export function validationIssues(cfg: ConnectionConfig): string[] {
+  const out: string[] = [];
+  if (!cfg.host.trim()) out.push("Host is required.");
+  if (!cfg.user.trim()) out.push("User is required.");
+  if (!portOk(cfg.port)) out.push("Port must be between 1 and 65535.");
+  if ((cfg.ssl_mode === "verify_ca" || cfg.ssl_mode === "verify_identity") && !(cfg.ssl_ca_path ?? "").trim()) {
+    out.push("A CA certificate path is required to verify the server certificate.");
+  }
+  if (cfg.ssh) {
+    if (!cfg.ssh.host.trim()) out.push("SSH host is required when the SSH tunnel is enabled.");
+    if (!portOk(cfg.ssh.port)) out.push("SSH port must be between 1 and 65535.");
+    if (!cfg.ssh.user.trim()) out.push("SSH user is required.");
+    if (!cfg.ssh.private_key_path.trim()) out.push("SSH private key path is required.");
+    if (!cfg.ssh.remote_host.trim()) out.push("Database host as seen from SSH is required.");
+    if (!portOk(cfg.ssh.remote_port)) out.push("Database port as seen from SSH must be between 1 and 65535.");
+  }
+  return out;
 }
 
 /// Validasi minimum sebelum menyimpan; pesan pertama yang gagal dikembalikan.
 export function validate(cfg: ConnectionConfig): string | null {
-  if (!cfg.host.trim()) return "Host is required.";
-  if (!cfg.user.trim()) return "User is required.";
-  if (!Number.isFinite(cfg.port) || cfg.port <= 0 || cfg.port > 65535) return "Port must be between 1 and 65535.";
-  if (cfg.ssh && !cfg.ssh.host.trim()) return "SSH host is required when the SSH tunnel is enabled.";
-  if (cfg.ssh && !cfg.ssh.private_key_path.trim()) return "SSH private key path is required.";
-  return null;
+  const issues = validationIssues(cfg);
+  return issues.length ? issues[0] : null;
+}
+
+type Field = { wrap: HTMLElement; input: HTMLInputElement; error: HTMLElement };
+
+function field(label: string, inputEl: HTMLInputElement): Field {
+  const error = el("span", { class: "field-error" });
+  error.style.display = "none";
+  const wrap = el("label", { class: "field" }, [el("span", { text: label }), inputEl, error]);
+  return { wrap, input: inputEl, error };
+}
+
+function input(value: string, type = "text", ariaLabel?: string): HTMLInputElement {
+  const attrs: Record<string, string> = { type, value };
+  if (ariaLabel) attrs["aria-label"] = ariaLabel;
+  return el("input", attrs) as HTMLInputElement;
 }
 
 export function connectionDialog(existing: ConnectionConfig | null, onSaved: () => void) {
   const cfg = existing ? structuredClone(existing) : emptyConnection();
-  const name = input(cfg.name);
-  const host = input(cfg.host);
-  const port = input(String(cfg.port), "number");
-  const user = input(cfg.user);
-  const db = input(cfg.default_database);
-  const password = input("", "password");
+  const nameF = field("Connection name", input(cfg.name, "text", "Connection name"));
+  const hostF = field("Host", input(cfg.host, "text", "Host"));
+  const portF = field("Port", input(String(cfg.port), "number", "Port"));
+  const userF = field("User", input(cfg.user, "text", "User"));
+  const dbF = field("Initial database (optional)", input(cfg.default_database, "text", "Initial database"));
+  const password = input("", "password", "Password");
   password.placeholder = existing ? "(leave empty to keep current)" : "database password";
-  const ssl = el("select") as HTMLSelectElement;
+  const ssl = el("select", { "aria-label": "SSL mode" }) as HTMLSelectElement;
   for (const [value, label] of [
     ["disabled", "Disabled"],
     ["preferred", "Preferred"],
@@ -57,46 +82,46 @@ export function connectionDialog(existing: ConnectionConfig | null, onSaved: () 
     if (value === cfg.ssl_mode) o.selected = true;
     ssl.append(o);
   }
-  const caPath = input(cfg.ssl_ca_path ?? "");
-  caPath.placeholder = "CA certificate path (optional)";
-  const readOnly = el("input", { type: "checkbox" }) as HTMLInputElement;
+  const caF = field("CA certificate (optional)", input(cfg.ssl_ca_path ?? "", "text", "CA certificate path"));
+  caF.input.placeholder = "CA certificate path (optional)";
+  const readOnly = el("input", { type: "checkbox", "aria-label": "Read-only mode" }) as HTMLInputElement;
   readOnly.checked = cfg.read_only;
-  const sshEnable = el("input", { type: "checkbox" }) as HTMLInputElement;
+  const sshEnable = el("input", { type: "checkbox", "aria-label": "Use SSH tunnel" }) as HTMLInputElement;
   sshEnable.checked = !!cfg.ssh;
-  const sshHost = input(cfg.ssh?.host ?? "");
-  const sshPort = input(String(cfg.ssh?.port ?? 22), "number");
-  const sshUser = input(cfg.ssh?.user ?? "");
-  const sshKey = input(cfg.ssh?.private_key_path ?? "");
-  const sshRemoteHost = input(cfg.ssh?.remote_host ?? "127.0.0.1");
-  const sshRemotePort = input(String(cfg.ssh?.remote_port ?? 3306), "number");
+  const sshHostF = field("Host SSH", input(cfg.ssh?.host ?? "", "text", "SSH host"));
+  const sshPortF = field("Port SSH", input(String(cfg.ssh?.port ?? 22), "number", "SSH port"));
+  const sshUserF = field("User SSH", input(cfg.ssh?.user ?? "", "text", "SSH user"));
+  const sshKeyF = field("Private key (path)", input(cfg.ssh?.private_key_path ?? "", "text", "SSH private key path"));
+  const sshRemoteHostF = field("Database host as seen from SSH", input(cfg.ssh?.remote_host ?? "127.0.0.1", "text", "Database host via SSH"));
+  const sshRemotePortF = field("Database port as seen from SSH", input(String(cfg.ssh?.remote_port ?? 3306), "number", "Database port via SSH"));
   const sshBox = el("fieldset", { class: "sub" }, [
     el("legend", { text: "SSH tunnel (private key)" }),
-    field("Host SSH", sshHost),
-    field("Port SSH", sshPort),
-    field("User SSH", sshUser),
-    field("Private key (path)", sshKey),
-    field("Database host as seen from SSH", sshRemoteHost),
-    field("Database port as seen from SSH", sshRemotePort),
+    sshHostF.wrap,
+    sshPortF.wrap,
+    sshUserF.wrap,
+    sshKeyF.wrap,
+    sshRemoteHostF.wrap,
+    sshRemotePortF.wrap,
     el("p", {
       class: "hint",
       text: "Uses the built-in Windows ssh client. Private key only; SSH passwords are not supported. Not yet tested against a real SSH server.",
     }),
   ]);
   const syncSsh = () => {
-    sshBox.style.display = sshEnable.checked ? "block" : "none";
+    sshBox.style.display = sshEnable.checked ? "flex" : "none";
   };
   sshEnable.onchange = syncSsh;
   syncSsh();
 
   const body = el("div", { class: "form" }, [
-    field("Connection name", name),
-    field("Host", host),
-    field("Port", port),
-    field("User", user),
-    field("Initial database (optional)", db),
-    field("Password", password),
-    field("SSL", ssl),
-    field("CA (optional)", caPath),
+    nameF.wrap,
+    hostF.wrap,
+    portF.wrap,
+    userF.wrap,
+    dbF.wrap,
+    el("label", { class: "field" }, [el("span", { text: "Password" }), password]),
+    el("label", { class: "field" }, [el("span", { text: "SSL" }), ssl]),
+    caF.wrap,
     el("label", { class: "check" }, [readOnly, el("span", { text: "Read-only mode (reject all writes)" })]),
     el("label", { class: "check" }, [sshEnable, el("span", { text: "Use SSH tunnel" })]),
     sshBox,
@@ -104,26 +129,61 @@ export function connectionDialog(existing: ConnectionConfig | null, onSaved: () 
 
   const collect = (): ConnectionConfig => ({
     ...cfg,
-    name: name.value.trim() || "unnamed",
-    host: host.value.trim(),
-    port: Number(port.value) || 3306,
-    user: user.value.trim(),
-    default_database: db.value.trim(),
+    name: nameF.input.value.trim() || "unnamed",
+    host: hostF.input.value.trim(),
+    port: Number(portF.input.value) || 3306,
+    user: userF.input.value.trim(),
+    default_database: dbF.input.value.trim(),
     ssl_mode: ssl.value as SslMode,
-    ssl_ca_path: caPath.value.trim() || null,
+    ssl_ca_path: caF.input.value.trim() || null,
     read_only: readOnly.checked,
     ssh: sshEnable.checked
       ? {
-          host: sshHost.value.trim(),
-          port: Number(sshPort.value) || 22,
-          user: sshUser.value.trim(),
-          private_key_path: sshKey.value.trim(),
-          remote_host: sshRemoteHost.value.trim() || "127.0.0.1",
-          remote_port: Number(sshRemotePort.value) || 3306,
+          host: sshHostF.input.value.trim(),
+          port: Number(sshPortF.input.value) || 22,
+          user: sshUserF.input.value.trim(),
+          private_key_path: sshKeyF.input.value.trim(),
+          remote_host: sshRemoteHostF.input.value.trim() || "127.0.0.1",
+          remote_port: Number(sshRemotePortF.input.value) || 3306,
           local_port: 0,
         }
       : null,
   });
+
+  // UI-21: kolom yang salah ditandai dan pesannya tampil di bawah kolom itu.
+  const allFields = [nameF, hostF, portF, userF, dbF, caF, sshHostF, sshPortF, sshUserF, sshKeyF, sshRemoteHostF, sshRemotePortF];
+  const fieldRules: [Field, RegExp][] = [
+    [hostF, /^Host is required/],
+    [portF, /^Port must/],
+    [userF, /^User is required/],
+    [caF, /CA certificate/],
+    [sshHostF, /^SSH host/],
+    [sshPortF, /^SSH port/],
+    [sshUserF, /^SSH user/],
+    [sshKeyF, /private key/],
+    [sshRemoteHostF, /^Database host as seen/],
+    [sshRemotePortF, /^Database port as seen/],
+  ];
+  const showProblems = (problems: string[]) => {
+    for (const f of allFields) {
+      f.wrap.classList.remove("invalid");
+      f.error.textContent = "";
+      f.error.style.display = "none";
+    }
+    for (const p of problems) {
+      const hit = fieldRules.find(([, re]) => re.test(p));
+      if (!hit) continue;
+      hit[0].wrap.classList.add("invalid");
+      hit[0].error.textContent = p;
+      hit[0].error.style.display = "block";
+    }
+    if (problems.length) toast(problems[0], "err");
+  };
+  const checkForm = (): boolean => {
+    const problems = validationIssues(collect());
+    showProblems(problems);
+    return problems.length === 0;
+  };
 
   modal({
     title: existing ? `Edit connection: ${existing.name}` : "New connection",
@@ -134,11 +194,12 @@ export function connectionDialog(existing: ConnectionConfig | null, onSaved: () 
       {
         label: "Test connection",
         onClick: async () => {
+          if (!checkForm()) return false;
           try {
             const info = await api.testConnection(collect(), password.value || null);
             toast(`Connected: ${info.version}`);
           } catch (e) {
-            errorModal("Connection test failed", e);
+            errorModal("Connection test failed", describeError(e));
           }
           return false;
         },
@@ -147,11 +208,7 @@ export function connectionDialog(existing: ConnectionConfig | null, onSaved: () 
         label: "Save",
         primary: true,
         onClick: async () => {
-          const invalid = validate(collect());
-          if (invalid) {
-            toast(invalid, "err");
-            return false;
-          }
+          if (!checkForm()) return false;
           try {
             await api.saveConnection(collect(), password.value || null);
             toast("Connection saved.");
@@ -180,21 +237,32 @@ export function renderConnectionList(
   }
   for (const c of connections) {
     const row = el("div", { class: "conn-row" });
-    const main = el("div", { class: "conn-main" });
+    const main = el("div", {
+      class: "conn-main",
+      role: "button",
+      tabindex: "0",
+      title: `Connect to ${c.name}`,
+    });
     main.append(
-      el("strong", { text: c.name }),
+      el("strong", { class: "name", text: c.name }),
       el("span", {
-        class: "hint",
+        class: "host",
         text: `${c.user}@${c.host}:${c.port}${c.read_only ? " · read-only" : ""}${c.ssh ? " · SSH" : ""}`,
       }),
     );
     main.onclick = () => onConnect(c.id);
-    const edit = el("button", { class: "icon", text: "✎", title: "Edit" });
+    main.onkeydown = (ev) => {
+      if (ev.key === "Enter" || ev.key === " ") {
+        ev.preventDefault();
+        onConnect(c.id);
+      }
+    };
+    const edit = el("button", { type: "button", class: "icon", text: "✎", title: "Edit" });
     edit.onclick = (e) => {
       e.stopPropagation();
       onEdit(c);
     };
-    const del = el("button", { class: "icon", text: "🗑", title: "Delete" });
+    const del = el("button", { type: "button", class: "icon", text: "🗑", title: "Delete" });
     del.onclick = (e) => {
       e.stopPropagation();
       onDelete(c);

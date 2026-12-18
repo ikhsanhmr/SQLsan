@@ -1053,6 +1053,8 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
+        // Tombol salin sel di grid memakai clipboard.
+        .plugin(tauri_plugin_clipboard_manager::init())
         .manage(state)
         .setup(move |_app| {
             tauri::async_runtime::spawn(async move {

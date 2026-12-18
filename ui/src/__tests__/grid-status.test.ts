@@ -26,9 +26,7 @@ function makeGrid() {
   const grid = new ResultGrid({
     onPage: () => {},
     getEditable: () => false,
-    database: "toko",
-    table: "",
-    keyColumns: [],
+    keyColumns: async () => [],
   });
   document.body.append(grid.root);
   return grid;
