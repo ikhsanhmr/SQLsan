@@ -9,15 +9,17 @@ export type TruncationInfo = {
   canPage: boolean;
 };
 
-export function truncationInfo(truncated: boolean, shownRows: number, ownLimit: boolean): TruncationInfo {
+export function truncationInfo(truncated: boolean, shownRows: number, pageable: boolean): TruncationInfo {
   if (!truncated) return { message: "", canPage: false };
   const shown = shownRows.toLocaleString("en-US");
-  if (ownLimit) {
-    // kueri sudah membatasi barisnya sendiri, jadi paging tidak akan menambah apa pun
+  if (!pageable) {
+    // backend sudah memutuskan kueri ini tidak bisa dipaginasi: LIMIT sendiri,
+    // penguncian baris, atau bukan SELECT biasa
     return {
       message:
-        `Showing ${shown} rows: the query returned more, but its own LIMIT caps the result, ` +
-        "so paging cannot show the rest. Export streams every row from the server.",
+        `Showing ${shown} rows: the query returned more, but this statement cannot be paged ` +
+        "(it has its own LIMIT, locks rows, or is not a plain SELECT). " +
+        "Export streams every row from the server.",
       canPage: false,
     };
   }
