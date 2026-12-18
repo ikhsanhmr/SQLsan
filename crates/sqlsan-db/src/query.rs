@@ -9,7 +9,7 @@ use sqlx::{Column, Either, Row, TypeInfo, ValueRef};
 use crate::error::{DbError, DbResult};
 use crate::guard;
 use crate::session::Session;
-use crate::sqltext::{first_keyword, has_top_level_keyword, quote_ident, trim_trailing_semicolon};
+use crate::sqltext::{first_keyword, has_top_level_keyword, trim_trailing_semicolon};
 use crate::value::{Cell, ColumnMeta, ResultSet};
 
 #[derive(Clone, Debug)]
@@ -39,14 +39,11 @@ pub fn build_paged_sql(sql: &str, page: u32, page_size: u32) -> (String, bool) {
     let has_limit = has_top_level_keyword(body, "LIMIT");
     if select_like && !has_limit && page > 0 && page_size > 0 {
         let offset = (page.saturating_sub(1)) as u64 * page_size as u64;
+        // Tempelkan LIMIT/OFFSET langsung: membungkusnya dalam derived table
+        // ("SELECT * FROM (...) AS x") gagal pada join yang punya nama kolom kembar
+        // dan mengubah arti ORDER BY.
         (
-            format!(
-                "SELECT * FROM ({}) AS {} LIMIT {} OFFSET {}",
-                body,
-                quote_ident("_sqlsan_page"),
-                page_size,
-                offset
-            ),
+            format!("{} LIMIT {} OFFSET {}", body, page_size, offset),
             true,
         )
     } else {
@@ -201,6 +198,9 @@ pub async fn run(
     let result = fetch_rows(&mut conn, &paged_sql, opts.max_rows).await;
     session.set_current_query(None);
     let mut rs = result?;
+    // Simpan SQL asli: UI memakai ini untuk ekspor, dan ekspor harus mengambil
+    // SELURUH hasil, bukan hanya halaman yang sedang tampil.
+    rs.sql = sql.to_string();
     rs.database = session.cfg.default_database.clone();
     Ok(rs)
 }
@@ -291,6 +291,29 @@ mod tests {
         let (sql, paged) = build_paged_sql("UPDATE t SET a = 1 WHERE id = 2", 1, 100);
         assert!(!paged);
         assert_eq!(sql, "UPDATE t SET a = 1 WHERE id = 2");
+    }
+
+    #[test]
+    fn join_dengan_kolom_kembar_tidak_dibungkus_derived_table() {
+        // Sebelumnya query dibungkus "SELECT * FROM (...) AS x" dan MySQL menolak
+        // karena dua kolom bernama sama; sekarang LIMIT ditempel di akhir.
+        let q = "SELECT a.id, b.id FROM a JOIN b ON a.id = b.a_id";
+        let (sql, paged) = build_paged_sql(q, 2, 50);
+        assert!(paged);
+        assert!(sql.starts_with(q), "sql: {sql}");
+        assert!(sql.ends_with("LIMIT 50 OFFSET 50"), "sql: {sql}");
+        assert!(
+            !sql.contains("_sqlsan_page"),
+            "tidak boleh ada derived table: {sql}"
+        );
+    }
+
+    #[test]
+    fn order_by_tetap_di_tempatnya() {
+        let q = "SELECT id FROM t ORDER BY id DESC";
+        let (sql, _) = build_paged_sql(q, 1, 10);
+        assert!(sql.starts_with(q));
+        assert!(sql.ends_with("LIMIT 10 OFFSET 0"));
     }
 
     #[test]

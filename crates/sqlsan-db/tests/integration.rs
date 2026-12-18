@@ -269,18 +269,37 @@ async fn mysql_cancel_running_query() {
         tokio::time::sleep(std::time::Duration::from_millis(900)).await;
         s.cancel().await
     };
+    let started = std::time::Instant::now();
     let (res, canc) = tokio::join!(run, cancel);
-    let err = res.expect_err("query harus gagal setelah dibatalkan");
-    let msg = err.to_string().to_lowercase();
+    let elapsed = started.elapsed();
+    assert!(canc.is_ok(), "cancel harus berhasil: {:?}", canc.err());
+    // Dua bentuk yang sah: server mengembalikan galat pembatalan, atau SLEEP()
+    // mengembalikan 1 karena pernyataannya diinterupsi.
+    match res {
+        Err(e) => {
+            let msg = e.to_string().to_lowercase();
+            assert!(
+                msg.contains("interrupt")
+                    || msg.contains("killed")
+                    || msg.contains("1317")
+                    || msg.contains("3024"),
+                "pesan tidak menyebut pembatalan: {msg}"
+            );
+        }
+        Ok(rs) => {
+            let v = rs
+                .rows
+                .first()
+                .map(|r| r[0].to_display())
+                .unwrap_or_default();
+            assert_eq!(v, "1", "SLEEP harus terinterupsi (nilai {v})");
+        }
+    }
     assert!(
-        msg.contains("interrupt")
-            || msg.contains("killed")
-            || msg.contains("1317")
-            || msg.contains("3024"),
-        "pesan tidak menyebut pembatalan: {}",
-        msg
+        elapsed < std::time::Duration::from_secs(10),
+        "pembatalan tidak efektif, butuh {elapsed:?}"
     );
-    println!("pesan pembatalan: {}", msg);
+    println!("pembatalan selesai dalam {:?}", elapsed);
     canc.expect("cancel harus berhasil");
     teardown(&c).await;
 }
@@ -831,6 +850,72 @@ async fn analyze_menolak_dml_di_mysql() {
         after.rows[0][0].to_display(),
         "tidak boleh ada baris yang terhapus"
     );
+}
+
+#[tokio::test]
+async fn ekspor_mengambil_semua_baris_bukan_satu_halaman() {
+    let Some(c) = setup("SQLSAN_TEST_MYSQL", "exall").await else {
+        return;
+    };
+    let sql = format!("SELECT id, nama FROM `{}`.`barang` ORDER BY id", c.db);
+    let page = query::run(
+        &c.s,
+        &sql,
+        &query::QueryOptions {
+            page: 1,
+            page_size: 2,
+            max_rows: 1000,
+        },
+        false,
+    )
+    .await
+    .unwrap();
+    assert_eq!(page.rows.len(), 2, "halaman pertama hanya 2 baris");
+    // SQL yang disimpan harus SQL asli, bukan versi ber-LIMIT
+    assert!(!page.sql.contains("LIMIT"), "sql tersimpan: {}", page.sql);
+
+    let mut csv: Vec<u8> = Vec::new();
+    let opts = export::ExportOptions {
+        format: export::ExportFormat::Csv,
+        database: c.db.clone(),
+        table: "barang".into(),
+        sql: page.sql.clone(),
+        csv_header: true,
+        batch_rows: 100,
+    };
+    export::export(&c.s, &opts, &mut csv, &mut |_| {})
+        .await
+        .unwrap();
+    let text = String::from_utf8(csv).unwrap();
+    let lines = text.lines().filter(|l| !l.trim().is_empty()).count();
+    assert!(
+        lines > 2,
+        "ekspor harus berisi semua baris, dapat {lines} baris"
+    );
+}
+
+#[tokio::test]
+async fn paginasi_aman_untuk_join_dengan_nama_kolom_kembar() {
+    let Some(c) = setup("SQLSAN_TEST_MYSQL", "dupcol").await else {
+        return;
+    };
+    let sql = format!(
+        "SELECT a.id, b.id FROM `{db}`.`barang` a JOIN `{db}`.`kategori` b ON a.kategori_id = b.id ORDER BY a.id",
+        db = c.db
+    );
+    let rs = query::run(
+        &c.s,
+        &sql,
+        &query::QueryOptions {
+            page: 1,
+            page_size: 10,
+            max_rows: 100,
+        },
+        false,
+    )
+    .await
+    .expect("join dengan nama kolom kembar harus bisa dipaginasi");
+    assert!(rs.rows.len() <= 10);
 }
 
 #[tokio::test]
