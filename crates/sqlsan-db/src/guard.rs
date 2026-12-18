@@ -9,6 +9,12 @@ use crate::sqltext::{first_keyword, has_top_level_keyword, split_statements, str
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct SafetyVerdict {
     pub requires_confirmation: bool,
+    /// Ada pernyataan yang benar-benar merusak: menghapus objek atau baris.
+    /// Berisiko tidak sama dengan merusak: INSERT multi-baris butuh konfirmasi
+    /// tetapi tidak menghapus apa pun, jadi UI tidak boleh memberinya tampilan
+    /// peringatan merah.
+    #[serde(default)]
+    pub destructive: bool,
     pub reasons: Vec<String>,
     /// Statement yang memicu konfirmasi.
     pub risky_statements: Vec<String>,
@@ -161,40 +167,53 @@ pub fn classify(sql: &str) -> SafetyVerdict {
         } else {
             None
         };
-        let reason = match kw.as_str() {
-            "DROP" => Some("DROP removes objects permanently".to_string()),
-            "TRUNCATE" => Some("TRUNCATE empties the whole table".to_string()),
-            "DELETE" if !has_top_level_keyword(&stripped, "WHERE") => {
-                Some("DELETE without WHERE removes every row".to_string())
-            }
-            "UPDATE" if !has_top_level_keyword(&stripped, "WHERE") => {
-                Some("UPDATE without WHERE changes every row".to_string())
-            }
+        // (alasan, merusak?) — "merusak" berarti menghapus objek atau baris.
+        let (reason, destructive) = match kw.as_str() {
+            "DROP" => (Some("DROP removes objects permanently".to_string()), true),
+            "TRUNCATE" => (Some("TRUNCATE empties the whole table".to_string()), true),
+            "DELETE" if !has_top_level_keyword(&stripped, "WHERE") => (
+                Some("DELETE without WHERE removes every row".to_string()),
+                true,
+            ),
+            "UPDATE" if !has_top_level_keyword(&stripped, "WHERE") => (
+                Some("UPDATE without WHERE changes every row".to_string()),
+                true,
+            ),
             // F27: ALTER yang membuang objek/data dan RENAME juga harus dikonfirmasi.
-            "ALTER" if has_top_level_keyword(&stripped, "DROP") => {
-                Some("ALTER ... DROP removes a column, index or partition and its data".to_string())
-            }
-            "ALTER" if has_top_level_keyword(&stripped, "TRUNCATE") => {
-                Some("ALTER ... TRUNCATE PARTITION deletes the partition's rows".to_string())
-            }
-            "RENAME" if has_top_level_keyword(&stripped, "TABLE") => {
-                Some("RENAME TABLE renames a table; queries and apps may break".to_string())
-            }
-            "INSERT" if has_top_level_keyword(&stripped, "SELECT") => {
-                Some("INSERT ... SELECT copies rows from another table".to_string())
-            }
+            "ALTER" if has_top_level_keyword(&stripped, "DROP") => (
+                Some(
+                    "ALTER ... DROP removes a column, index or partition and its data".to_string(),
+                ),
+                true,
+            ),
+            "ALTER" if has_top_level_keyword(&stripped, "TRUNCATE") => (
+                Some("ALTER ... TRUNCATE PARTITION deletes the partition's rows".to_string()),
+                true,
+            ),
+            "RENAME" if has_top_level_keyword(&stripped, "TABLE") => (
+                Some("RENAME TABLE renames a table; queries and apps may break".to_string()),
+                false,
+            ),
+            "INSERT" if has_top_level_keyword(&stripped, "SELECT") => (
+                Some("INSERT ... SELECT copies rows from another table".to_string()),
+                false,
+            ),
             // Satu pernyataan INSERT ... VALUES dengan banyak tuple menulis banyak
             // baris sekaligus, sama berisikonya dengan INSERT ... SELECT.
-            "INSERT" if matches!(insert_rows, Some(n) if n > INSERT_TUPLE_CONFIRM_AT) => {
+            "INSERT" if matches!(insert_rows, Some(n) if n > INSERT_TUPLE_CONFIRM_AT) => (
                 Some(format!(
                     "INSERT with {} rows in one statement writes many rows at once",
                     insert_rows.unwrap_or(0)
-                ))
-            }
-            _ => None,
+                )),
+                false,
+            ),
+            _ => (None, false),
         };
         if let Some(r) = reason {
             v.requires_confirmation = true;
+            if destructive {
+                v.destructive = true;
+            }
             v.reasons.push(r);
             v.risky_statements.push(stmt.trim().to_string());
         }
@@ -629,5 +648,49 @@ mod insert_multi_row {
             !v.requires_confirmation,
             "60 + 60 baris dalam dua pernyataan bukan satu pernyataan besar"
         );
+    }
+}
+
+#[cfg(test)]
+mod destructive_flag {
+    use super::*;
+
+    #[test]
+    fn hanya_penghapusan_yang_dianggap_merusak() {
+        for sql in [
+            "DROP TABLE t",
+            "TRUNCATE TABLE t",
+            "DELETE FROM t",
+            "UPDATE t SET a = 1",
+            "ALTER TABLE t DROP COLUMN a",
+            "ALTER TABLE t TRUNCATE PARTITION p",
+        ] {
+            let v = classify(sql);
+            assert!(v.requires_confirmation, "{sql}");
+            assert!(v.destructive, "harus dianggap merusak: {sql}");
+        }
+    }
+
+    #[test]
+    fn insert_dan_rename_tidak_dianggap_merusak() {
+        let tuples: Vec<String> = (0..150).map(|i| format!("({i})")).collect();
+        for sql in [
+            format!("INSERT INTO t (a) VALUES {}", tuples.join(",")),
+            "INSERT INTO t (a) SELECT a FROM u".to_string(),
+            "RENAME TABLE a TO b".to_string(),
+        ] {
+            let v = classify(&sql);
+            assert!(
+                v.requires_confirmation,
+                "harus tetap minta konfirmasi: {sql}"
+            );
+            assert!(!v.destructive, "bukan tindakan merusak: {sql}");
+        }
+    }
+
+    #[test]
+    fn pernyataan_aman_tidak_merusak() {
+        assert!(!classify("SELECT 1").destructive);
+        assert!(!classify("INSERT INTO t (a) VALUES (1)").destructive);
     }
 }

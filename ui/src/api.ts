@@ -324,7 +324,7 @@ export const api = {
 
   // klasifikasi guard (satu sumber aturan dengan backend)
   classify: (sql: string) =>
-    call<{ requires_confirmation: boolean; reasons: string[]; risky_statements: string[] }>("db_classify_sql", {
+    call<{ requires_confirmation: boolean; destructive?: boolean; reasons: string[]; risky_statements: string[] }>("db_classify_sql", {
       sql,
     }),
 

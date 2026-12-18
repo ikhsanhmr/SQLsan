@@ -972,18 +972,24 @@ async function runSql(sql: string, db?: string, table?: string) {
   // Backend adalah satu-satunya sumber aturan konfirmasi; versi klien hanya dipakai
   // di mode pratinjau (tanpa backend).
   let reasons: string[];
+  // Merah hanya untuk pernyataan yang benar-benar merusak; INSERT multi-baris
+  // minta konfirmasi tetapi tidak menghapus apa pun.
+  let danger = false;
   if (inTauri()) {
     try {
       const verdict = await api.classify(sql);
       reasons = verdict.requires_confirmation ? verdict.reasons : [];
+      danger = verdict.destructive === true;
     } catch {
       reasons = needsConfirmation(sql);
+      danger = reasons.length > 0;
     }
   } else {
     reasons = needsConfirmation(sql);
+    danger = reasons.length > 0;
   }
   if (reasons.length) {
-    if (!(await confirmDialog("Confirm statement", reasons.join("\n") + "\n\n" + sql, true))) return;
+    if (!(await confirmDialog("Confirm statement", reasons.join("\n") + "\n\n" + sql, danger))) return;
   }
   const targetDb = db ?? state.currentDb;
   // BLOCKER: jangan memakai tabel yang kebetulan dipilih di pohon. Tabel untuk edit
