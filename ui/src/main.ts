@@ -4,7 +4,7 @@
 // tab hasil di bawah), bilah status berbagian.
 import { api, inTauri, type ConnectionConfig, type DatabaseInfo } from "./api";
 import { initTheme } from "./theme";
-import { confirmDialog, el, errorModal, modal, toast } from "./dialogs";
+import { confirmDialog, describeError, el, errorModal, modal, toast } from "./dialogs";
 import { SqlEditor, ensureEditorTab } from "./editor";
 import { createUpdaterControl } from "./features/updater";
 
@@ -29,6 +29,8 @@ type State = {
   currentDb: string;
   currentTable: string;
   readOnly: boolean;
+  /** Pilihan pengguna pada kombo Read-Only/Editable; koneksi read-only selalu menang. */
+  editAllowed: boolean;
   connectionId: string;
   connectionName: string;
   connected: boolean;
@@ -41,6 +43,7 @@ const state: State = {
   currentDb: "",
   currentTable: "",
   readOnly: false,
+  editAllowed: true,
   connectionId: "",
   connectionName: "",
   connected: false,
@@ -82,10 +85,11 @@ const icons = {
   update: icon('<circle cx="8" cy="8" r="5.5"/><path d="M8 5v5M5.8 8.2 8 10.4l2.2-2.2"/>'),
   about: icon('<circle cx="8" cy="8" r="5.5"/><path d="M8 7v4M8 5.2v.6"/>'),
   refresh: icon('<path d="M13 8a5 5 0 11-1.8-3.8"/><path d="M13 2.5V6h-3.5"/>'),
+  trash: icon('<path d="M3 4h10M6.5 4V2.5h3V4M4.5 4l.6 9h5.8l.6-9"/>'),
 };
 
 function tbBtn(path: string, title: string, fn: () => void | Promise<void>) {
-  const b = el("button", { class: "tb-btn", title });
+  const b = el("button", { type: "button", class: "tb-btn", title });
   b.innerHTML = path;
   b.onclick = () => void fn();
   return b;
@@ -97,10 +101,11 @@ const titlebar = el("div", { class: "titlebar" }, [
   el("div", { class: "titlebar-right" }, [createUpdaterControl()]),
 ]);
 
-const menuNames = ["File", "Edit", "Favorites", "Database", "Table", "Others", "Tools", "Window", "Help"];
+// UI-28: menu Favorites tidak pernah berisi apa pun, jadi dihapus.
+const menuNames = ["File", "Edit", "Database", "Table", "Others", "Tools", "Window", "Help"];
 const menubar = el("div", { class: "menubar" });
 for (const name of menuNames) {
-  const b = el("button", { text: name });
+  const b = el("button", { type: "button", text: name });
   b.onclick = () => openMenu(name);
   menubar.append(b);
 }
@@ -108,7 +113,8 @@ for (const name of menuNames) {
 const dbCombo = el("select", { class: "db-combo", title: "Active database" }) as HTMLSelectElement;
 dbCombo.onchange = () => {
   state.currentDb = dbCombo.value;
-  refreshTree();
+  state.currentTable = "";
+  refreshTree(filterInput.value);
   updateTitle();
   // SQL-01: ganti database harus benar-benar menjalankan USE di sesi server,
   // supaya query tanpa kualifikasi memakai database yang dipilih.
@@ -140,7 +146,7 @@ const toolbar = el("div", { class: "toolbar" }, [
   el("span", { class: "sep" }),
   tbBtn(icons.table, "Table designer", () => {
     if (!state.currentDb) return toast("Select a database first.", "err");
-    void void designerMod().then((m) => m.designTableDialog(state.currentDb, state.currentTable || null, () => refreshTree()));
+    void designerMod().then((m) => m.designTableDialog(state.currentDb, state.currentTable || null, () => refreshTree()));
   }),
   tbBtn(icons.backup, "Backup (SQL dump)", () => void backupMod().then((m) => m.dumpDialog(state.databases))),
   tbBtn(icons.restore, "Restore / execute script", () => void backupMod().then((m) => m.restoreDialog(() => refreshTree()))),
@@ -153,12 +159,12 @@ const toolbar = el("div", { class: "toolbar" }, [
   tbBtn(icons.explain, "EXPLAIN & profiler", () => {
     const sql = editor.activeSql().trim();
     if (!sql) return toast("No SQL in the editor.", "err");
-    void void toolsMod().then((m) => m.explainDialog(sql));
+    void toolsMod().then((m) => m.explainDialog(sql));
   }),
   tbBtn(icons.builder, "Query builder", () => void toolsMod().then((m) => m.builderDialog(state.databases, state.currentDb, (s) => editor.setSql(s)))),
   tbBtn(icons.erd, "Diagram ER", () => {
     if (!state.currentDb) return toast("Select a database first.", "err");
-    void void toolsMod().then((m) => m.erdDialog(state.currentDb));
+    void toolsMod().then((m) => m.erdDialog(state.currentDb));
   }),
   tbBtn(icons.sync, "Compare & sync schema/data", () => void toolsMod().then((m) => m.syncDialog(state.databases, state.connections, state.currentDb))),
   tbBtn(icons.clock, "Scheduled backups", () => void toolsMod().then((m) => m.scheduleDialog(state.connections, state.currentDb))),
@@ -170,9 +176,13 @@ const toolbar = el("div", { class: "toolbar" }, [
 
 const connTabs = el("div", { class: "conn-tabs" });
 const connList = el("div", { class: "conn-list" });
-const filterInput = el("input", { type: "text", placeholder: "Filter (Ctrl+Shift+B)" }) as HTMLInputElement;
+const filterInput = el("input", {
+  type: "text",
+  placeholder: "Filter databases (Ctrl+Shift+B)",
+  "aria-label": "Filter databases",
+}) as HTMLInputElement;
 filterInput.oninput = () => refreshTree(filterInput.value);
-const tree = el("div", { class: "tree" });
+const tree = el("div", { class: "tree", role: "tree" });
 const sidebar = el("aside", { class: "sidebar" }, [
   connList,
   el("div", { class: "filter-row" }, [el("span", { text: "Filter" }), filterInput]),
@@ -180,66 +190,75 @@ const sidebar = el("aside", { class: "sidebar" }, [
 ]);
 
 const editor = new SqlEditor();
-ensureEditorTab(editor);
 const grid = new ResultGrid({
   onPage: (p) => void runCurrent(false, p),
-  getEditable: () => !state.readOnly,
-  database: "",
-  table: "",
-  keyColumns: [],
+  getEditable: () => !state.readOnly && state.editAllowed,
+  onSelectionChange: () => syncDeleteButton(),
+  keyColumns: (db, table) => api.keyColumns(db, table),
 });
 
-const queryTabs = el("div", { class: "qtabs" });
-const resultTabs = el("div", { class: "rtabs" });
+const queryTabs = el("div", { class: "qtabs", role: "tablist", "aria-label": "Query tabs" });
+const resultTabs = el("div", { class: "rtabs", role: "tablist", "aria-label": "Result panels" });
 const hintLine = el("div", {
   class: "hint-line",
-  text: "Ctrl+Enter or F9: run query  ·  Ctrl+Space: autocomplete  ·  double-click a cell to edit (needs a primary key)",
+  text: "Ctrl+Enter or F9: run query  ·  Ctrl+Space: autocomplete  ·  double-click a cell to edit (needs a primary key)  ·  Esc then Tab leaves the editor",
 });
+
+const editorEmpty = el("div", { class: "empty-state editor-empty" }, [
+  el("strong", { text: "No query tab open" }),
+  el("span", { text: "Press ＋ in the tab strip, or Window ▸ New query tab." }),
+]);
+editor.root.append(editorEmpty);
 
 const readOnlyCombo = el("select", { class: "combo", title: "Allow row editing?" }) as HTMLSelectElement;
 for (const [v, l] of [["readonly", "Read-Only"], ["edit", "Editable"]])
   readOnlyCombo.append(el("option", { value: v, text: l }) as HTMLOptionElement);
+
 // S5: kombo harus mengikuti setelan koneksi, dan koneksi read-only tidak boleh
 // bisa "dibuat editable" dari toolbar.
 function syncReadOnlyCombo() {
   const editOption = readOnlyCombo.querySelector('option[value="edit"]') as HTMLOptionElement | null;
   if (editOption) editOption.disabled = state.readOnly;
-  readOnlyCombo.value = state.readOnly ? "readonly" : readOnlyCombo.value;
+  readOnlyCombo.value = state.readOnly || !state.editAllowed ? "readonly" : "edit";
   readOnlyCombo.title = state.readOnly
     ? "This connection is read-only; editing is disabled in the connection settings."
-    : "Allow row editing?";
-  grid.setEditable(!state.readOnly && readOnlyCombo.value === "edit");
+    : "Allow row editing? (a primary key is required)";
+  grid.setEditable(!state.readOnly && state.editAllowed);
 }
 
 readOnlyCombo.onchange = () => {
   if (state.readOnly) {
-    readOnlyCombo.value = "readonly";
+    syncReadOnlyCombo();
     toast("This connection is read-only. Change it in the connection settings.", "err");
     return;
   }
-  grid.setEditable(readOnlyCombo.value === "edit");
-  setStatus(readOnlyCombo.value === "edit" ? "Grid is editable (primary key required)." : "Grid is read-only.");
+  state.editAllowed = readOnlyCombo.value === "edit";
+  syncReadOnlyCombo();
+  setStatus(state.editAllowed ? "Grid is editable (a primary key is required)." : "Grid is read-only.");
 };
 
-const firstRow = el("input", { type: "number", class: "num", value: "1" }) as HTMLInputElement;
-const rowLimit = el("input", { type: "number", class: "num", value: "200" }) as HTMLInputElement;
+const firstRow = el("input", { type: "number", class: "num", value: "1", "aria-label": "First row" }) as HTMLInputElement;
+const rowLimit = el("input", { type: "number", class: "num", value: "200", "aria-label": "Rows per page" }) as HTMLInputElement;
 firstRow.onchange = () => void runCurrent(false, Math.max(1, Number(firstRow.value) || 1));
 rowLimit.onchange = () => {
   grid.setPageSize(Math.max(1, Number(rowLimit.value) || 200));
   void runCurrent(true);
 };
 
-const limitRowsToggle = el("input", { type: "checkbox" }) as HTMLInputElement;
+const limitRowsToggle = el("input", { type: "checkbox", "aria-label": "Limit rows" }) as HTMLInputElement;
 limitRowsToggle.checked = true;
 limitRowsToggle.onchange = () => {
   grid.setPageSize(limitRowsToggle.checked ? Math.max(1, Number(rowLimit.value) || 200) : 0);
-  if (state.currentDb || state.currentTable) void runCurrent(true);
+  if (state.connected) void runCurrent(true);
 };
+
+const deleteButton = tbBtn(icons.trash, "Delete selected rows", () => grid.deleteSelected());
+deleteButton.disabled = true;
 
 const resultToolbar = el("div", { class: "result-toolbar" }, [
   tbBtn(icons.refresh, "Re-run query", () => runCurrent(true)),
   tbBtn(icons.export, "Export results", () => exportCurrent()),
-  tbBtn(icons.table, "Delete selected rows", () => grid.deleteSelected()),
+  deleteButton,
   el("span", { class: "sep" }),
   readOnlyCombo,
   limitRowsToggle,
@@ -249,16 +268,16 @@ const resultToolbar = el("div", { class: "result-toolbar" }, [
   tbBtn(icons.explain, "EXPLAIN & profiler", () => void toolsMod().then((m) => m.explainDialog(editor.activeSql()))),
   tbBtn(icons.sync, "Sync data of this table", () =>
     state.currentTable
-        ? void toolsMod().then((m) => m.dataSyncDialog(state.currentTable as string, state.currentDb, state.connections))
-        : toast("Select a table in the left panel first.", "err"),
+      ? void toolsMod().then((m) => m.dataSyncDialog(state.currentTable as string, state.currentDb, state.connections))
+      : toast("Select a table in the left panel first.", "err"),
   ),
 ]);
 
 const topPane = el("div", { class: "pane pane-top" }, [queryTabs, hintLine, editor.root]);
 const bottomPane = el("div", { class: "pane pane-bottom" }, [resultTabs, resultToolbar, grid.root]);
-const main = el("main", { class: "main" }, [
-  el("div", { class: "split" }, [topPane, el("div", { class: "splitter" }), bottomPane]),
-]);
+const splitter = el("div", { class: "splitter", title: "Drag to resize the editor and results panes" });
+const split = el("div", { class: "split" }, [topPane, splitter, bottomPane]);
+const main = el("main", { class: "main" }, [split]);
 
 const statusMessage = el("div", { class: "seg grow", text: "Ready." });
 const statusExec = el("div", { class: "seg", text: "Exec: 0 sec" });
@@ -294,50 +313,84 @@ function updateTitle() {
   statusConn.textContent = `Connections: ${state.connected ? 1 : 0}`;
 }
 
-function renderQueryTabs() {
-  queryTabs.innerHTML = "";
-  const active = editor.activeTab();
-  const mk = (label: string, isActive: boolean, fn?: () => void) => {
-    const t = el("div", { class: `qtab${isActive ? " active" : ""}` });
-    t.append(el("span", { class: "ico", text: "▤" }), el("span", { text: label }));
-    if (fn) t.onclick = fn;
-    return t;
-  };
-  const tabs = editor.tabsList();
-  if (!tabs.length) {
-    queryTabs.append(mk("Query", true));
-  }
-  for (const t of tabs) {
-    queryTabs.append(mk(t.title, t.id === active?.id, () => editor.activate(t.id)));
-  }
-  queryTabs.append(mk("Query Builder", false, () => void toolsMod().then((m) => m.builderDialog(state.databases, state.currentDb, (s) => editor.setSql(s)))));
-  queryTabs.append(
-    mk("Schema Designer", false, () => void designerMod().then((m) => m.designTableDialog(state.currentDb, state.currentTable || null, () => refreshTree()))),
-  );
-  const add = el("button", { class: "qtab-add", text: "＋", title: "New query tab" });
-  add.onclick = () => {
-    editor.addTab(`Query ${editor.tabsList().length + 1}`);
-    renderQueryTabs();
-  };
-  queryTabs.append(add);
+function newQueryTab() {
+  editor.addTab(`Query ${editor.tabsList().length + 1}`);
+  renderQueryTabs();
 }
 
+// UI-11: semua tab editor tampil (dari tabsList), masing-masing bisa ditutup.
+function renderQueryTabs() {
+  queryTabs.innerHTML = "";
+  const tabs = editor.tabsList();
+  const activeId = editor.activeTab()?.id ?? "";
+  for (const t of tabs) {
+    const isActive = t.id === activeId;
+    const tab = el("div", {
+      class: `qtab${isActive ? " active" : ""}`,
+      role: "tab",
+      "aria-selected": String(isActive),
+      title: t.title,
+    });
+    tab.append(el("span", { class: "ico", text: "▤" }), el("span", { class: "label", text: t.title + (t.dirty ? " •" : "") }));
+    const x = el("button", { type: "button", class: "x", text: "✕", title: `Close ${t.title}` });
+    x.onclick = (ev) => {
+      ev.stopPropagation();
+      editor.closeTab(t.id);
+      renderQueryTabs();
+    };
+    tab.append(x);
+    tab.onclick = () => {
+      editor.activate(t.id);
+      renderQueryTabs();
+    };
+    queryTabs.append(tab);
+  }
+  const add = el("button", { type: "button", class: "qtab-add", text: "＋", title: "New query tab" });
+  add.onclick = newQueryTab;
+  queryTabs.append(add);
+  const builder = el("button", { type: "button", class: "qtab-tool", text: "⚙", title: "Query builder" });
+  builder.onclick = () => void toolsMod().then((m) => m.builderDialog(state.databases, state.currentDb, (s) => editor.setSql(s)));
+  const designerBtn = el("button", { type: "button", class: "qtab-tool", text: "▦", title: "Schema designer" });
+  designerBtn.onclick = () =>
+    void designerMod().then((m) => m.designTableDialog(state.currentDb, state.currentTable || null, () => refreshTree()));
+  queryTabs.append(builder, designerBtn);
+  editor.root.classList.toggle("is-empty", tabs.length === 0);
+}
+
+// UI-23: strip tab hasil benar-benar berfungsi (bukan tab mati).
 function renderResultTabs() {
   resultTabs.innerHTML = "";
-  const items: [string, string, boolean][] = [
-    ["1", "Result", true],
-    ["2", "Profiler", true],
-    ["3", "Messages", true],
-    ["4", "Table Data", true],
-    ["5", "History", true],
+  const items: { num: string; label: string; title: string; onClick?: () => void }[] = [
+    { num: "1", label: "Result", title: "Query result grid" },
+    {
+      num: "2",
+      label: "Profiler",
+      title: "Open EXPLAIN & profiler",
+      onClick: () => void toolsMod().then((m) => m.explainDialog(editor.activeSql())),
+    },
+    { num: "3", label: "Messages", title: "Open the session log", onClick: () => sessionLogDialog() },
+    {
+      num: "4",
+      label: "Table Data",
+      title: "Open the selected table",
+      onClick: () =>
+        state.currentTable
+          ? void openTable(state.currentDb, state.currentTable)
+          : toast("Select a table in the left panel first.", "err"),
+    },
+    { num: "5", label: "History", title: "Open query history", onClick: () => historyDialog() },
   ];
-  for (const [num, label, enabled] of items) {
-    const t = el("div", { class: `rtab${label === "Result" ? " active" : ""}${enabled ? "" : " disabled"}` });
-    t.append(el("span", { class: "num", text: num }), el("span", { text: label }));
-    if (label === "Profiler") t.onclick = () => void toolsMod().then((m) => m.explainDialog(editor.activeSql()));
-    if (label === "History") t.onclick = () => historyDialog();
-    if (label === "Table Data" && state.currentTable) t.onclick = () => void openTable(state.currentDb, state.currentTable);
-    if (label === "Messages") t.onclick = () => sessionLogDialog();
+  for (const it of items) {
+    const isActive = it.label === "Result";
+    const t = el("button", {
+      type: "button",
+      class: `rtab${isActive ? " active" : ""}`,
+      role: "tab",
+      "aria-selected": String(isActive),
+      title: it.title,
+    });
+    t.append(el("span", { class: "num", text: it.num }), el("span", { text: it.label }));
+    t.onclick = it.onClick ?? (() => setStatus("Results are shown in the grid below."));
     resultTabs.append(t);
   }
 }
@@ -349,33 +402,34 @@ function renderConnTabs() {
     class: `conn-tab${state.connected ? " active" : ""}${current?.read_only ? " production" : ""}`,
   });
   tab.append(el("span", { text: state.connected ? state.connectionName : "Not connected" }));
-  const x = el("button", { class: "x", text: "✕", title: "Disconnect" });
+  const x = el("button", { type: "button", class: "x", text: "✕", title: "Disconnect" });
   x.onclick = async (ev) => {
     ev.stopPropagation();
     if (!state.connected) return;
-    await api.disconnect();
-    state.connected = false;
-    state.databases = [];
-    tree.innerHTML = "";
-    dbCombo.innerHTML = "";
-    renderConnTabs();
-    updateTitle();
-    setStatus("Disconnected.");
+    await disconnect();
   };
   tab.append(x);
   tab.onclick = () => connectionDialog(current ?? null, refreshConnections);
   connTabs.append(tab);
-  const add = el("button", { class: "conn-tab-add", text: "＋", title: "New connection" });
+  const add = el("button", { type: "button", class: "conn-tab-add", text: "＋", title: "New connection" });
   add.onclick = () => connectionDialog(null, refreshConnections);
   connTabs.append(add);
 }
 
+function syncDeleteButton() {
+  deleteButton.disabled = !grid.hasSelection();
+}
+
 editor.onRun = (sql) => void runSql(sql);
 editor.onTabsChanged = () => renderQueryTabs();
+// UI-22: Ln/Col dari kursor CodeMirror, bukan dari selection peramban.
+editor.onCursor = (line, col) => {
+  statusCursor.textContent = `Ln ${line}, Col ${col}`;
+};
 
 function openMenu(name: string) {
   document.querySelectorAll(".ctxmenu").forEach((n) => n.remove());
-  const menu = el("div", { class: "ctxmenu" });
+  const menu = el("div", { class: "ctxmenu", role: "menu" });
   const idx = menuNames.indexOf(name) + 1;
   const rect = (document.querySelector(`.menubar button:nth-child(${idx})`) as HTMLElement)?.getBoundingClientRect();
   if (rect) {
@@ -383,7 +437,7 @@ function openMenu(name: string) {
     menu.style.top = `${rect.bottom}px`;
   }
   const item = (label: string, fn: () => void) => {
-    const b = el("button", { text: label });
+    const b = el("button", { type: "button", role: "menuitem", text: label });
     b.onclick = () => {
       menu.remove();
       fn();
@@ -392,16 +446,9 @@ function openMenu(name: string) {
   };
   if (name === "File") {
     item("New connection…", () => connectionDialog(null, refreshConnections));
-    item("Disconnect", async () => {
-      await api.disconnect();
-      state.connected = false;
-      renderConnTabs();
-      updateTitle();
-    });
+    item("Disconnect", () => void disconnect());
   } else if (name === "Edit") {
     item("Format SQL", () => editor.setSql(formatSql(editor.activeSql())));
-    item("Query history…", () => historyDialog());
-  } else if (name === "Favorites") {
     item("Query history…", () => historyDialog());
   } else if (name === "Database") {
     item("Create table…", () => void designerMod().then((m) => m.designTableDialog(state.currentDb, null, () => refreshTree())));
@@ -428,10 +475,7 @@ function openMenu(name: string) {
     item("Scheduled backups…", () => void toolsMod().then((m) => m.scheduleDialog(state.connections, state.currentDb)));
     item("Preferences…", () => void prefsMod().then((m) => m.preferencesDialog()));
   } else if (name === "Window") {
-    item("New query tab", () => {
-      editor.addTab(`Query ${editor.tabsList().length + 1}`);
-      renderQueryTabs();
-    });
+    item("New query tab", () => newQueryTab());
   } else {
     item("About SQLsan", () => about());
   }
@@ -458,7 +502,12 @@ async function refreshConnections() {
     (c) => connectionDialog(c, refreshConnections),
     async (c) => {
       if (!(await confirmDialog("Delete connection", `Delete connection "${c.name}"?`, true))) return;
-      await api.deleteConnection(c.id);
+      try {
+        await api.deleteConnection(c.id);
+      } catch (e) {
+        errorModal("Failed to delete connection", e);
+        return;
+      }
       toast("Connection deleted.");
       refreshConnections();
     },
@@ -473,6 +522,7 @@ async function connect(id: string) {
     state.server = res.server.version;
     const cfg = state.connections.find((c) => c.id === id);
     state.readOnly = cfg?.read_only ?? false;
+    state.editAllowed = true;
     state.connectionId = id;
     state.connectionName = cfg?.name ?? "connection";
     state.connected = true;
@@ -482,12 +532,13 @@ async function connect(id: string) {
       (d) => !["information_schema", "performance_schema", "mysql", "sys"].includes(d.name),
     );
     state.currentDb = firstUser?.name ?? res.databases[0]?.name ?? "";
+    state.currentTable = "";
     dbCombo.value = state.currentDb;
-    refreshTree();
+    refreshTree(filterInput.value);
     renderConnTabs();
     updateTitle();
     setStatus(`Connected to ${res.server.version}`);
-    if (!editor.activeTab()) editor.addTab("Query 1");
+    ensureEditorTab(editor);
     syncReadOnlyCombo();
     renderQueryTabs();
     renderResultTabs();
@@ -497,13 +548,41 @@ async function connect(id: string) {
   }
 }
 
+/// UI-22: disconnect membersihkan pohon, kombo database, dan grid sekaligus.
+async function disconnect() {
+  try {
+    if (inTauri()) await api.disconnect();
+  } catch (e) {
+    errorModal("Disconnect failed", e);
+  }
+  state.connected = false;
+  state.databases = [];
+  state.currentDb = "";
+  state.currentTable = "";
+  state.readOnly = false;
+  state.editAllowed = true;
+  state.connectionId = "";
+  state.connectionName = "";
+  state.server = "";
+  tree.innerHTML = "";
+  dbCombo.innerHTML = "";
+  grid.clear();
+  syncDeleteButton();
+  syncReadOnlyCombo();
+  statusRows.textContent = "0 row(s)";
+  renderConnTabs();
+  updateTitle();
+  await refreshConnections();
+  setStatus("Disconnected.");
+}
+
 async function refreshDatabases() {
   try {
     state.databases = await api.listDatabases();
     dbCombo.innerHTML = "";
     for (const d of state.databases) dbCombo.append(el("option", { value: d.name, text: d.name }) as HTMLOptionElement);
     dbCombo.value = state.currentDb;
-    refreshTree();
+    refreshTree(filterInput.value);
   } catch (e) {
     errorModal("Failed to load databases", e);
   }
@@ -533,6 +612,15 @@ function completions(): string[] {
   return [...names].sort();
 }
 
+/// UI-13: filter pohon menyembunyikan seluruh grup database, bukan hanya judulnya.
+function applyTreeFilter(filter: string) {
+  const q = filter.trim().toLowerCase();
+  for (const group of Array.from(tree.querySelectorAll<HTMLElement>(".tree-db"))) {
+    const label = (group.querySelector(".tree-row.db")?.textContent ?? "").toLowerCase();
+    group.style.display = !q || label.includes(q) ? "" : "none";
+  }
+}
+
 function refreshTree(filter = "") {
   renderTree(tree, state.databases.map((d) => d.name), {
     openTable: (db, table) => void openTable(db, table),
@@ -541,13 +629,7 @@ function refreshTree(filter = "") {
     exportTable: (db, table) => void exportTable(db, table),
     importCsv: (db, table) => void backupMod().then((m) => m.importCsvDialog(state.databases, db, table)),
   });
-  if (filter.trim()) {
-    const q = filter.toLowerCase();
-    for (const row of Array.from(tree.querySelectorAll(".tree-row.db"))) {
-      const name = (row.textContent ?? "").toLowerCase();
-      (row as HTMLElement).style.display = name.includes(q) ? "flex" : "none";
-    }
-  }
+  applyTreeFilter(filter);
 }
 
 async function openTable(db: string, table: string) {
@@ -555,9 +637,16 @@ async function openTable(db: string, table: string) {
   state.currentTable = table;
   dbCombo.value = db;
   updateTitle();
-  editor.addTab(table, `SELECT * FROM \`${db}\`.\`${table}\` LIMIT 200;`);
+  const sql = `SELECT * FROM \`${db}\`.\`${table}\` LIMIT 200;`;
+  const existing = editor.tabsList().find((t) => t.title === table);
+  if (existing) {
+    editor.activate(existing.id);
+    editor.setSql(sql);
+  } else {
+    editor.addTab(table, sql);
+  }
   renderQueryTabs();
-  await runSql(`SELECT * FROM \`${db}\`.\`${table}\` LIMIT 200;`, db, table);
+  await runSql(sql, db, table);
 }
 
 /// Log sesi: perintah yang dijalankan dan hasilnya, diambil dari riwayat per koneksi.
@@ -598,9 +687,11 @@ async function runSql(sql: string, db?: string, table?: string) {
     if (!(await confirmDialog("Confirm destructive statement", reasons.join("\n") + "\n\n" + sql, true))) return;
   }
   const targetDb = db ?? state.currentDb;
-  // BLOCKER: jangan memakai tabel yang kebetulan dipilih di pohon. Edit baris hanya
-  // boleh aktif kalau grid dibuka lewat openTable(db, table) untuk tabel itu.
+  // BLOCKER: jangan memakai tabel yang kebetulan dipilih di pohon. Tabel untuk edit
+  // baris diambil grid dari metadata kolom hasil; di sini hanya menandai tabel yang
+  // memang dibuka lewat openTable(db, table).
   const targetTable = table ?? "";
+  if (targetTable) state.currentTable = targetTable;
   const started = performance.now();
   try {
     // SQL-09: lebih dari satu pernyataan dijalankan berurutan lewat run_script;
@@ -609,15 +700,9 @@ async function runSql(sql: string, db?: string, table?: string) {
       const results = await api.runScript(sql, reasons.length > 0);
       const last = results[results.length - 1];
       if (last) {
-        grid.setHandlers({
-          onPage: (p) => void runCurrent(false, p),
-          getEditable: () => false,
-          database: targetDb,
-          table: "",
-          keyColumns: [],
-        });
         grid.setPage(1);
         grid.setResult(last);
+        syncDeleteButton();
       }
       toast(`${results.length} statements executed.`);
       setStatus(`${results.length} statements executed.`);
@@ -625,22 +710,15 @@ async function runSql(sql: string, db?: string, table?: string) {
       return;
     }
     const rs = await api.runQuery(sql, 1, grid.getPageSize(), 20000, reasons.length > 0, editor.activeTab()?.id);
-    const keys = targetTable && targetDb ? await api.keyColumns(targetDb, targetTable) : [];
-    grid.setHandlers({
-      onPage: (p) => void runCurrent(false, p),
-      getEditable: () => !state.readOnly,
-      database: targetDb,
-      table: targetTable,
-      keyColumns: keys,
-    });
     grid.setPage(1);
     grid.setResult(rs);
+    syncDeleteButton();
     firstRow.value = "1";
     addEntry(state.connectionId || "no-connection", { sql, at: Date.now(), ok: true, ms: rs.elapsed_ms });
     const total = performance.now() - started;
     statusExec.textContent = `Exec: ${(rs.elapsed_ms / 1000).toFixed(3)} sec`;
     statusTotal.textContent = `Total: ${(total / 1000).toFixed(3)} sec`;
-    statusRows.textContent = `${rs.rows.length} row(s)${rs.truncated ? " (dipotong)" : ""}`;
+    statusRows.textContent = `${rs.rows.length} row(s)${rs.truncated ? " (truncated)" : ""}`;
     setStatus("Query batch completed successfully");
     renderResultTabs();
   } catch (e) {
@@ -661,6 +739,7 @@ async function runCurrent(resetPage: boolean, page?: number) {
       const rs = await api.runQuery(executed, page, grid.getPageSize(), 20000, false, editor.activeTab()?.id);
       grid.setPage(page);
       grid.setResult(rs);
+      syncDeleteButton();
       firstRow.value = String(page);
       setStatus(`page ${page} · ${rs.rows.length} rows`);
     } catch (e) {
@@ -682,7 +761,7 @@ async function exportTable(db: string, table: string) {
 async function exportCurrent() {
   const sql = grid.currentSql() || editor.activeSql();
   if (!sql.trim()) return toast("No results to export.", "err");
-  const fmt = el("select") as HTMLSelectElement;
+  const fmt = el("select", { "aria-label": "Export format" }) as HTMLSelectElement;
   for (const [v, l] of [
     ["csv", "CSV"],
     ["json", "JSON"],
@@ -707,8 +786,8 @@ async function exportCurrent() {
           if (!path) return;
           const opts = {
             format: fmt.value as "csv" | "json" | "sql_insert",
-            database: grid.currentDatabase(),
-            table: grid.currentTable(),
+            database: grid.currentDatabase() || state.currentDb,
+            table: grid.currentTable() || state.currentTable,
             sql,
             csv_header: true,
             batch_rows: 200,
@@ -718,7 +797,7 @@ async function exportCurrent() {
             try {
               st = await api.exportQuery(path, opts, false);
             } catch (e) {
-              if (!String(e).includes("already exists")) throw e;
+              if (!describeError(e).includes("already exists")) throw e;
               if (!(await confirmDialog("File already exists", `Overwrite ${path}?`, true))) return;
               st = await api.exportQuery(path, opts, true);
             }
@@ -739,7 +818,7 @@ function historyDialog() {
   if (!entries.length) host.append(el("p", { class: "hint", text: "No history for this connection yet." }));
   for (const e of entries) {
     const r = el("div", { class: "drow" });
-    const btn = el("button", { text: new Date(e.at).toLocaleString("id-ID") });
+    const btn = el("button", { type: "button", text: new Date(e.at).toLocaleString() });
     btn.onclick = () => {
       editor.setSql(e.sql);
       toast("SQL inserted into the active tab.");
@@ -771,7 +850,7 @@ function historyDialog() {
 }
 
 async function about() {
-  let info = { version: "-", os: "-", data_dir: "-", config_path: "-" };
+  let info = { version: appVersion || "-", os: "-", data_dir: "-", config_path: "-" };
   try {
     info = await api.appInfo();
     appVersion = info.version;
@@ -795,18 +874,28 @@ async function about() {
   });
 }
 
-document.addEventListener("selectionchange", () => {
-  const sel = window.getSelection();
-  if (!sel || !sel.anchorNode) return;
-  const hostEl = (sel.anchorNode.nodeType === 1 ? (sel.anchorNode as HTMLElement) : sel.anchorNode.parentElement)?.closest(
-    ".cm-content",
-  );
-  if (!hostEl) return;
-  const text = hostEl.textContent ?? "";
-  const before = text.slice(0, sel.anchorOffset);
-  const line = before.split("\n").length;
-  const col = sel.anchorOffset - before.lastIndexOf("\n");
-  statusCursor.textContent = `Ln ${line}, Col ${col}`;
+// UI-12: splitter benar-benar bisa ditarik untuk mengubah tinggi panel hasil.
+let draggingSplit = false;
+splitter.addEventListener("pointerdown", (ev) => {
+  draggingSplit = true;
+  splitter.classList.add("dragging");
+  try {
+    splitter.setPointerCapture((ev as PointerEvent).pointerId);
+  } catch {
+    /* pointer capture tidak wajib */
+  }
+  ev.preventDefault();
+});
+window.addEventListener("pointermove", (ev) => {
+  if (!draggingSplit) return;
+  const rect = split.getBoundingClientRect();
+  const height = Math.min(rect.height - 90, Math.max(90, rect.bottom - ev.clientY));
+  bottomPane.style.height = `${height}px`;
+});
+window.addEventListener("pointerup", () => {
+  if (!draggingSplit) return;
+  draggingSplit = false;
+  splitter.classList.remove("dragging");
 });
 
 window.addEventListener("keydown", (ev) => {
@@ -814,7 +903,12 @@ window.addEventListener("keydown", (ev) => {
     ev.preventDefault();
     void runCurrent(true);
   }
-  if (ev.key === "Delete" && document.activeElement?.classList.contains("grid-cell")) void grid.deleteSelected();
+  // UI-13: pintasan filter pohon (dulu hanya tertulis di placeholder).
+  if (ev.ctrlKey && ev.shiftKey && ev.key.toLowerCase() === "b") {
+    ev.preventDefault();
+    filterInput.focus();
+    filterInput.select();
+  }
 });
 
 editor.setCompletions(completions);
@@ -836,5 +930,7 @@ if (inTauri()) {
 renderConnTabs();
 renderResultTabs();
 renderQueryTabs();
+syncReadOnlyCombo();
+syncDeleteButton();
 updateTitle();
 setStatus(inTauri() ? "Ready. Choose a connection to start." : "Preview mode without backend.");
