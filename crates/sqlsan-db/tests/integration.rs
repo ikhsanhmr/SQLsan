@@ -1363,8 +1363,8 @@ async fn explain_menolak_dml_dan_multi_pernyataan() {
             || m2.contains("read statement"),
         "pesan: {err2}"
     );
-    // SELECT sah tetap bisa
-    explain::explain(&c.s, "SELECT * FROM `barang`")
+    // SELECT sah tetap bisa (tabel dikualifikasi penuh)
+    explain::explain(&c.s, &format!("SELECT * FROM `{}`.`barang`", c.db))
         .await
         .unwrap();
 }
