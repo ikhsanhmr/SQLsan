@@ -138,11 +138,19 @@ Batasan versi 0.1:
 
 Diukur di mesin pengembangan (Linux, 1 vCPU, RAM 2 GB, tanpa mesin Windows):
 
-- `cargo test -p sqlsan-db --lib`: **53 tes lulus**.
-- `cargo test -p sqlsan-db --test integration`: **16 tes lulus** terhadap
-  MySQL 8.0.46 dan MariaDB 10.6.23 (server asli, dijalankan dari paket resmi).
-- Frontend: `tsc --noEmit` bersih, `vitest` **17 tes lulus**,
+- `cargo test -p sqlsan-db --lib`: **127 tes lulus**.
+- `cargo test -p sqlsan-db --test edge_cases`: **6 tes lulus**.
+- `cargo test -p sqlsan-db --test integration`: **54 tes**; semuanya hanya
+  berjalan kalau `SQLSAN_TEST_MYSQL`/`SQLSAN_TEST_MARIADB` diset ke server
+  sungguhan. Tanpa variabel itu tes GAGAL dengan pesan jelas (dulu dilaporkan
+  "lulus dalam 0,00 detik" padahal tidak dijalankan); lihat
+  `docs/build-dependencies.md`.
+- Frontend: `tsc --noEmit` bersih, `vitest` **176 tes lulus** (25 berkas),
   `vite build` menghasilkan JS 448,74 kB (147,30 kB gzip) dan CSS 5,72 kB.
+
+Prasyarat kompilasi per bagian (toolchain, WebKitGTK/GTK untuk crate
+`src-tauri`, service MySQL untuk tes integrasi, dan job CI mana yang
+membuktikannya) ada di `docs/build-dependencies.md`.
 
 Angka yang **harus Anda ukur sendiri di mesin Windows** (tidak bisa diukur di sini):
 

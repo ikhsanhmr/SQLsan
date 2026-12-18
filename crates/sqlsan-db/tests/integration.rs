@@ -3,7 +3,14 @@
 //! Set variabel lingkungan berikut (format: host:port:user:password):
 //!   SQLSAN_TEST_MYSQL="127.0.0.1:3306:sqlsan:sqlsan_pw"
 //!   SQLSAN_TEST_MARIADB="127.0.0.1:3307:sqlsan:sqlsan_pw"
-//! Tes yang servernya tidak diset akan dilewati dengan pesan jelas.
+//!
+//! Kalau variabelnya tidak diset, setiap tes GAGAL dengan pesan yang menjelaskan
+//! bahwa server sungguhan dibutuhkan. Tes yang tidak dijalankan tidak boleh
+//! terlihat seperti tes yang lulus: dulu berkas ini melaporkan "53 lulus dalam
+//! 0,00 detik" padahal tidak ada satu pun yang menyentuh database.
+//! Untuk melewatinya dengan sadar (mesin tanpa MySQL), jalankan dengan
+//! `SQLSAN_ALLOW_SKIP=1`; jalur itu tidak diizinkan di CI dan setiap tes yang
+//! dilewati mencetak satu baris LEWATI (terlihat dengan `-- --nocapture`).
 
 use std::io::Cursor;
 
@@ -29,6 +36,29 @@ fn parse_env(name: &str) -> Option<ConnectionConfig> {
     Some(cfg)
 }
 
+/// Penjaga: melewati tes integrasi tidak boleh terjadi di CI, sekalipun seseorang
+/// menyetel SQLSAN_ALLOW_SKIP=1 di sana. Tes ini ikut dihitung, jadi ia muncul di
+/// daftar hasil bersama tes lain.
+#[test]
+fn melewati_tes_integrasi_tidak_diizinkan_di_ci() {
+    let ci = std::env::var("CI").is_ok() || std::env::var("GITHUB_ACTIONS").is_ok();
+    assert!(
+        !(ci && allow_skip()),
+        "SQLSAN_ALLOW_SKIP=1 tidak boleh dipakai di CI: tes integrasi harus benar-benar \
+         dijalankan terhadap server MySQL/MariaDB di sana"
+    );
+    assert!(
+        !(ci && parse_env("SQLSAN_TEST_MYSQL").is_none()),
+        "{}",
+        missing_server_message("SQLSAN_TEST_MYSQL")
+    );
+    assert!(
+        !(ci && parse_env("SQLSAN_TEST_MARIADB").is_none()),
+        "{}",
+        missing_server_message("SQLSAN_TEST_MARIADB")
+    );
+}
+
 fn password(name: &str) -> String {
     let v = std::env::var(name).unwrap();
     v.trim().split(':').nth(3).unwrap_or("").to_string()
@@ -40,12 +70,31 @@ struct Ctx {
     flavor: String,
 }
 
+/// Apakah tes integrasi boleh dilewati. Hanya lewat persetujuan eksplisit.
+fn allow_skip() -> bool {
+    std::env::var("SQLSAN_ALLOW_SKIP").as_deref() == Ok("1")
+}
+
+/// Pesan yang dipakai saat server tes tidak dikonfigurasi.
+fn missing_server_message(env: &str) -> String {
+    format!(
+        "{env} tidak diset, jadi tes integrasi ini TIDAK dijalankan dan hasilnya tidak \
+         membuktikan apa pun. Set {env} (format host:port:user:password, mis. \
+         \"127.0.0.1:3306:sqlsan:sqlsan_pw\") ke server MySQL/MariaDB sungguhan. Kalau \
+         mesin ini memang tidak punya server, jalankan dengan SQLSAN_ALLOW_SKIP=1 dan \
+         baca hasilnya sebagai \"dilewati\", bukan \"lulus\"."
+    )
+}
+
 async fn setup(env: &str, tag: &str) -> Option<Ctx> {
     let cfg = match parse_env(env) {
         Some(c) => c,
         None => {
-            eprintln!("LEWATI: {} tidak diset", env);
-            return None;
+            if allow_skip() {
+                eprintln!("LEWATI (SQLSAN_ALLOW_SKIP=1): {} tidak diset", env);
+                return None;
+            }
+            panic!("{}", missing_server_message(env));
         }
     };
     let pw = password(env);
