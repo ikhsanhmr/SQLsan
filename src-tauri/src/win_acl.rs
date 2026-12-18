@@ -1,55 +1,96 @@
 //! Siapa yang boleh membaca berkas sandi (Windows).
 //!
 //! Pendekatannya DAFTAR-PUTIH, bukan daftar-hitam: setiap ACE yang mengizinkan
-//! harus terbukti milik pemilik berkas, pengguna saat ini, SYSTEM, atau
-//! Administrators. Apa pun selain itu memicu peringatan, termasuk SID grup
-//! domain yang berbeda di setiap domain, dan ACE yang bentuknya tidak dikenali.
-//! Daftar-hitam tidak pernah bisa dilengkapi, jadi arahnya dibalik.
+//! harus terbukti milik pengguna saat ini, SYSTEM, atau Administrators. Pemilik
+//! berkas TIDAK dipercaya otomatis: pemilik selalu punya hak baca dan ubah-izin
+//! secara implisit, jadi berkas yang dibuat akun lain (mis. di folder yang bisa
+//! ditulis bersama) harus jadi temuan, bukan dianggap aman.
 //!
 //! Security descriptor dibaca lewat API Windows lalu diubah menjadi SDDL, karena
 //! SDDL memakai SID, bukan nama grup yang dilokalkan.
 //!
-//! Tiga keadaan dibedakan dengan sengaja:
-//! - semua ACE allow terbukti aman -> tanpa peringatan,
-//! - ada ACE di luar himpunan aman, atau ada ACE yang tidak dikenali -> peringatan
-//!   yang menyebut SID (dan namanya bila bisa dicari),
-//! - pemeriksaan gagal -> peringatan bahwa izin tidak bisa dipastikan.
-//! Keadaan aman tidak pernah disimpulkan dari pemeriksaan yang gagal.
+//! Keadaan yang dibedakan dengan sengaja:
+//! - semua ACE allow terbukti aman, pemilik adalah pengguna/SYSTEM/Administrators,
+//!   dan DACL-nya terbaca -> tanpa peringatan,
+//! - ada ACE di luar himpunan aman, pemilik akun lain, ACE yang tidak bisa
+//!   dinilai, DACL NULL, atau informasi DACL tidak ada -> peringatan yang menyebut
+//!   sebabnya,
+//! - pemeriksaan gagal (deskripsi keamanan atau SID pengguna tidak terbaca) ->
+//!   peringatan bahwa izin tidak bisa dipastikan.
+//! Keadaan aman tidak pernah disimpulkan dari data yang tidak lengkap.
 
-/// Hasil analisis satu DACL.
+/// Hasil analisis satu security descriptor.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AclReport {
     /// SID yang mengizinkan akses tetapi tidak terbukti aman.
     pub unexpected: Vec<String>,
-    /// Benar bila ada ACE yang bentuknya tidak dikenali (bersyarat, objek, dsb).
+    /// Pemilik berkas bukan pengguna saat ini, SYSTEM, atau Administrators.
+    pub foreign_owner: Option<String>,
+    /// Ada ACE yang bentuknya tidak dikenali (bersyarat, objek, audit).
     pub unknown_ace: bool,
-    /// Benar bila DACL tidak ada sama sekali: semua orang punya akses penuh.
+    /// DACL tidak ada sama sekali: semua orang punya akses penuh.
     pub no_dacl: bool,
+    /// SDDL tidak memuat bagian DACL sama sekali: bukan "aman", tapi tidak diketahui.
+    pub missing_dacl_info: bool,
 }
 
 impl AclReport {
     pub fn is_safe(&self) -> bool {
-        self.unexpected.is_empty() && !self.unknown_ace && !self.no_dacl
+        self.unexpected.is_empty()
+            && self.foreign_owner.is_none()
+            && !self.unknown_ace
+            && !self.no_dacl
+            && !self.missing_dacl_info
     }
 }
 
-/// SID yang selalu aman: SYSTEM dan Administrators (dalam bentuk alias SDDL).
-const SAFE_ALIASES: [&str; 2] = ["SY", "BA"];
+/// SID yang selalu aman: SYSTEM dan Administrators.
+const TRUSTED: [&str; 4] = ["SY", "S-1-5-18", "BA", "S-1-5-32-544"];
 
-fn is_safe_sid(sid: &str, safe_sids: &[String]) -> bool {
-    let sid = sid.trim();
-    SAFE_ALIASES.iter().any(|a| a.eq_ignore_ascii_case(sid))
-        || safe_sids.iter().any(|s| s.eq_ignore_ascii_case(sid))
+/// Nama yang dipakai untuk alias SDDL yang paling sering muncul, supaya pesan
+/// tidak menampilkan kode seperti "WD" atau "BU".
+pub fn alias_name(sid: &str) -> Option<&'static str> {
+    let name = match sid.trim().to_ascii_uppercase().as_str() {
+        "WD" | "S-1-1-0" => "Everyone",
+        "BU" | "S-1-5-32-545" => "Users",
+        "AU" | "S-1-5-11" => "Authenticated Users",
+        "AN" | "S-1-5-7" => "Anonymous logon",
+        "IU" | "S-1-5-4" => "Interactive users",
+        "AC" | "S-1-15-2-1" => "All application packages",
+        "RC" | "S-1-5-12" => "Restricted code",
+        "SY" | "S-1-5-18" => "SYSTEM",
+        "BA" | "S-1-5-32-544" => "Administrators",
+        _ => return None,
+    };
+    Some(name)
 }
 
-/// Analisis SDDL (bagian DACL) terhadap himpunan SID yang dianggap aman
-/// (pemilik berkas dan pengguna saat ini; SYSTEM dan Administrators sudah
-/// ditangani di dalam).
-pub fn analyze(sddl: &str, safe_sids: &[String]) -> AclReport {
+fn is_trusted(sid: &str) -> bool {
+    TRUSTED.iter().any(|t| t.eq_ignore_ascii_case(sid.trim()))
+}
+
+/// Analisis security descriptor. `owner_sid` dan `user_sid` adalah SID dalam
+/// bentuk teks; `user_sid` kosong berarti tidak diketahui (pemanggil seharusnya
+/// sudah gagal lebih dulu, bukan meneruskan string kosong).
+pub fn analyze(sddl: &str, owner_sid: &str, user_sid: &str) -> AclReport {
     let mut report = AclReport::default();
+
+    // Pemilik diperiksa, bukan dipercaya: hanya pengguna sendiri, SYSTEM, atau
+    // Administrators. Pemilik akun lain selalu punya hak baca dan ubah-izin.
+    let owner = owner_sid.trim();
+    let owner_ok = !owner.is_empty()
+        && (is_trusted(owner) || (!user_sid.trim().is_empty() && owner.eq_ignore_ascii_case(user_sid.trim())));
+    if !owner_ok {
+        report.foreign_owner = Some(owner.to_string());
+    }
+
     let dacl = match sddl.find("D:") {
         Some(i) => &sddl[i + 2..],
-        None => "",
+        None => {
+            // Tidak ada bagian DACL: bukan "kosong", tapi tidak diketahui.
+            report.missing_dacl_info = true;
+            return report;
+        }
     };
     if dacl.contains("NO_ACCESS_CONTROL") {
         report.no_dacl = true;
@@ -67,7 +108,7 @@ pub fn analyze(sddl: &str, safe_sids: &[String]) -> AclReport {
             continue;
         }
         // Hanya ACE allow sederhana enam medan yang bisa dinilai. Bentuk lain
-        // (XA/XD bersyarat, OA/OD objek, RA/RU audit) tidak dikenali: pada ACE
+        // (XA/XD bersyarat, OA/OD objek, RA/RU audit) tidak dinilai: pada ACE
         // bersyarat, medan terakhir adalah kondisinya, bukan SID.
         if kind != "A" || parts.len() != 6 {
             report.unknown_ace = true;
@@ -78,11 +119,59 @@ pub fn analyze(sddl: &str, safe_sids: &[String]) -> AclReport {
             report.unknown_ace = true;
             continue;
         }
-        if !is_safe_sid(sid, safe_sids) && !report.unexpected.iter().any(|s| s == sid) {
+        let safe = is_trusted(sid) || (!user_sid.trim().is_empty() && sid.eq_ignore_ascii_case(user_sid.trim()));
+        if !safe && !report.unexpected.iter().any(|s| s == sid) {
             report.unexpected.push(sid.to_string());
         }
     }
     report
+}
+
+/// Teks peringatan untuk satu laporan, atau None bila aman. `name_of` dipakai
+/// untuk mencari nama principal; hasil None berarti hanya SID yang ditampilkan.
+pub fn warning_text(report: &AclReport, name_of: &dyn Fn(&str) -> Option<String>) -> Option<String> {
+    if report.is_safe() {
+        return None;
+    }
+    let label = |sid: &str| match name_of(sid) {
+        Some(n) => format!("{n} ({sid})"),
+        None => sid.to_string(),
+    };
+    if report.no_dacl {
+        return Some(
+            "The password file has no access list at all, so every account can read it. Restrict it to your own account, for example: icacls \"file\" /inheritance:r /grant:r \"%USERNAME%:R\""
+                .to_string(),
+        );
+    }
+    if report.missing_dacl_info {
+        return Some(
+            "SQLsan could not read the access list of the password file, so it cannot confirm who can read it. Make sure only your own account can read it."
+                .to_string(),
+        );
+    }
+    let mut reasons: Vec<String> = Vec::new();
+    if let Some(owner) = &report.foreign_owner {
+        reasons.push(format!(
+            "the file is owned by another account ({}), which can read it and change its permissions",
+            label(owner)
+        ));
+    }
+    if !report.unexpected.is_empty() {
+        let list = report
+            .unexpected
+            .iter()
+            .map(|s| label(s))
+            .collect::<Vec<_>>()
+            .join(", ");
+        reasons.push(format!("it can be read by {list}"));
+    }
+    if report.unknown_ace {
+        reasons.push("it has an access entry SQLsan cannot evaluate (conditional or object ACE)".to_string());
+    }
+    Some(format!(
+        "The password file is not limited to your account: {}. Restrict it, or recreate it in a folder only you can write to, for example: icacls \"file\" /inheritance:r /grant:r \"%USERNAME%:R\"",
+        reasons.join("; ")
+    ))
 }
 
 /// Pemeriksaan izin satu berkas. Di luar Windows hasilnya selalu galat, supaya
@@ -90,12 +179,10 @@ pub fn analyze(sddl: &str, safe_sids: &[String]) -> AclReport {
 #[cfg(windows)]
 pub fn check(path: &str) -> Result<AclReport, String> {
     let (sddl, owner_sid) = read_security(path)?;
-    let user_sid = current_user_sid().unwrap_or_default();
-    let mut safe = vec![owner_sid];
-    if !user_sid.is_empty() {
-        safe.push(user_sid);
-    }
-    Ok(analyze(&sddl, &safe))
+    // Kegagalan membaca SID pengguna tidak boleh disamarkan: hasilnya Err, dan
+    // pemanggil melaporkan "izin tidak bisa dipastikan".
+    let user_sid = current_user_sid()?;
+    Ok(analyze(&sddl, &owner_sid, &user_sid))
 }
 
 #[cfg(not(windows))]
@@ -103,9 +190,13 @@ pub fn check(_path: &str) -> Result<AclReport, String> {
     Err("permission checks are only implemented on Windows".to_string())
 }
 
-/// Nama principal untuk sebuah SID, bila bisa dicari. Dipakai hanya untuk pesan.
+/// Nama principal untuk sebuah SID, bila bisa dicari. Alias SDDL yang umum
+/// ditangani lebih dulu, karena LookupAccountSidW hanya menerima SID lengkap.
 #[cfg(windows)]
 pub fn sid_name(sid: &str) -> Option<String> {
+    if let Some(name) = alias_name(sid) {
+        return Some(name.to_string());
+    }
     use windows::core::{PCWSTR, PWSTR};
     use windows::Win32::Security::Authorization::ConvertStringSidToSidW;
     use windows::Win32::Security::{LookupAccountSidW, PSID, SID_NAME_USE};
@@ -147,8 +238,8 @@ pub fn sid_name(sid: &str) -> Option<String> {
 }
 
 #[cfg(not(windows))]
-pub fn sid_name(_sid: &str) -> Option<String> {
-    None
+pub fn sid_name(sid: &str) -> Option<String> {
+    alias_name(sid).map(|s| s.to_string())
 }
 
 /// SDDL (pemilik + DACL) dan SID pemilik berkas.
@@ -230,22 +321,21 @@ fn current_user_sid() -> Result<String, String> {
     use windows::core::PWSTR;
     use windows::Win32::Foundation::{CloseHandle, HANDLE};
     use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
-    use windows::Win32::Security::{
-        GetTokenInformation, TokenUser, TOKEN_QUERY, TOKEN_USER,
-    };
+    use windows::Win32::Security::{GetTokenInformation, TokenUser, TOKEN_QUERY, TOKEN_USER};
     use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
     let mut token = HANDLE::default();
     unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) }
         .map_err(|e| e.to_string())?;
-    let mut buf = [0u8; 256];
+    // Buffer harus selaras untuk TOKEN_USER (pointer + u32): pakai u64, bukan u8.
+    let mut buf = [0u64; 32];
     let mut needed: u32 = 0;
     let res = unsafe {
         GetTokenInformation(
             token,
             TokenUser,
             Some(buf.as_mut_ptr() as *mut core::ffi::c_void),
-            buf.len() as u32,
+            (buf.len() * std::mem::size_of::<u64>()) as u32,
             &mut needed,
         )
     };
@@ -272,88 +362,143 @@ fn current_user_sid() -> Result<String, String> {
 mod tests {
     use super::*;
 
-    // Pemilik dan pengguna saat ini pada pengujian ini.
-    fn safe() -> Vec<String> {
-        vec!["S-1-5-21-1-2-3-1001".to_string()]
+    const ME: &str = "S-1-5-21-1-2-3-1001";
+    const OTHER: &str = "S-1-5-21-9-9-9-1002";
+
+    fn no_names(_sid: &str) -> Option<String> {
+        None
     }
 
     #[test]
     fn acl_tertutup_tanpa_peringatan() {
-        // pemilik + SYSTEM + Administrators
-        let sddl = "O:S-1-5-21-1-2-3-1001D:PAI(A;;FA;;;SY)(A;;FA;;;BA)(A;;FR;;;S-1-5-21-1-2-3-1001)";
-        let r = analyze(sddl, &safe());
+        let sddl = format!("O:{ME}D:PAI(A;;FA;;;SY)(A;;FA;;;BA)(A;;FR;;;{ME})");
+        let r = analyze(&sddl, ME, ME);
         assert!(r.is_safe(), "{r:?}");
+        assert!(warning_text(&r, &no_names).is_none());
+    }
+
+    #[test]
+    fn pemilik_akun_lain_adalah_temuan() {
+        // P1-1: pemilik TIDAK dipercaya otomatis. Berkas yang dibuat akun lain
+        // (dengan dirinya sebagai pemilik) tidak boleh dianggap aman.
+        let sddl = format!("O:{OTHER}D:PAI(A;;FA;;;SY)(A;;FA;;;BA)(A;;FR;;;{ME})");
+        let r = analyze(&sddl, OTHER, ME);
+        assert_eq!(r.foreign_owner.as_deref(), Some(OTHER));
+        assert!(!r.is_safe());
+        let msg = warning_text(&r, &no_names).unwrap();
+        assert!(msg.contains("owned by another account"), "{msg}");
+        assert!(msg.contains(OTHER), "{msg}");
+    }
+
+    #[test]
+    fn pemilik_system_atau_administrators_aman() {
+        for owner in ["SY", "BA", "S-1-5-18", "S-1-5-32-544"] {
+            let sddl = format!("O:{owner}D:PAI(A;;FA;;;SY)(A;;FA;;;BA)(A;;FR;;;{ME})");
+            let r = analyze(&sddl, owner, ME);
+            assert!(r.is_safe(), "pemilik {owner}: {r:?}");
+        }
+    }
+
+    #[test]
+    fn sddl_tanpa_bagian_dacl_tidak_dianggap_aman() {
+        // P1-2: "tidak ada informasi DACL" bukan "DACL kosong".
+        let sddl = format!("O:{ME}");
+        let r = analyze(&sddl, ME, ME);
+        assert!(r.missing_dacl_info);
+        assert!(!r.is_safe());
+        let msg = warning_text(&r, &no_names).unwrap();
+        assert!(msg.contains("could not read the access list"), "{msg}");
+    }
+
+    #[test]
+    fn dacl_kosong_tanpa_ace_tetap_aman() {
+        let sddl = format!("O:{ME}D:");
+        let r = analyze(&sddl, ME, ME);
+        assert!(r.is_safe(), "{r:?}");
+        let sddl2 = format!("O:{ME}D:AI");
+        assert!(analyze(&sddl2, ME, ME).is_safe());
     }
 
     #[test]
     fn grup_domain_selalu_di_luar_himpunan_aman() {
-        // Domain Users: SID berbeda di setiap domain, jadi tidak boleh lolos
-        let sddl = "D:AI(A;;FR;;;S-1-5-21-9-9-9-513)";
-        let r = analyze(sddl, &safe());
+        let sddl = format!("O:{ME}D:AI(A;;FR;;;S-1-5-21-9-9-9-513)");
+        let r = analyze(&sddl, ME, ME);
         assert_eq!(r.unexpected, vec!["S-1-5-21-9-9-9-513"]);
         assert!(!r.is_safe());
     }
 
     #[test]
     fn principal_bawaan_windows_yang_tidak_aman_dilaporkan() {
-        for sid in [
-            "AN",             // ANONYMOUS LOGON
-            "IU",             // INTERACTIVE
-            "AC",             // ALL APPLICATION PACKAGES
-            "RC",             // RESTRICTED CODE
-            "WD",             // Everyone
-            "BU",             // Users
-            "AU",             // Authenticated Users
-            "S-1-5-7",        // Anonymous
-            "S-1-15-2-1",     // ALL APPLICATION PACKAGES
-        ] {
-            let sddl = format!("D:AI(A;;FR;;;{sid})");
-            let r = analyze(&sddl, &safe());
+        for sid in ["AN", "IU", "AC", "RC", "WD", "BU", "AU", "S-1-5-7", "S-1-15-2-1"] {
+            let sddl = format!("O:{ME}D:AI(A;;FR;;;{sid})");
+            let r = analyze(&sddl, ME, ME);
             assert_eq!(r.unexpected, vec![sid.to_string()], "SID {sid}");
         }
     }
 
     #[test]
     fn ace_bersyarat_dan_objek_dianggap_tidak_dikenal() {
-        // XA: medan terakhir adalah kondisi, bukan SID
-        let xa = "D:AI(XA;;FR;;;S-1-5-21-1-2-3-1001;(Member_of{SID(S-1-1-0)}))";
-        assert!(analyze(xa, &safe()).unknown_ace, "ACE bersyarat harus dianggap tidak dikenal");
-        let oa = "D:AI(OA;;FR;ab721a53-1e2f-11d0-9819-00aa0040529b;;;S-1-5-21-1-2-3-1001)";
-        assert!(analyze(oa, &safe()).unknown_ace, "ACE objek harus dianggap tidak dikenal");
-        let xd = "D:AI(XD;;FR;;;S-1-5-21-1-2-3-1001;(Member_of{SID(S-1-1-0)}))";
-        assert!(analyze(xd, &safe()).unknown_ace);
+        let xa = format!("O:{ME}D:AI(XA;;FR;;;{ME};(Member_of{{SID(S-1-1-0)}}))");
+        assert!(analyze(&xa, ME, ME).unknown_ace);
+        let oa = format!("O:{ME}D:AI(OA;;FR;ab721a53-1e2f-11d0-9819-00aa0040529b;;;{ME})");
+        assert!(analyze(&oa, ME, ME).unknown_ace);
+        let xd = format!("O:{ME}D:AI(XD;;FR;;;{ME};(Member_of{{SID(S-1-1-0)}}))");
+        assert!(analyze(&xd, ME, ME).unknown_ace);
+    }
+
+    #[test]
+    fn hanya_ace_tak_ternilai_punya_pesan_sendiri() {
+        let sddl = format!("O:{ME}D:AI(XA;;FR;;;{ME};(Member_of{{SID(S-1-1-0)}}))");
+        let r = analyze(&sddl, ME, ME);
+        assert!(r.unexpected.is_empty());
+        let msg = warning_text(&r, &no_names).unwrap();
+        assert!(msg.contains("cannot evaluate"), "{msg}");
+        assert!(!msg.contains("can be read by"), "{msg}");
     }
 
     #[test]
     fn deny_tidak_memberi_akses() {
-        let sddl = "D:AI(D;;FR;;;WD)(A;;FA;;;SY)";
-        assert!(analyze(sddl, &safe()).is_safe());
-    }
-
-    #[test]
-    fn dacl_kosong_tanpa_ace_aman() {
-        assert!(analyze("D:", &safe()).is_safe());
-        assert!(analyze("D:AI", &safe()).is_safe());
+        let sddl = format!("O:{ME}D:AI(D;;FR;;;WD)(A;;FA;;;SY)");
+        assert!(analyze(&sddl, ME, ME).is_safe());
     }
 
     #[test]
     fn dacl_null_berarti_semua_orang() {
-        let r = analyze("D:NO_ACCESS_CONTROL", &safe());
+        let sddl = format!("O:{ME}D:NO_ACCESS_CONTROL");
+        let r = analyze(&sddl, ME, ME);
         assert!(r.no_dacl);
         assert!(!r.is_safe());
+        assert!(warning_text(&r, &no_names).unwrap().contains("no access list"));
     }
 
     #[test]
-    fn pemilik_di_luar_himpunan_aman_dilaporkan() {
-        // ACE untuk SID yang bukan pemilik, bukan pengguna, bukan SY/BA
-        let sddl = "D:AI(A;;FA;;;S-1-5-21-7-7-7-1002)";
-        let r = analyze(sddl, &safe());
-        assert_eq!(r.unexpected, vec!["S-1-5-21-7-7-7-1002"]);
+    fn nama_alias_dipakai_untuk_pesan() {
+        assert_eq!(alias_name("WD"), Some("Everyone"));
+        assert_eq!(alias_name("bu"), Some("Users"));
+        assert_eq!(alias_name("AU"), Some("Authenticated Users"));
+        assert_eq!(alias_name("AN"), Some("Anonymous logon"));
+        assert_eq!(alias_name("IU"), Some("Interactive users"));
+        assert_eq!(alias_name("AC"), Some("All application packages"));
+        assert_eq!(alias_name("RC"), Some("Restricted code"));
+        assert_eq!(alias_name("SY"), Some("SYSTEM"));
+        assert_eq!(alias_name("BA"), Some("Administrators"));
+        assert_eq!(alias_name(OTHER), None);
     }
 
     #[test]
-    fn pemilik_yang_dikenal_diterima() {
-        let sddl = "D:AI(A;;FA;;;S-1-5-21-1-2-3-1001)";
-        assert!(analyze(sddl, &safe()).is_safe());
+    fn pesan_memakai_nama_bila_tersedia() {
+        let sddl = format!("O:{ME}D:AI(A;;FR;;;WD)");
+        let r = analyze(&sddl, ME, ME);
+        let msg = warning_text(&r, &|sid| alias_name(sid).map(|s| s.to_string())).unwrap();
+        assert!(msg.contains("Everyone (WD)"), "{msg}");
+    }
+
+    #[test]
+    fn sid_pengguna_kosong_tidak_membuat_pemilik_dipercaya() {
+        // kalau SID pengguna tidak diketahui, pemilik bukan SYSTEM/BA harus tetap temuan
+        let sddl = format!("O:{ME}D:AI(A;;FA;;;SY)");
+        let r = analyze(&sddl, ME, "");
+        assert_eq!(r.foreign_owner.as_deref(), Some(ME));
+        assert!(!r.is_safe());
     }
 }

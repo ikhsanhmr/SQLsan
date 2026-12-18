@@ -220,29 +220,7 @@ pub fn report_error(msg: &str) -> i32 {
 #[cfg(windows)]
 fn acl_warning_for(path: &str) -> Option<String> {
     match crate::win_acl::check(path) {
-        Ok(report) if report.is_safe() => None,
-        Ok(report) => {
-            if report.no_dacl {
-                return Some(
-                    "The password file has no access list at all, so every account can read it. Restrict it to your own account, for example: icacls \"file\" /inheritance:r /grant:r \"%USERNAME%:R\""
-                        .to_string(),
-                );
-            }
-            let mut parts: Vec<String> = Vec::new();
-            for sid in &report.unexpected {
-                match crate::win_acl::sid_name(sid) {
-                    Some(name) => parts.push(format!("{name} ({sid})")),
-                    None => parts.push(sid.clone()),
-                }
-            }
-            if report.unknown_ace {
-                parts.push("an access entry SQLsan could not evaluate (conditional or object ACE)".to_string());
-            }
-            Some(format!(
-                "The password file can be read by accounts other than you, SYSTEM, and Administrators: {}. Restrict it to your own account, for example: icacls \"file\" /inheritance:r /grant:r \"%USERNAME%:R\"",
-                parts.join(", ")
-            ))
-        }
+        Ok(report) => crate::win_acl::warning_text(&report, &|sid| crate::win_acl::sid_name(sid)),
         Err(e) => Some(format!(
             "SQLsan could not check who can read the password file ({e}). Make sure only your own account can read it."
         )),
