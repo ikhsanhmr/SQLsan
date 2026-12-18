@@ -61,3 +61,14 @@ describe("satu aksi utama per dialog", () => {
     expect([...document.querySelectorAll(".modal-foot button.primary")].map((b) => b.textContent)).toEqual(["Save"]);
   });
 });
+
+describe("cincin fokus", () => {
+  it("semua kontrol yang bisa difokus memakai satu aturan cincin fokus", () => {
+    const rule = css.match(/button:focus-visible[\s\S]*?\{[^}]*\}/);
+    expect(rule, "aturan fokus global harus ada").toBeTruthy();
+    expect(rule![0]).toContain("var(--focus-ring)");
+    expect(rule![0]).toMatch(/outline:\s*2px solid/);
+    // Bawaan peramban (auto 1px) hanya 1.15:1 di tema gelap.
+    expect(rule![0]).not.toContain("auto");
+  });
+});

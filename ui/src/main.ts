@@ -6,7 +6,7 @@ import { api, inTauri, type ColumnInfo, type ConnectionConfig, type DatabaseInfo
 import appIcon from "./assets/app-icon.png";
 import { renderQueryTabStrip } from "./query-tabs";
 import { initTheme } from "./theme";
-import { confirmDialog, describeError, el, errorModal, modal, placeMenu, promptDialog, toast } from "./dialogs";
+import { confirmDialog, describeError, el, errorModal, menuKeyboard, modal, placeMenu, promptDialog, toast } from "./dialogs";
 import { applyDebugBarPref, createDebugBar, setDebugBarMounter } from "./debugbar";
 import { isConnectionLost, setConnectionSettingsHandler, setSessionLogHandler } from "./errors";
 import { loadLayout, saveLayout, type Layout } from "./layout";
@@ -34,12 +34,16 @@ import { largeExportMessage, nullBoxState, planColumns, shouldWarnLargeExport, t
 import { planStartup } from "./startup";
 import { truncationInfo } from "./truncation";
 import { applyReadOnlyCombo, editAllowedFromCombo } from "./readonly-combo";
+import { applyDatabaseSelection } from "./db-combo";
 
 type State = {
   connections: ConnectionConfig[];
   databases: DatabaseInfo[];
   server: string;
   currentDb: string;
+  /** Database yang dipakai sesi server tepat setelah connect (bawaan server).
+   *  Dipakai saat USE gagal: kombo kembali ke sini, bukan ke nilai kosong. */
+  sessionDb: string;
   currentTable: string;
   readOnly: boolean;
   /** Pilihan pengguna pada kombo Read-Only/Editable; koneksi read-only selalu menang. */
@@ -54,6 +58,7 @@ const state: State = {
   databases: [],
   server: "",
   currentDb: "",
+  sessionDb: "",
   currentTable: "",
   readOnly: false,
   editAllowed: true,
@@ -203,7 +208,7 @@ async function switchDatabase(next: string, previous: string): Promise<boolean> 
     return true;
   } catch (e) {
     state.currentDb = previous;
-    dbCombo.value = previous;
+    applyDatabaseSelection(dbCombo, previous);
     state.currentTable = "";
     refreshTree(filterInput.value);
     updateTitle();
@@ -546,7 +551,7 @@ let appVersion = "";
 function updateTitle() {
   const cfg = state.connections.find((c) => c.id === state.connectionId);
   const who = state.connected
-    ? `${state.currentDb || state.connectionName} · ${cfg?.user ?? ""}@${cfg?.host ?? ""}:${cfg?.port ?? ""}`
+    ? `${state.currentDb || "(server default)"} · ${cfg?.user ?? ""}@${cfg?.host ?? ""}:${cfg?.port ?? ""}`
     : "not connected";
   const ver = appVersion ? ` ${appVersion}` : "";
   titleText.textContent = `SQLsan${ver} · ${who}`;
@@ -679,6 +684,11 @@ function openMenu(name: string) {
   const item = (label: string, fn: () => void) => {
     const b = el("button", { type: "button", role: "menuitem", text: label });
     b.onclick = () => {
+      // Fokus kembali ke pembuka SEBELUM aksi berjalan: kalau aksi membuka
+      // dialog, dialog mencatat pembuka menu sebagai pemilik fokus, sehingga
+      // Escape mengembalikan fokus ke tombol menu - bukan ke item menu yang
+      // sudah dihapus.
+      document.querySelector<HTMLElement>(`.menubar button:nth-child(${idx})`)?.focus();
       menu.remove();
       fn();
     };
@@ -723,10 +733,14 @@ function openMenu(name: string) {
     item("About SQLsan", () => about());
   }
   placeMenu(menu, atX, atY);
+  const opener = document.querySelector<HTMLElement>(`.menubar button:nth-child(${idx})`);
   const close = () => {
     menu.remove();
     document.removeEventListener("click", close);
   };
+  // Menu harus bisa dipakai tanpa tetikus: fokus masuk ke item pertama, panah
+  // berpindah item, Escape menutup dan mengembalikan fokus ke tombol menu.
+  menuKeyboard(menu, opener, close);
   setTimeout(() => document.addEventListener("click", close), 0);
 }
 
@@ -811,7 +825,10 @@ function applyConnected(
     res.databases[0]?.name ||
     "";
   state.currentTable = "";
-  dbCombo.value = state.currentDb;
+  // Sesi baru dimulai di database bawaan koneksi. Kalau USE ke database pilihan
+  // gagal, inilah keadaan yang benar: kombo kembali ke sini, bukan ke nilai kosong.
+  state.sessionDb = cfg?.default_database ?? "";
+  applyDatabaseSelection(dbCombo, state.currentDb);
   refreshTree(filterInput.value);
   renderConnTabs();
   updateTitle();
@@ -881,7 +898,7 @@ async function connect(id: string, opts: { quiet?: boolean; keepDatabase?: boole
     if (previousDb && previousDb === state.currentDb && inTauri()) {
       // Sambung ulang: sesi baru harus memakai database yang sama seperti tadi.
       // Gagal di sini bukan diam-diam: sesi baru mulai di skema default server.
-      void switchDatabase(state.currentDb, "");
+      void switchDatabase(state.currentDb, state.sessionDb);
     }
     return true;
   } catch (e) {
@@ -1447,6 +1464,7 @@ function openCopyMenu(anchor: HTMLElement) {
     menu.remove();
     document.removeEventListener("click", close);
   };
+  menuKeyboard(menu, anchor, close);
   setTimeout(() => document.addEventListener("click", close), 0);
 }
 
@@ -1774,7 +1792,7 @@ function restoreLayout(layout: Layout) {
   if (layout.database && state.databases.some((d) => d.name === layout.database)) {
     state.currentDb = layout.database;
     dbCombo.value = layout.database;
-    if (inTauri()) void switchDatabase(layout.database, "");
+    if (inTauri()) void switchDatabase(layout.database, state.sessionDb);
   }
   if (layout.tabs.length) {
     for (const t of [...editor.tabsList()]) editor.closeTab(t.id);
