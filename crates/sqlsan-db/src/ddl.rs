@@ -198,7 +198,148 @@ pub fn fk_clause(f: &FkDef) -> String {
     s
 }
 
+/// Whitelist nilai yang ditempel mentah ke DDL. Dialog konfirmasi bukan pengganti
+/// validasi: tanpa ini, "INT); DROP TABLE x; --" di kolom tipe akan dieksekusi.
+fn valid_ident(v: &str) -> bool {
+    !v.is_empty() && v.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+fn valid_data_type(v: &str) -> bool {
+    if v.is_empty() || v.len() > 64 {
+        return false;
+    }
+    let mut body = v.trim().to_string();
+    for suffix in [" UNSIGNED ZEROFILL", " UNSIGNED", " ZEROFILL"] {
+        if body.to_uppercase().ends_with(suffix) {
+            let cut = body.len() - suffix.len();
+            body = body[..cut].trim().to_string();
+            break;
+        }
+    }
+    let (name, args) = match body.find('(') {
+        Some(i) => {
+            if !body.ends_with(')') {
+                return false;
+            }
+            (
+                body[..i].trim().to_string(),
+                Some(body[i + 1..body.len() - 1].to_string()),
+            )
+        }
+        None => (body.trim().to_string(), None),
+    };
+    if !valid_ident(&name) {
+        return false;
+    }
+    if let Some(a) = args {
+        if a.is_empty()
+            || !a
+                .chars()
+                .all(|c| c.is_ascii_digit() || c == ',' || c == ' ')
+        {
+            return false;
+        }
+    }
+    true
+}
+
+fn valid_default(v: &str) -> bool {
+    let t = v.trim();
+    let upper = t.to_uppercase();
+    // Nilai biasa akan DIKUTIP oleh column_sql (quote_string), jadi aman.
+    let raw_candidate =
+        upper == "NULL" || upper == "CURRENT_DATE" || upper.starts_with("CURRENT_TIMESTAMP");
+    if !raw_candidate {
+        return true;
+    }
+    // Nilai yang ditempel mentah harus cocok pola ketat.
+    if upper == "NULL" || upper == "CURRENT_DATE" || upper == "CURRENT_TIMESTAMP" {
+        return true;
+    }
+    if let Some(rest) = upper.strip_prefix("CURRENT_TIMESTAMP(") {
+        let digits = rest.trim_end_matches(')');
+        return rest.ends_with(')')
+            && !digits.is_empty()
+            && digits.chars().all(|c| c.is_ascii_digit());
+    }
+    false
+}
+
+const FK_ACTIONS: [&str; 5] = [
+    "CASCADE",
+    "SET NULL",
+    "RESTRICT",
+    "NO ACTION",
+    "SET DEFAULT",
+];
+
+/// Validasi seluruh desain sebelum DDL disusun.
+pub fn validate_design(design: &TableDesign) -> DbResult<()> {
+    if !valid_ident(&design.name) {
+        return Err(DbError::Msg(format!(
+            "invalid table name {:?}: letters, digits and underscore only",
+            design.name
+        )));
+    }
+    if !design.engine.is_empty() && !valid_ident(&design.engine) {
+        return Err(DbError::Msg(format!("invalid engine {:?}", design.engine)));
+    }
+    if !design.charset.is_empty() && !valid_ident(&design.charset) {
+        return Err(DbError::Msg(format!(
+            "invalid charset {:?}",
+            design.charset
+        )));
+    }
+    for c in &design.columns {
+        if !valid_ident(&c.name) {
+            return Err(DbError::Msg(format!(
+                "invalid column name {:?}: letters, digits and underscore only",
+                c.name
+            )));
+        }
+        if !valid_data_type(&c.data_type) {
+            return Err(DbError::Msg(format!(
+                "invalid data type {:?} for column {:?}",
+                c.data_type, c.name
+            )));
+        }
+        if let Some(d) = &c.default {
+            if !valid_default(d) {
+                return Err(DbError::Msg(format!(
+                    "invalid default {:?} for column {:?}: use a quoted literal, NULL, or CURRENT_TIMESTAMP[(n)]",
+                    d, c.name
+                )));
+            }
+        }
+        if let Some(cs) = &c.charset {
+            if !cs.is_empty() && !valid_ident(cs) {
+                return Err(DbError::Msg(format!("invalid charset {:?}", cs)));
+            }
+        }
+        if let Some(col) = &c.collation {
+            if !col.is_empty() && !valid_ident(col) {
+                return Err(DbError::Msg(format!("invalid collation {:?}", col)));
+            }
+        }
+    }
+    for fk in &design.foreign_keys {
+        for action in [&fk.on_delete, &fk.on_update] {
+            if action.trim().is_empty() {
+                continue;
+            }
+            if !FK_ACTIONS.contains(&action.trim().to_uppercase().as_str()) {
+                return Err(DbError::Msg(format!(
+                    "invalid foreign key action {:?}: use CASCADE, SET NULL, RESTRICT, NO ACTION or SET DEFAULT",
+                    action
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn create_table_sql(d: &TableDesign) -> DbResult<String> {
+    validate_design(d)?;
     validate_ident(&d.name, "Table name")?;
     if d.columns.is_empty() {
         return Err(DbError::Msg("A table needs at least one column".into()));
@@ -230,6 +371,7 @@ pub fn same_column(a: &ColumnDef, b: &ColumnDef) -> bool {
 
 /// Selisih desain saat ini dengan desain yang diinginkan, sebagai pernyataan ALTER.
 pub fn alter_statements(current: &TableDesign, desired: &TableDesign) -> DbResult<Vec<String>> {
+    validate_design(desired)?;
     let target = qualify(&desired.database, &desired.name);
     let mut clauses: Vec<String> = Vec::new();
 
@@ -564,5 +706,93 @@ mod ddl_release_tests {
         let joined = stmts.join("; ");
         assert!(joined.contains("DROP COLUMN"), "joined: {joined}");
         assert!(joined.contains("ADD COLUMN"), "joined: {joined}");
+    }
+}
+
+#[cfg(test)]
+mod ddl_validation_tests {
+    use super::*;
+
+    fn base() -> TableDesign {
+        TableDesign::blank("toko", "barang")
+    }
+
+    #[test]
+    fn tipe_dengan_injeksi_ditolak() {
+        let mut d = base();
+        d.columns
+            .push(ColumnDef::new("x", "INT); DROP TABLE pelanggan; --"));
+        assert!(validate_design(&d).is_err());
+    }
+
+    #[test]
+    fn tipe_wajar_diterima() {
+        for t in [
+            "INT",
+            "VARCHAR(120)",
+            "DECIMAL(12,2)",
+            "BIGINT UNSIGNED",
+            "TEXT",
+            "DATETIME(3)",
+        ] {
+            let mut d = base();
+            d.columns.push(ColumnDef::new("x", t));
+            assert!(validate_design(&d).is_ok(), "harus diterima: {t}");
+        }
+    }
+
+    #[test]
+    fn engine_dan_charset_divalidasi() {
+        let mut d = base();
+        d.engine = "InnoDB; DROP TABLE x".into();
+        assert!(validate_design(&d).is_err());
+        let mut d2 = base();
+        d2.charset = "utf8mb4'--".into();
+        assert!(validate_design(&d2).is_err());
+        let mut d3 = base();
+        d3.charset = "utf8mb4".into();
+        d3.engine = "InnoDB".into();
+        assert!(validate_design(&d3).is_ok());
+    }
+
+    #[test]
+    fn aksi_foreign_key_dibatasi() {
+        let mut d = base();
+        d.foreign_keys.push(FkDef {
+            name: "fk".into(),
+            columns: vec!["x".into()],
+            ref_table: "lain".into(),
+            ref_columns: vec!["id".into()],
+            on_delete: "CASCADE); DROP TABLE x; --".into(),
+            on_update: "CASCADE".into(),
+        });
+        assert!(validate_design(&d).is_err());
+        d.foreign_keys[0].on_delete = "SET NULL".into();
+        assert!(validate_design(&d).is_ok());
+    }
+
+    #[test]
+    fn default_berbahaya_selalu_dikutip() {
+        // Nilai biasa dikutip oleh column_sql, jadi tidak bisa keluar dari literal.
+        let mut d = base();
+        d.columns.push(ColumnDef::new("x", "VARCHAR(50)"));
+        d.columns.last_mut().unwrap().default = Some("1; DROP TABLE x".into());
+        assert!(validate_design(&d).is_ok());
+        let sql = create_table_sql(&d).unwrap();
+        assert!(sql.contains("DEFAULT '1; DROP TABLE x'"), "sql: {sql}");
+        assert!(
+            !sql.contains("; DROP TABLE x;"),
+            "tidak boleh jadi pernyataan sendiri: {sql}"
+        );
+    }
+
+    #[test]
+    fn default_timestamp_pola_ketat() {
+        let mut d = base();
+        d.columns.push(ColumnDef::new("x", "TIMESTAMP"));
+        d.columns.last_mut().unwrap().default = Some("CURRENT_TIMESTAMP(6)".into());
+        assert!(validate_design(&d).is_ok());
+        d.columns.last_mut().unwrap().default = Some("CURRENT_TIMESTAMP(6); DROP TABLE x".into());
+        assert!(validate_design(&d).is_err());
     }
 }

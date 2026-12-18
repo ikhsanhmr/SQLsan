@@ -1303,3 +1303,86 @@ async fn ganti_database_berlaku_di_semua_koneksi_pool() {
         c.s.exec_admin("DROP DATABASE IF EXISTS sqlsan_use_uji")
             .await;
 }
+
+#[tokio::test]
+async fn koneksi_read_only_menolak_tulisan_di_semua_jalur() {
+    let Some(mut c) = setup("SQLSAN_TEST_MYSQL", "roall").await else {
+        return;
+    };
+    c.s.cfg.read_only = true;
+    // jalur admin
+    let err = admin::set_variable(&c.s, "sql_mode", "ANSI", false)
+        .await
+        .expect_err("SET pada koneksi read-only harus ditolak");
+    assert!(
+        err.to_string().to_lowercase().contains("read-only"),
+        "pesan: {err}"
+    );
+    // jalur KILL
+    let err2 = admin::kill_process(&c.s, 1)
+        .await
+        .expect_err("KILL pada koneksi read-only harus ditolak");
+    assert!(
+        err2.to_string().to_lowercase().contains("read-only"),
+        "pesan: {err2}"
+    );
+    // jalur streaming/ekspor
+    let mut out: Vec<u8> = Vec::new();
+    let opts = export::ExportOptions {
+        format: export::ExportFormat::Csv,
+        database: c.db.clone(),
+        table: "barang".into(),
+        sql: "SELECT 1".into(),
+        csv_header: true,
+        batch_rows: 10,
+    };
+    export::export(&c.s, &opts, &mut out, &mut |_| {})
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn explain_menolak_dml_dan_multi_pernyataan() {
+    let Some(c) = setup("SQLSAN_TEST_MYSQL", "ex38").await else {
+        return;
+    };
+    let err = explain::explain(&c.s, "DELETE FROM `barang` WHERE id = 1")
+        .await
+        .expect_err("EXPLAIN pada DML harus ditolak");
+    assert!(
+        err.to_string().to_lowercase().contains("read statement"),
+        "pesan: {err}"
+    );
+    let err2 = explain::explain(&c.s, "SELECT 1; DROP TABLE `barang`")
+        .await
+        .expect_err("EXPLAIN multi-pernyataan harus ditolak");
+    let m2 = err2.to_string().to_lowercase();
+    assert!(
+        m2.contains("single statement")
+            || m2.contains("confirmation required")
+            || m2.contains("read statement"),
+        "pesan: {err2}"
+    );
+    // SELECT sah tetap bisa
+    explain::explain(&c.s, "SELECT * FROM `barang`")
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn no_backslash_escapes_tidak_merusak_kutip() {
+    let Some(c) = setup("SQLSAN_TEST_MYSQL", "bsesc").await else {
+        return;
+    };
+    // mode sesi dipaksa tanpa NO_BACKSLASH_ESCAPES
+    let rs = query::run(
+        &c.s,
+        "SELECT @@SESSION.sql_mode AS m",
+        &query::QueryOptions::default(),
+        true,
+    )
+    .await
+    .unwrap();
+    let mode = rs.rows[0][0].to_display().to_uppercase();
+    assert!(!mode.contains("NO_BACKSLASH_ESCAPES"), "mode: {mode}");
+}

@@ -111,14 +111,17 @@ pub fn strip_literals(sql: &str) -> String {
                 }
             }
             St::Backtick => {
-                out.push(c);
                 if c == '`' {
                     if i + 1 < b.len() && b[i + 1] == '`' {
-                        out.push(' ');
+                        out.push('`');
+                        out.push('`');
                         i += 1;
                     } else {
                         st = St::Normal;
+                        out.push('`');
                     }
+                } else {
+                    out.push(c);
                 }
             }
             St::Line => {
@@ -347,7 +350,62 @@ pub fn qualify(db: &str, table: &str) -> String {
 ///
 /// Dipakai guard supaya "INTO\nOUTFILE", "INTO  OUTFILE", "INTO\tOUTFILE", dan
 /// "INTO/**/OUTFILE" tidak lolos hanya karena beda spasi.
+/// Apakah ada komentar eksekusi MySQL (`/*!`) DI LUAR literal string?
+pub fn has_executable_comment(sql: &str) -> bool {
+    let b: Vec<char> = sql.chars().collect();
+    let mut i = 0usize;
+    let mut st = St::Normal;
+    while i < b.len() {
+        let c = b[i];
+        match st {
+            St::Normal => {
+                if c == '\'' {
+                    st = St::Single;
+                } else if c == '"' {
+                    st = St::Double;
+                } else if c == '`' {
+                    st = St::Backtick;
+                } else if c == '/' && i + 2 < b.len() && b[i + 1] == '*' && b[i + 2] == '!' {
+                    return true;
+                }
+            }
+            St::Single => {
+                if c == '\\' && i + 1 < b.len() {
+                    i += 1;
+                } else if c == '\'' {
+                    st = St::Normal;
+                }
+            }
+            St::Double => {
+                if c == '\\' && i + 1 < b.len() {
+                    i += 1;
+                } else if c == '"' {
+                    st = St::Normal;
+                }
+            }
+            St::Backtick if c == '`' => {
+                st = St::Normal;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    false
+}
+
 pub fn normalize_for_match(sql: &str) -> String {
+    normalize_impl(sql, true)
+}
+
+/// Sama seperti `normalize_for_match`, tetapi ISI LITERAL STRING DIBUANG.
+/// Dipakai untuk mencocokkan frasa berbahaya tanpa positif palsu pada
+/// "WHERE aksi = 'FOR UPDATE'".
+pub fn normalize_stripping_literals(sql: &str) -> String {
+    normalize_impl(sql, false)
+}
+
+#[allow(clippy::collapsible_match)]
+fn normalize_impl(sql: &str, keep_literals: bool) -> String {
     let b: Vec<char> = sql.chars().collect();
     let mut out = String::with_capacity(sql.len());
     let mut i = 0usize;
@@ -405,7 +463,7 @@ pub fn normalize_for_match(sql: &str) -> String {
                 }
             }
             St::Single => {
-                out.push(c);
+                out.push(if keep_literals { c } else { ' ' });
                 if c == '\\' && i + 1 < b.len() {
                     out.push(b[i + 1]);
                     i += 1;
@@ -414,7 +472,7 @@ pub fn normalize_for_match(sql: &str) -> String {
                 }
             }
             St::Double => {
-                out.push(c);
+                out.push(if keep_literals { c } else { ' ' });
                 if c == '\\' && i + 1 < b.len() {
                     out.push(b[i + 1]);
                     i += 1;
@@ -423,11 +481,13 @@ pub fn normalize_for_match(sql: &str) -> String {
                 }
             }
             St::Backtick => {
-                out.push(c);
+                out.push(if keep_literals { c } else { ' ' });
                 if c == '`' {
                     st = St::Normal;
                 }
+                // (clippy menyarankan menggabungkan; sengaja dipisah agar terbaca)
             }
+            #[allow(clippy::collapsible_match)]
             _ => {}
         }
         i += 1;

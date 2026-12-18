@@ -21,7 +21,8 @@ export async function explainDialog(sql: string) {
       } catch {
         reasons = needsConfirmation(sql);
       }
-      if (mode !== "explain" && reasons.length) {
+      // Konfirmasi berlaku untuk ketiga mode, termasuk EXPLAIN.
+      if (reasons.length) {
         confirmed = await confirmDialog("Confirm destructive statement", reasons.join("\n") + "\n\n" + sql, true);
         if (!confirmed) {
           pre.textContent = "Cancelled.";

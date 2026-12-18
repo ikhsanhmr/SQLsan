@@ -109,6 +109,11 @@ pub async fn process_list(session: &Session) -> DbResult<Vec<ProcessInfo>> {
 /// Menolak membunuh koneksi milik sesi ini sendiri: untuk query yang sedang
 /// berjalan, jalur yang benar adalah pembatalan (Session::cancel), bukan KILL.
 pub async fn kill_process(session: &Session, id: u64) -> DbResult<()> {
+    if session.cfg.read_only {
+        return Err(DbError::Denied(
+            "connection is read-only; KILL is not allowed here".to_string(),
+        ));
+    }
     if let Some(own) = session.current_query() {
         if own == id {
             return Err(DbError::Denied(
@@ -174,6 +179,8 @@ pub async fn set_variable(
     global: bool,
 ) -> DbResult<String> {
     let sql = set_variable_sql(name, value, global)?;
+    // Jalur admin pun harus tunduk pada mode read-only.
+    crate::guard::enforce_read_only(&session.cfg, &sql)?;
     session.exec_admin(&sql).await?;
     Ok(sql)
 }

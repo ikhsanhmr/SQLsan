@@ -76,26 +76,10 @@ impl Session {
             .acquire_timeout(timeout)
             .connect_with(opts.clone())
             .await?;
-        // Database aktif disimpan di sesi; setiap koneksi baru di pool menjalankan
-        // USE, jadi query di tab mana pun mendarat di database yang benar.
         let active_db = Arc::new(Mutex::new(cfg.default_database.clone()));
-        let db_for_conn = active_db.clone();
         let work = MySqlPoolOptions::new()
             .max_connections(4)
             .acquire_timeout(timeout)
-            .after_connect(move |conn, _meta| {
-                let db = db_for_conn.clone();
-                Box::pin(async move {
-                    let name = db.lock().map(|g| g.clone()).unwrap_or_default();
-                    if !name.is_empty() {
-                        let sql = format!("USE {}", crate::sqltext::quote_ident(&name));
-                        sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
-                            .execute(&mut *conn)
-                            .await?;
-                    }
-                    Ok(())
-                })
-            })
             .connect_with(opts)
             .await?;
         let info = read_server_info(&admin, host, port).await?;
@@ -129,17 +113,40 @@ impl Session {
     }
 
     pub async fn admin_conn(&self) -> DbResult<PoolConnection<MySql>> {
-        Ok(self.admin.acquire().await?)
+        let mut conn = self.admin.acquire().await?;
+        self.enforce_read_only_on(&mut conn).await?;
+        Ok(conn)
     }
 
-    pub async fn work_conn(&self) -> DbResult<PoolConnection<MySql>> {
-        let mut conn = self.work.acquire().await?;
+    /// Penegakan read-only di sisi server untuk koneksi apa pun (work, admin,
+    /// maupun koneksi tunggal). Guard di Rust bisa punya celah; server tidak.
+    async fn enforce_read_only_on(&self, conn: &mut sqlx::MySqlConnection) -> DbResult<()> {
+        // #39: pengutipan literal kita memakai asumsi backslash = escape.
+        sqlx::raw_sql(
+            "SET SESSION sql_mode = REPLACE(@@SESSION.sql_mode, 'NO_BACKSLASH_ESCAPES', '')",
+        )
+        .execute(&mut *conn)
+        .await?;
+        // N10: koneksi idle yang dibuat sebelum ganti database tetap harus
+        // memakai database aktif yang sekarang.
+        let db = self.active_db.lock().map(|g| g.clone()).unwrap_or_default();
+        if !db.is_empty() {
+            let sql = format!("USE {}", crate::sqltext::quote_ident(&db));
+            sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+                .execute(&mut *conn)
+                .await?;
+        }
         if self.cfg.read_only {
-            // Penegakan di server: walau guard kita punya celah, server menolak tulisan.
             sqlx::raw_sql("SET SESSION TRANSACTION READ ONLY")
                 .execute(&mut *conn)
                 .await?;
         }
+        Ok(())
+    }
+
+    pub async fn work_conn(&self) -> DbResult<PoolConnection<MySql>> {
+        let mut conn = self.work.acquire().await?;
+        self.enforce_read_only_on(&mut conn).await?;
         Ok(conn)
     }
 
@@ -208,7 +215,8 @@ impl Session {
             self.cfg.port
         };
         let opts = build_options(&self.cfg, &host, port, &self.secret)?;
-        let conn = sqlx::mysql::MySqlConnection::connect_with(&opts).await?;
+        let mut conn = sqlx::mysql::MySqlConnection::connect_with(&opts).await?;
+        self.enforce_read_only_on(&mut conn).await?;
         Ok(conn)
     }
 

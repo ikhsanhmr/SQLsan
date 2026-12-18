@@ -50,7 +50,7 @@ pub fn core_keyword(sql: &str) -> String {
 
 /// Penulisan yang tidak terlihat dari kata kunci pertama.
 fn writes_sideways(sql: &str) -> Option<&'static str> {
-    let up = crate::sqltext::normalize_for_match(sql);
+    let up = crate::sqltext::normalize_stripping_literals(sql);
     if up.contains("INTO OUTFILE") || up.contains("INTO DUMPFILE") {
         return Some("SELECT ... INTO OUTFILE/DUMPFILE writes a file on the server");
     }
@@ -104,7 +104,7 @@ pub fn enforce_read_only(cfg: &ConnectionConfig, sql: &str) -> DbResult<()> {
     // Komentar eksekusi MySQL bisa menyembunyikan pernyataan tambahan
     // ("SELECT 1 /*!50000 ; DROP TABLE t; -- */"), jadi di koneksi read-only
     // bentuk itu ditolak seluruhnya.
-    if sql.contains("/*!") {
+    if crate::sqltext::has_executable_comment(sql) {
         return Err(DbError::Denied(format!(
             "connection \"{}\" is read-only; MySQL executable comments (/*! ... */) are not allowed here",
             cfg.name
