@@ -1064,7 +1064,7 @@ async fn run_job(state: &AppState, id: &str) -> CmdResult<String> {
     // S16: SETIAP kegagalan (termasuk sebelum dump dimulai: koneksi hilang,
     // kredensial gagal, folder tujuan tidak bisa dibuat) harus tercatat, supaya
     // penjadwal tidak mengulanginya diam-diam tanpa jejak.
-    let outcome = perform_backup(state, &job).await;
+    let outcome = perform_backup(&job, state).await;
     let (msg, status) = match &outcome {
         Ok((msg, _)) => (msg.clone(), "ok".to_string()),
         Err(e) => (format!("failed: {}", e), "failed".to_string()),
