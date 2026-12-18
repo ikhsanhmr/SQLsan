@@ -13,9 +13,9 @@ import {
   type ImportFailure,
   type Mapping,
 } from "../csv";
+import { buildInsertEdits } from "../csv-edits";
 import { el, errorModal, modal, toast } from "../dialogs";
 import { rawErrorText } from "../errors";
-import type { Cell } from "../lib";
 
 const PREVIEW_ROWS = 8;
 /** Di atas ini, satu transaksi besar diberi peringatan lebih dulu. */
@@ -28,16 +28,6 @@ function dbSelect(databases: DatabaseInfo[], initial?: string): HTMLSelectElemen
   for (const d of databases) sel.append(el("option", { value: d.name, text: d.name }) as HTMLOptionElement);
   if (initial && databases.some((d) => d.name === initial)) sel.value = initial;
   return sel;
-}
-
-function cellOf(raw: string, typeName: string, emptyIsNull: boolean): Cell {
-  const value = raw.trim();
-  if (value === "" && emptyIsNull) return { t: "null" };
-  if (/INT|YEAR/.test(typeName) && /^-?\d+$/.test(value)) return { t: "int", v: Number(value) };
-  if (/DECIMAL|NUMERIC|FLOAT|DOUBLE|REAL/.test(typeName) && value !== "" && Number.isFinite(Number(value))) {
-    return { t: "float", v: Number(value) };
-  }
-  return { t: "text", v: raw };
 }
 
 export function importCsvDialog(databases: DatabaseInfo[], db?: string, table?: string) {
@@ -265,13 +255,14 @@ export function importCsvDialog(databases: DatabaseInfo[], db?: string, table?: 
             toast(`Importing ${data.length} rows in one transaction. This can take a while.`, "err");
           }
           const typeOf = (name: string) => columns.find((c) => c.name === name)?.column_type ?? "";
-          const edits = data.map((r) => ({
+          const edits = buildInsertEdits({
             database: dbSel.value,
             table: tableName,
-            kind: "insert" as const,
-            key: [] as [string, Cell][],
-            values: mapped.map((m) => [m.target, cellOf(r[m.source] ?? "", typeOf(m.target), nullBox.checked)] as [string, Cell]),
-          }));
+            rows: data,
+            mapping: mapped,
+            emptyIsNull: nullBox.checked,
+            typeOf,
+          });
           try {
             if (abortBox.checked) {
               // Satu panggilan batch = satu transaksi di backend: satu gagal,

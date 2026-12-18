@@ -8,7 +8,9 @@
     "noEmit": true
   },
   "include": [
-    "src"
+    "src",
+    "tests-db",
+    "vitest.db.config.ts"
   ],
   "exclude": []
 }

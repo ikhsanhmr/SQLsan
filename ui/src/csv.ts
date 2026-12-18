@@ -49,13 +49,12 @@ export function detectDelimiter(text: string): string {
 export function parseCsv(text: string, delimiter = ",", maxRecordBytes = MAX_CSV_RECORD_BYTES): string[][] {
   const src = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
   const rows: string[][] = [];
+  /** Indeks baris yang tidak berisi apa pun (tanpa kutip, pemisah, atau karakter bukan spasi). */
+  const blanks = new Set<number>();
   let row: string[] = [];
   let field = "";
   let quoted = false;
   let started = false;
-  // Baris tanpa isi sama sekali: tidak ada tanda kutip, tidak ada pemisah, dan
-  // hanya berisi spasi. Baris seperti itu bukan catatan, jadi tidak masuk hasil.
-  // Baris "," atau "" tetap catatan: pengguna menulis kolom atau nilai kosong.
   let blank = true;
   let recordBytes = 0;
   let line = 1;
@@ -67,7 +66,8 @@ export function parseCsv(text: string, delimiter = ",", maxRecordBytes = MAX_CSV
   };
   const endRow = () => {
     endField();
-    if (!blank) rows.push(row);
+    if (blank) blanks.add(rows.length);
+    rows.push(row);
     row = [];
     blank = true;
     recordBytes = 0;
@@ -117,6 +117,21 @@ export function parseCsv(text: string, delimiter = ",", maxRecordBytes = MAX_CSV
     if (!/\s/.test(ch)) blank = false;
   }
   if (started || field !== "" || row.length) endRow();
+
+  // Baris kosong di akhir berkas selalu dibuang, seperti sebelumnya.
+  while (rows.length && blanks.has(rows.length - 1)) {
+    rows.pop();
+    blanks.delete(rows.length);
+  }
+  // Berkas lebih dari satu kolom: baris kosong di mana pun bukan catatan - dulu
+  // baris seperti itu menjadi baris (NULL, NULL) palsu di tabel pengguna.
+  // Berkas tepat satu kolom: baris kosong di TENGAH adalah nilai kosong yang
+  // disengaja (NULL kalau "Empty field means NULL", string kosong kalau tidak),
+  // jadi harus tetap menjadi catatan. Lebar berkas diambil dari baris berisi.
+  let width = 0;
+  for (let i = 0; i < rows.length; i++) if (!blanks.has(i)) width = Math.max(width, rows[i].length);
+  if (width > 1) return rows.filter((_, i) => !blanks.has(i));
+  if (width === 0) return [];
   return rows;
 }
 
