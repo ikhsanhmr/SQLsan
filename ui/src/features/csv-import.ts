@@ -4,6 +4,7 @@
 import { api, type ColumnInfo, type DatabaseInfo } from "../api";
 import { detectDelimiter, normalizeRows, parseCsv } from "../csv";
 import { el, errorModal, modal, toast } from "../dialogs";
+import { rawErrorText } from "../errors";
 import type { Cell } from "../lib";
 
 const PREVIEW_ROWS = 8;
@@ -244,7 +245,11 @@ export function importCsvDialog(databases: DatabaseInfo[], db?: string, table?: 
             if (abortBox.checked) {
               // Satu panggilan batch = satu transaksi di backend: satu gagal,
               // semuanya di-ROLLBACK.
-              await api.applyBatch(edits);
+              try {
+                await api.applyBatch(edits);
+              } catch (e) {
+                throw new Error(`${rawErrorText(e)}\n\nAll ${edits.length} row(s) were rolled back. The table is unchanged.`);
+              }
               toast(`${edits.length} row(s) imported in one transaction.`);
             } else {
               let done = 0;
