@@ -698,10 +698,10 @@ input, select, textarea { background: var(--surface); color: var(--text); border
 :root[data-theme="dark"] .cm-gutters { background: var(--gutter-bg); color: var(--gutter-text); border-right-color: var(--border); }
 :root[data-theme="blue"] .cm-editor, :root[data-theme="blue"] .cm-content, :root[data-theme="blue"] .cm-scroller { background: var(--surface); color: var(--text); }
 
-/* Tinggi <= 560 px: toolbar satu baris yang bisa digeser, bukan dua baris. */
-@media (max-height: 560px) {
-  .toolbar { flex-wrap: nowrap; overflow-x: auto; }
-}
+/* Tinggi <= 560 px: toolbar membungkus seperti biasa. Dulu dipaksa nowrap +
+   overflow-x, tetapi kombo database dan tombol About lalu berada di luar layar
+   tanpa scrollbar yang bisa dipakai. Membungkus lebih baik: semua kontrol tetap
+   bisa dicapai. */
 
 /* Layar pendek: editor tidak boleh memakan ruang panel hasil. */
 @media (max-height: 720px) {
