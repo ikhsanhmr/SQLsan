@@ -1203,6 +1203,13 @@ async fn perform_backup(job: &schedule::BackupJob, state: &AppState) -> Result<S
     let session = Session::connect(&cfg, &pw)
         .await
         .map_err(|e| e.to_string())?;
+    // PENGECUALIAN YANG DISENGAJA untuk allowlist path (lihat paths::ApprovedPaths):
+    // backup terjadwal menulis ke `job.output_dir` tanpa memeriksa daftar path yang
+    // disetujui, karena folder itu dipilih pengguna lewat dialog saat job dibuat dan
+    // disimpan bersama job-nya, bukan dikirim webview pada saat penulisan. Kalau nanti
+    // folder tujuan bisa datang dari sumber lain (impor job, sinkronisasi, argumen
+    // baris perintah), jalur ini WAJIB memakai allowlist yang sama seperti db_export
+    // dan db_dump, bukan pengecualian lagi.
     let file_path = schedule::unique_path(&job.output_dir, &job.file_name(chrono::Utc::now()))
         .map_err(|e| e.to_string())?;
     let mut opts = dump::DumpOptions::new(&job.database);
