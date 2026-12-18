@@ -56,7 +56,12 @@ impl Session {
         cfg.validate()?;
         let (host, port, tunnel) = match &cfg.ssh {
             Some(ssh) => {
-                let t = start_ssh_tunnel(ssh)?;
+                // start_ssh_tunnel menunggu port lokal dengan sleep; jalankan di
+                // thread blocking supaya worker tokio tidak tertahan sampai 15 detik.
+                let ssh = ssh.clone();
+                let t = tokio::task::spawn_blocking(move || start_ssh_tunnel(&ssh))
+                    .await
+                    .map_err(|e| DbError::Msg(format!("SSH tunnel task failed: {}", e)))??;
                 let p = t.local_port;
                 ("127.0.0.1".to_string(), p, Some(t))
             }
@@ -235,4 +240,45 @@ async fn read_server_info(
         effective_host: host,
         effective_port: port,
     })
+}
+
+#[cfg(test)]
+mod worker_tests {
+    use super::*;
+    use crate::config::SshConfig;
+    use std::time::{Duration, Instant};
+
+    /// Tunnel SSH menunggu port dengan sleep; itu harus berjalan di thread blocking,
+    /// bukan di worker tokio. Dengan worker_threads = 1, ticker hanya bisa berjalan
+    /// kalau worker tidak tertahan.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn connect_ssh_tidak_menahan_worker() {
+        let mut cfg = ConnectionConfig::new("tunnel", "127.0.0.1", 3306, "u");
+        cfg.ssh = Some(SshConfig {
+            host: "127.0.0.1".into(),
+            port: 65022,
+            user: "nobody".into(),
+            private_key_path: "/nonexistent/sqlsan_test_key".into(),
+            remote_host: "127.0.0.1".into(),
+            remote_port: 3306,
+            local_port: 0,
+        });
+        let fut = Session::connect(&cfg, "x");
+        tokio::pin!(fut);
+        let start = Instant::now();
+        let mut ticks = 0u32;
+        loop {
+            tokio::select! {
+                _ = &mut fut => break,
+                _ = tokio::time::sleep(Duration::from_millis(50)) => ticks += 1,
+            }
+            if start.elapsed() > Duration::from_millis(1500) {
+                break;
+            }
+        }
+        assert!(
+            ticks >= 3,
+            "worker tokio tertahan saat membuka tunnel SSH (ticks={ticks})"
+        );
+    }
 }
