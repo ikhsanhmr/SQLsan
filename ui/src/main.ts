@@ -4,6 +4,7 @@
 // tab hasil di bawah), bilah status berbagian.
 import { api, inTauri, type ColumnInfo, type ConnectionConfig, type DatabaseInfo } from "./api";
 import appIcon from "./assets/app-icon.png";
+import { renderQueryTabStrip } from "./query-tabs";
 import { initTheme } from "./theme";
 import { confirmDialog, describeError, el, errorModal, modal, placeMenu, promptDialog, toast } from "./dialogs";
 import { applyDebugBarPref, createDebugBar, setDebugBarMounter } from "./debugbar";
@@ -533,47 +534,28 @@ function newQueryTab() {
 }
 
 // UI-11: semua tab editor tampil (dari tabsList), masing-masing bisa ditutup.
+// Strukturnya ada di query-tabs.ts supaya bisa diuji tanpa aplikasi berjalan.
 function renderQueryTabs() {
-  queryTabs.innerHTML = "";
-  // Tab digulir di wadahnya sendiri; tombol tambah dan tombol alat tab berada
-  // di luar wadah itu supaya tidak pernah ikut tergulir keluar jendela.
-  const strip = el("div", { class: "qtabs-scroll" });
   const tabs = editor.tabsList();
-  const activeId = editor.activeTab()?.id ?? "";
-  for (const t of tabs) {
-    const isActive = t.id === activeId;
-    const tab = el("div", {
-      class: `qtab${isActive ? " active" : ""}`,
-      role: "tab",
-      "aria-selected": String(isActive),
-      title: t.title,
-    });
-    tab.append(el("img", { class: "ico tab-ico", src: appIcon, alt: "", width: "13", height: "13" }), el("span", { class: "label", text: t.title + (t.dirty ? " •" : "") }));
-    const x = el("button", { type: "button", class: "x", text: "✕", title: `Close ${t.title}` });
-    x.onclick = (ev) => {
-      ev.stopPropagation();
-      editor.closeTab(t.id);
-      renderQueryTabs();
-    };
-    tab.append(x);
-    tab.onclick = () => {
-      editor.activate(t.id);
-      renderQueryTabs();
-    };
-    strip.append(tab);
-  }
-  queryTabs.append(strip);
-  const add = el("button", { type: "button", class: "qtab-add", text: "＋", title: "New query tab" });
-  add.onclick = newQueryTab;
-  queryTabs.append(add);
-  const builder = el("button", { type: "button", class: "qtab-tool", text: "⚙", title: "Query builder" });
-  builder.onclick = () => void toolsMod().then((m) => m.builderDialog(state.databases, state.currentDb, (s) => editor.setSql(s)));
-  const designerBtn = el("button", { type: "button", class: "qtab-tool", text: "▦", title: "Schema designer" });
-  designerBtn.onclick = () =>
-    void designerMod().then((m) => m.designTableDialog(state.currentDb, state.currentTable || null, () => refreshTree()));
-  queryTabs.append(builder, designerBtn);
-  // Tab aktif selalu terlihat, juga saat bilahnya digulir.
-  strip.querySelector(".qtab.active")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  renderQueryTabStrip(
+    queryTabs,
+    tabs.map((t) => ({ id: t.id, title: t.title, dirty: t.dirty })),
+    editor.activeTab()?.id ?? "",
+    {
+      activate: (id) => {
+        editor.activate(id);
+        renderQueryTabs();
+      },
+      close: (id) => {
+        editor.closeTab(id);
+        renderQueryTabs();
+      },
+      add: () => newQueryTab(),
+      builder: () => void toolsMod().then((m) => m.builderDialog(state.databases, state.currentDb, (s) => editor.setSql(s))),
+      designer: () => void designerMod().then((m) => m.designTableDialog(state.currentDb, state.currentTable || null, () => refreshTree())),
+    },
+    appIcon,
+  );
   editor.root.classList.toggle("is-empty", tabs.length === 0);
 }
 
