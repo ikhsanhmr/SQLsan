@@ -205,47 +205,27 @@ pub fn read_password_file(path: &str) -> Result<PasswordFile, String> {
     })
 }
 
-/// Peringatan dari keluaran `icacls` bila berkas bisa dibaca principal luas.
-/// Dipisah supaya bisa diuji tanpa Windows.
-pub fn acl_warning(text: &str) -> Option<String> {
-    const BROAD: [&str; 3] = ["Everyone", "BUILTIN\\Users", "Authenticated Users"];
-    if BROAD.iter().any(|p| text.contains(p)) {
-        return Some(
-            "The password file can be read by other accounts on this computer (its permissions allow Everyone, Users, or Authenticated Users). Restrict it to your own account, for example: icacls \"file\" /inheritance:r /grant:r \"%USERNAME%:R\""
-                .to_string(),
-        );
-    }
-    None
-}
-
+/// Peringatan izin berkas sandi. Tiga keadaan dibedakan: principal luas
+/// (peringatan yang menyebutnya), hanya pemilik/SYSTEM/Administrators (tanpa
+/// peringatan), dan pemeriksaan yang gagal (peringatan bahwa izinnya tidak bisa
+/// dipastikan).
 #[cfg(windows)]
 fn acl_warning_for(path: &str) -> Option<String> {
-    match std::process::Command::new("icacls").arg(path).output() {
-        Ok(out) => {
-            let text = String::from_utf8_lossy(&out.stdout).to_string();
-            acl_warning(&text).or(Some(
-                "SQLsan could not find a restricted permission entry for the password file. Make sure only your own account can read it."
-                    .to_string(),
-            ))
-        }
-        Err(_) => Some(
-            "SQLsan could not check who can read the password file (icacls is unavailable). Make sure only your own account can read it."
-                .to_string(),
-        ),
+    match crate::win_acl::check(path) {
+        Ok(list) if list.is_empty() => None,
+        Ok(list) => Some(format!(
+            "The password file can be read by other accounts on this computer ({}). Restrict it to your own account, for example: icacls \"file\" /inheritance:r /grant:r \"%USERNAME%:R\"",
+            list.join(", ")
+        )),
+        Err(e) => Some(format!(
+            "SQLsan could not check who can read the password file ({e}). Make sure only your own account can read it."
+        )),
     }
 }
 
 #[cfg(not(windows))]
 fn acl_warning_for(_path: &str) -> Option<String> {
     None
-}
-
-/// Laporkan galat argumen ke stderr dan kembalikan kode keluar. Tidak menulis
-/// berkas: nama berkas tetap di folder temp mudah ditebak dan isinya bisa
-/// menyinggahkan informasi, sedangkan pesan ini hanya untuk manusia.
-pub fn report_error(msg: &str) -> i32 {
-    eprintln!("sqlsan: {msg}");
-    2
 }
 
 #[cfg(test)]
@@ -363,14 +343,6 @@ mod tests {
             "rahasia"
         );
         let _ = std::fs::remove_file(&p);
-    }
-
-    #[test]
-    fn peringatan_acl_mengenali_principal_luas() {
-        let lebar = "C:\\pw.txt BUILTIN\\Users:(I)(RX)\n           Everyone:(I)(RX)\n";
-        assert!(acl_warning(lebar).is_some());
-        let sempit = "C:\\pw.txt DESKTOP\\budi:(R)\n";
-        assert!(acl_warning(sempit).is_none());
     }
 
     #[test]

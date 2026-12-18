@@ -18,6 +18,7 @@ use tokio::sync::Mutex;
 
 pub mod cli;
 pub mod paths;
+pub mod win_acl;
 
 type CmdResult<T> = Result<T, String>;
 

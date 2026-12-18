@@ -215,13 +215,19 @@ Perilaku:
   yang tidak lengkap: SQLsan menulis pesan yang bisa dibaca ke stderr lalu keluar
   dengan kode 2 tanpa membuka jendela. Nilai argumen tidak pernah diulang di
   pesan (cukup nama flag-nya), dan tidak ada berkas log yang ditulis.
-- `--password-file` harus hanya bisa dibaca pemiliknya. Di Linux/macOS berkas
-  dengan mode longgar (mis. `chmod 644`) ditolak. Di Windows SQLsan memeriksa
-  izinnya lewat `icacls`; kalau izinnya terbuka untuk Everyone, Users, atau
-  Authenticated Users, atau kalau `icacls` tidak tersedia sehingga izinnya tidak
-  bisa dipastikan, aplikasi tetap menyambung tetapi menampilkan peringatan.
-  Batas ini disebut apa adanya: di Windows pemeriksaan itu tidak sekuat
-  pemeriksaan mode di Unix.
+- `--password-file` sebaiknya hanya bisa dibaca pemiliknya. Perilakunya berbeda
+  per sistem, dan ini disebut apa adanya:
+  - Linux/macOS: berkas dengan mode longgar (mis. `chmod 644`) **ditolak**.
+  - Windows: SQLsan membaca security descriptor berkas lewat API Windows
+    (`GetNamedSecurityInfoW`), mengubahnya menjadi SDDL, lalu mencari izin untuk
+    Everyone, Users, atau Authenticated Users. SDDL memakai SID, bukan nama grup,
+    jadi hasilnya sama di Windows berbahasa apa pun. Kalau izin terbuka untuk
+    salah satu principal itu, aplikasi tetap menyambung tetapi menampilkan
+    peringatan yang menyebut principal-nya. Kalau security descriptor tidak bisa
+    dibaca, muncul peringatan bahwa izinnya tidak bisa dipastikan; keadaan itu
+    tidak pernah dianggap aman.
+  - Berkas yang hanya bisa dibaca pemilik, SYSTEM, dan Administrators tidak
+    memunculkan peringatan apa pun.
 
 ## Mengetes
 
