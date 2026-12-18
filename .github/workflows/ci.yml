@@ -131,6 +131,30 @@ jobs:
           echo "Tes integrasi dijalankan: $lulus lulus" >> "$GITHUB_STEP_SUMMARY"
           echo "integrasi: $lulus lulus"
 
+      # Impor CSV diuji ke server sungguhan: pengurai + pembentuk edit dari
+      # dialog dipakai apa adanya, lalu jumlah baris dihitung dengan SELECT
+      # COUNT(*). Bukan tiruan: tabelnya dibuat dan diisi di MySQL job ini.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - name: Pasang dependensi UI untuk uji impor CSV
+        run: npm ci
+        working-directory: ui
+      - name: Tes integrasi impor CSV (baris nyata di MySQL)
+        env:
+          SQLSAN_TEST_MYSQL: "127.0.0.1:3306:sqlsan:sqlsan_pw"
+          NO_COLOR: "1"
+          FORCE_COLOR: "0"
+        working-directory: ui
+        run: |
+          set -euo pipefail
+          npx vitest run --config vitest.db.config.ts 2>&1 | tee /tmp/csv-db.log
+          grep -q "0 failed" /tmp/csv-db.log || { echo "::error::ada uji impor CSV yang gagal"; exit 1; }
+          grep -Eq "Tests +4 passed" /tmp/csv-db.log || { echo "::error::uji impor CSV tidak berjalan (bukan 4 tes)"; exit 1; }
+          echo "Impor CSV: 4 tes integrasi lulus (baris dihitung di MySQL)" >> "$GITHUB_STEP_SUMMARY"
+
   installer:
     name: Installer Windows (MSI + NSIS)
     runs-on: windows-latest

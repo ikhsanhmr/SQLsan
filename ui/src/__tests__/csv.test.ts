@@ -60,10 +60,11 @@ describe("parseCsv: baris kosong bukan catatan", () => {
     expect(parseCsv('a,b\n""\n').length).toBe(2);
   });
 
-  it("CSV satu kolom: baris kosong dibuang, nilai kosong ditulis dengan kutip", () => {
-    // Perubahan yang disengaja: dulu baris kosong di tengah CSV satu kolom
-    // dianggap data. Untuk nilai kosong, tulis "" supaya tidak ambigu.
-    expect(parseCsv("v\n1\n\n2\n")).toEqual([["v"], ["1"], ["2"]]);
+  it("CSV satu kolom: baris kosong di tengah adalah data, di akhir dibuang", () => {
+    // Satu kolom berarti baris kosong adalah nilai kosong yang disengaja:
+    // NULL kalau "Empty field means NULL" menyala, string kosong kalau tidak.
+    expect(parseCsv("v\n1\n\n2\n")).toEqual([["v"], ["1"], [""], ["2"]]);
+    expect(parseCsv("v\n1\n\n2\n\n\n")).toEqual([["v"], ["1"], [""], ["2"]]);
     expect(parseCsv('v\n1\n""\n2\n').length).toBe(4);
   });
 });
@@ -81,9 +82,15 @@ function toastText(): string {
   return [...document.querySelectorAll(".toast")].map((n) => n.textContent).join(" | ");
 }
 
-async function openWith(text: string) {
+async function openWith(text: string, opts: { header?: boolean } = {}) {
   document.body.innerHTML = "";
   importCsvDialog([{ name: "app_db" } as unknown as DatabaseInfo], "app_db", "t");
+  if (opts.header === false) {
+    const box = document.querySelector("#csv-header") as HTMLInputElement;
+    box.checked = false;
+    box.dispatchEvent(new Event("change"));
+    await new Promise((r) => setTimeout(r, 10));
+  }
   const input = document.querySelector('input[aria-label="CSV file"]') as HTMLInputElement;
   const file = new File([text], "data.csv", { type: "text/csv" });
   // jsdom belum tentu punya Blob.arrayBuffer(); dialog hanya butuh byte UTF-8.
@@ -162,5 +169,54 @@ describe("dialog impor: yang dilaporkan = yang dikirim", () => {
     await clickImport();
     expect(sent().length).toBe(2);
     expect(toastText()).toContain("The server reported 3 affected rows for the 2 row(s) sent.");
+  });
+
+  // --- Pengunci perilaku: jumlah baris nyata, bukan bentuk array ---
+  it("CSV satu kolom dengan baris kosong di tengah: pratinjau 3 baris, 3 edit terkirim", async () => {
+    await openWith("nama\nx\n\ny\n");
+    expect(summaryText()).toContain("3 data row(s) in the file");
+    await clickImport();
+    expect(applyBatch).toHaveBeenCalledTimes(1);
+    expect(sent().length).toBe(3);
+    // Baris tengah berisi nilai kosong -> NULL karena kotak NULL menyala.
+    expect(sent().map((e) => e.values[0][1].t)).toEqual(["text", "null", "text"]);
+    expect(sent().map((e) => e.values[0][1].v)).toEqual(["x", undefined, "y"]);
+    expect(toastText()).toContain("3 row(s) imported in one transaction.");
+  });
+
+  it("CSV satu kolom tanpa header: baris kosong di tengah tetap 1 dari 3 baris", async () => {
+    await openWith("x\n\ny\n", { header: false });
+    expect(summaryText()).toContain("3 data row(s) in the file");
+    await clickImport();
+    expect(sent().length).toBe(3);
+    expect(sent().map((e) => e.values[0][1].t)).toEqual(["text", "null", "text"]);
+  });
+
+  it("CSV satu kolom dengan NULL dimatikan: baris kosong menjadi string kosong", async () => {
+    await openWith("nama\nx\n\ny\n");
+    const nullBox = document.querySelector("#csv-null") as HTMLInputElement;
+    nullBox.checked = false;
+    nullBox.dispatchEvent(new Event("change"));
+    await new Promise((r) => setTimeout(r, 10));
+    await clickImport();
+    expect(sent().length).toBe(3);
+    expect(sent().map((e) => e.values[0][1].t)).toEqual(["text", "text", "text"]);
+    expect(sent().map((e) => e.values[0][1].v)).toEqual(["x", "", "y"]);
+  });
+
+  it("CSV dua kolom dengan baris kosong di tengah: 2 baris, 2 edit (bukan baris NULL palsu)", async () => {
+    await openWith("id,nama\n1,a\n\n2,b\n");
+    expect(summaryText()).toContain("2 data row(s) in the file");
+    await clickImport();
+    expect(sent().length).toBe(2);
+    expect(sent().map((e) => e.values[0][1].v)).toEqual(["1", "2"]);
+  });
+
+  it("berkas hanya header: 0 baris data, tidak ada edit, pesan jujur", async () => {
+    await openWith("id,nama\n");
+    expect(summaryText()).toContain("only the column-name row");
+    await clickImport();
+    expect(applyBatch).not.toHaveBeenCalled();
+    expect(toastText()).toContain("This file has no data rows to import.");
   });
 });
