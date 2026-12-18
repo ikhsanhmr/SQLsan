@@ -243,7 +243,7 @@ body {
 .qtabs-scroll::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
 .qtab {
   display: flex; align-items: center; gap: 6px; padding: 4px 9px; background: transparent; color: var(--tab-text);
-  border: 1px solid transparent; border-radius: 7px; font-size: var(--fs-code); cursor: pointer; max-width: 220px;
+  border: 1px solid transparent; border-radius: 7px; font-size: var(--fs-code); cursor: pointer;
   /* Bilahnya sudah menggulir, jadi tab tidak perlu menyusut: lebarnya mengikuti
      judulnya supaya label tidak terpotong ("Pelanggan per kota Januari 2026").
      Batas atas 360 px hanya untuk judul yang sangat panjang; di atas itu label
@@ -253,7 +253,7 @@ body {
 .qtab:hover { background: var(--surface-sunken); }
 .qtab.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; border-color: var(--accent-line); }
 .qtab .label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
-.qtab .x { border: none; background: transparent; font-size: var(--fs-chip); padding: 0 1px; color: var(--tab-x-text); min-width: 0; }
+.qtab .x { border: none; background: transparent; font-size: var(--fs-chip); padding: 0 1px; color: var(--tab-x-text); flex: 0 0 auto; }
 /* Tombol tutup hanya tampil pada tab aktif atau yang disorot: tab lain memakai
    ruangnya untuk label. */
 .qtab .x { display: none; }
