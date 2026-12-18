@@ -152,7 +152,7 @@ body {
 .grid-head { overflow: hidden; }
 .grid-scroll { position: relative; overflow: auto; flex: 1; }
 .grid-body { position: absolute; top: 0; left: 0; right: 0; }
-.grid-row { display: flex; height: 22px; }
+.grid-row { display: flex; height: var(--row-h, 26px); }
 .grid-row.head-row { background: linear-gradient(var(--grid-head-a), var(--grid-head-b)); position: sticky; top: 0; z-index: 2; }
 .grid-row:nth-child(even) { background: var(--grid-even); }
 .grid-row.selected { background: var(--grid-selected); }
@@ -355,3 +355,20 @@ input, select, textarea { background: var(--surface); color: var(--text); border
 :root[data-theme="dark"] .cm-activeLine { background: #2a2e33; }
 :root[data-theme="dark"] .titlebar, :root[data-theme="dark"] .titlebar span, :root[data-theme="dark"] .titlebar div { color: var(--titlebar-text); }
 :root[data-theme="blue"] .cm-editor, :root[data-theme="blue"] .cm-content, :root[data-theme="blue"] .cm-scroller { background: var(--surface); color: var(--text); }
+
+/* UI-29: kelas yang dipakai komponen tetapi belum punya definisi. */
+.conn-list { display: flex; flex-direction: column; gap: 2px; padding: 4px 6px; overflow: auto; }
+.conn-row { display: flex; align-items: center; gap: 6px; padding: 3px 4px; border-radius: 3px; }
+.conn-row:hover { background: var(--hover); }
+.conn-main { display: flex; flex-direction: column; flex: 1; min-width: 0; overflow: hidden; cursor: pointer; }
+.conn-main .name { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.conn-main .host { color: var(--muted); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tree-db { font-weight: 600; }
+.tree-section { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .04em; padding: 4px 6px 2px; }
+.obj { display: flex; align-items: center; gap: 5px; }
+.stack { display: flex; flex-direction: column; gap: 8px; }
+.theme-list { display: flex; flex-direction: column; gap: 4px; }
+.theme-row { display: flex; align-items: center; gap: 8px; padding: 4px 6px; border: 1px solid var(--border-soft); border-radius: 3px; cursor: pointer; }
+.theme-row.on { background: var(--sel); border-color: var(--accent); }
+
+.grid-spacer { flex: 0 0 auto; width: 1px; }

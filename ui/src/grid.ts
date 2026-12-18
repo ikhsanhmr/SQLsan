@@ -26,6 +26,10 @@ export class ResultGrid {
   private spacer!: HTMLElement;
   private status!: HTMLElement;
   private selected: number | null = null;
+  private statusText = el("span");
+  private pageLabel = el("span");
+  private sizeSelect = el("select") as HTMLSelectElement;
+  private filterInput = el("input", { type: "search", placeholder: "search in results…" }) as HTMLInputElement;
   private pending = new Map<number, RowEdit>();
   private editableOverride: boolean | null = null;
   private checked = new Set<number>();
@@ -37,8 +41,44 @@ export class ResultGrid {
     this.body = el("div", { class: "grid-body" });
     this.status = el("div", { class: "grid-status" });
     const scroll = el("div", { class: "grid-scroll" }, [this.spacer, this.body]);
-    scroll.onscroll = () => this.render();
+    // UI-6: kepala kolom ikut bergeser horizontal bersama isi.
+    scroll.onscroll = () => {
+      if (this.head.scrollLeft !== scroll.scrollLeft) this.head.scrollLeft = scroll.scrollLeft;
+      this.render();
+    };
+    // UI-7: satu sumber tinggi baris — CSS memakai --row-h yang sama dengan ROW_H.
+    this.root.style.setProperty("--row-h", `${ROW_H}px`);
     this.body.parentElement!.appendChild(this.body);
+
+    // UI-8: kontrol pager dibangun sekali supaya kotak pencarian tidak kehilangan fokus.
+    const prev = el("button", { text: "◀", title: "Previous page" });
+    prev.onclick = () => this.handlers.onPage(Math.max(1, this.page - 1));
+    const next = el("button", { text: "▶", title: "Next page" });
+    next.onclick = () => this.handlers.onPage(this.page + 1);
+    for (const n of [50, 100, 200, 500, 1000]) {
+      this.sizeSelect.append(el("option", { value: String(n), text: String(n) }) as HTMLOptionElement);
+    }
+    this.sizeSelect.value = String(this.pageSize);
+    this.sizeSelect.onchange = () => {
+      this.pageSize = Number(this.sizeSelect.value);
+      this.handlers.onPage(1);
+    };
+    this.filterInput.oninput = () => {
+      this.filter = this.filterInput.value;
+      // filter mengubah urutan tampilan: pilihan ikut direset (sama seperti sortir)
+      this.selected = null;
+      this.checked.clear();
+      this.render();
+    };
+    const pager = el("span", { class: "pager" }, [
+      prev,
+      this.pageLabel,
+      next,
+      el("span", { text: "  size " }),
+      this.sizeSelect,
+      this.filterInput,
+    ]);
+    this.status.append(this.statusText, pager);
     this.root.append(this.head, scroll, this.status);
     this.renderEmpty();
   }
@@ -122,6 +162,10 @@ export class ResultGrid {
       });
       cell.onclick = () => {
         this.sort = { column: i, descending: sorted ? !this.sort!.descending : false };
+        // UI-9: pilihan baris mengikuti urutan tampilan, jadi sortir harus mereset
+        // pilihan supaya "Delete selected rows" tidak menghapus baris lain.
+        this.selected = null;
+        this.checked.clear();
         this.render();
       };
       headRow.append(cell);
@@ -170,38 +214,10 @@ export class ResultGrid {
       this.rs.truncated ? "result truncated (row limit)" : "",
       this.filter ? `filter: "${this.filter}"` : "",
     ].filter(Boolean);
-    this.status.innerHTML = "";
-    this.status.append(el("span", { text: bits.join(" · ") }));
-    const pager = el("span", { class: "pager" });
-    const prev = el("button", { text: "◀", title: "Previous page" });
-    prev.onclick = () => this.handlers.onPage(Math.max(1, this.page - 1));
-    const next = el("button", { text: "▶", title: "Next page" });
-    next.onclick = () => this.handlers.onPage(this.page + 1);
-    pager.append(
-      prev,
-      el("span", { text: ` page ${this.page} ` }),
-      next,
-      el("span", { text: "  size " }),
-    );
-    const size = el("select") as HTMLSelectElement;
-    for (const n of [50, 100, 200, 500, 1000]) {
-      const o = el("option", { value: String(n), text: String(n) }) as HTMLOptionElement;
-      if (n === this.pageSize) o.selected = true;
-      size.append(o);
-    }
-    size.onchange = () => {
-      this.pageSize = Number(size.value);
-      this.handlers.onPage(1);
-    };
-    pager.append(size);
-    const filterInput = el("input", { type: "search", placeholder: "search in results…" }) as HTMLInputElement;
-    filterInput.value = this.filter;
-    filterInput.oninput = () => {
-      this.filter = filterInput.value;
-      this.render();
-    };
-    pager.append(filterInput);
-    this.status.append(pager);
+    this.statusText.textContent = bits.join(" · ");
+    this.pageLabel.textContent = ` page ${this.page} `;
+    if (this.filterInput.value !== this.filter) this.filterInput.value = this.filter;
+    if (this.sizeSelect.value !== String(this.pageSize)) this.sizeSelect.value = String(this.pageSize);
   }
 
   private async editCell(row: Cell[], column: string, old: Cell) {
