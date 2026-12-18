@@ -357,11 +357,21 @@ limitRowsToggle.onchange = async () => {
 // N18: hasil yang dipotong batas baris diberitahukan di bilah hasil, dengan
 // tombol untuk menjelajah sisanya lewat paging.
 const truncationNote = el("span", { class: "truncation-chip truncation-note" });
-// Teks penuh untuk bilah lebar; versi pendek saat bilah sempit supaya tetap satu
-// baris dan tombol Page results tidak terdorong ke baris kedua.
-const truncationShort = el("span", { class: "truncation-chip truncation-short", text: "Result truncated" });
 truncationNote.style.display = "none";
-truncationShort.style.display = "none";
+// Kalimat penuh untuk bilah lebar, label pendek saat bilah sempit (kalimat penuh
+// tetap di tooltip). Satu elemen saja: tampil/tidaknya diputuskan di sini, bukan CSS.
+let truncationMessage = "";
+function truncationLabel(): string {
+  if (!truncationMessage) return "";
+  const mm = typeof window.matchMedia === "function" ? window.matchMedia : undefined;
+  const narrow = typeof mm === "function" ? mm.call(window, "(max-width: 1100px)").matches : false;
+  return narrow ? "Result truncated" : truncationMessage;
+}
+function refreshTruncationLabel() {
+  if (!truncationMessage) return;
+  truncationNote.textContent = truncationLabel();
+}
+window.addEventListener("resize", refreshTruncationLabel);
 const pageResultsButton = el("button", { type: "button", class: "tb-btn page-results-btn", text: "Page results" }) as HTMLButtonElement;
 pageResultsButton.style.display = "none";
 pageResultsButton.onclick = () => {
@@ -378,19 +388,18 @@ pageResultsButton.onclick = () => {
 
 function showTruncation(rs: { truncated: boolean; rows: unknown[]; own_limit?: boolean }) {
   const info = truncationInfo(rs.truncated, rs.rows.length, rs.own_limit === true);
-  truncationNote.textContent = info.message;
+  truncationMessage = info.message;
+  truncationNote.textContent = truncationLabel();
   // Teks penuh tetap terbaca lewat tooltip saat bilah menyempitkannya.
   truncationNote.title = info.message;
-  truncationShort.title = info.message;
   truncationNote.style.display = info.message ? "" : "none";
-  truncationShort.style.display = info.message ? "" : "none";
   pageResultsButton.style.display = info.canPage ? "" : "none";
 }
 
 /// N18a: pemberitahuan dan tombolnya harus hilang begitu hasilnya bukan milik grid.
 function hideTruncation() {
+  truncationMessage = "";
   truncationNote.style.display = "none";
-  truncationShort.style.display = "none";
   pageResultsButton.style.display = "none";
 }
 
@@ -419,7 +428,7 @@ const resultToolbar = el("div", { class: "result-toolbar" }, [
     copyButton,
     whereButton,
   ]),
-  el("div", { class: "rt-group rt-note" }, [truncationNote, truncationShort, pageResultsButton]),
+  el("div", { class: "rt-group rt-note" }, [truncationNote, pageResultsButton]),
   el("div", { class: "rt-group rt-end" }, [
     readOnlyCombo,
     limitRowsToggle,
@@ -980,6 +989,7 @@ async function runSql(sql: string, db?: string, table?: string) {
         grid.setResult(last);
         syncRowButtons();
         if (last) showTruncation(last);
+        fitPanes();
       }
       toast(`${results.length} statements executed.`);
       setStatus(`${results.length} statements executed.`);
@@ -999,6 +1009,10 @@ async function runSql(sql: string, db?: string, table?: string) {
     const total = performance.now() - started;
     setStatus(`Query finished in ${(total / 1000).toFixed(2)} s.`);
     showTruncation(rs);
+    // Panel hasil baru saja mendapat kepala kolom, bilah filter, dan chip
+    // peringatan; tinggi tetapnya berubah, jadi anggaran panel dihitung ulang
+    // supaya tiga baris data benar-benar muat.
+    fitPanes();
     paintDebug();
     editor.markClean();
     renderResultTabs();
@@ -1489,7 +1503,35 @@ async function about() {
 /// Satu sumber anggaran tinggi panel: dipakai fitPanes dan splitter, bukan
 /// angka-angka tersebar. CSS tidak punya lantai tinggi sendiri.
 const TOP_MIN = 100;
-const BOTTOM_MIN = 240;
+// Lantai panel hasil dihitung, bukan ditebak: tinggi tetap panel (strip tab, bilah
+// alat, kepala kolom + baris filter, bilah status) ditambah tiga baris data.
+const RESULT_CHROME_FALLBACK = 184; // hasil ukur saat panel hasil belum ada di DOM
+const MIN_DATA_ROWS = 3;
+
+function rowHeight(): number {
+  const raw = getComputedStyle(document.documentElement).getPropertyValue("--row-h").trim();
+  const px = parseFloat(raw);
+  return Number.isFinite(px) && px > 0 ? px : 26;
+}
+
+/** Tinggi bagian panel hasil yang tidak ikut bergulir, diukur dari DOM. */
+function resultChromeHeight(): number {
+  // .grid-head sudah memuat baris filter, jadi jangan dijumlah dua kali.
+  const parts = [".rtabs", ".result-toolbar", ".grid-head", ".grid-status"];
+  let total = 0;
+  for (const sel of parts) {
+    const node = document.querySelector(sel) as HTMLElement | null;
+    if (!node) continue;
+    const h = node.getBoundingClientRect().height;
+    if (h > 0) total += h;
+  }
+  return total > 0 ? total : RESULT_CHROME_FALLBACK;
+}
+
+function bottomMin(): number {
+  // +4: garis panel dan pembulatan subpiksel, supaya baris ketiga tidak terpotong.
+  return Math.round(resultChromeHeight() + MIN_DATA_ROWS * rowHeight() + 4);
+}
 const BOTTOM_HARD_MIN = 200;
 const SPLITTER_H = 6;
 
@@ -1501,10 +1543,11 @@ function paneBudget(total: number, preferredBottom: number): { top: number; bott
   const fallback = window.innerHeight <= 720 ? 260 : Math.round(usable * 0.68);
   let bottom = preferredBottom > 0 ? preferredBottom : fallback;
   // Jangan pernah mengecilkan panel hasil di bawah 220 selama masih muat.
-  bottom = Math.max(bottom, Math.min(BOTTOM_MIN, maxBottom));
+  const minBottom = bottomMin();
+  bottom = Math.max(bottom, Math.min(minBottom, maxBottom));
   // Kalau total tidak cukup untuk kedua minimum, panel hasil turun lebih dulu,
   // tidak pernah di bawah 180, dan jumlah keduanya tidak boleh melebihi total.
-  if (maxBottom < BOTTOM_MIN) bottom = Math.max(Math.min(bottom, maxBottom), Math.min(BOTTOM_HARD_MIN, maxBottom));
+  if (maxBottom < minBottom) bottom = Math.max(Math.min(bottom, maxBottom), Math.min(BOTTOM_HARD_MIN, maxBottom));
   bottom = Math.max(0, Math.min(bottom, maxBottom));
   return { top: usable - bottom, bottom };
 }

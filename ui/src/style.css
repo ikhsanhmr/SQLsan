@@ -298,12 +298,6 @@ body {
 }
 .truncation-note { max-width: 210px; }
 .rt-note { flex: 0 1 auto; min-width: 0; gap: 6px; }
-.truncation-short { display: none; }
-/* Bilah sempit: teks penuh diganti versi pendek (kalimat penuh di tooltip). */
-@media (max-width: 1100px) {
-  .truncation-note { display: none !important; }
-  .truncation-short { display: inline-flex !important; }
-}
 /* Tombol "Page results" harus terlihat seperti tombol, bukan teks di samping kalimat.
    Selektor dibuat lebih spesifik dari .tb-btn karena aturan .tb-btn ada di bawah. */
 .result-toolbar .page-results-btn {
@@ -707,7 +701,6 @@ input, select, textarea { background: var(--surface); color: var(--text); border
 /* Tinggi <= 560 px: toolbar satu baris yang bisa digeser, bukan dua baris. */
 @media (max-height: 560px) {
   .toolbar { flex-wrap: nowrap; overflow-x: auto; }
-  .tb-group { flex: 0 0 auto; }
 }
 
 /* Layar pendek: editor tidak boleh memakan ruang panel hasil. */
@@ -721,20 +714,23 @@ input, select, textarea { background: var(--surface); color: var(--text); border
   .col-filter { height: 19px; }
   .rtabs { padding: 3px 6px 0; }
   .rtab { padding: 3px 8px; }
-  .grid-status { padding: 2px 8px; }
   .pane-top .qtabs { padding: 4px 6px; }
   .grid-status { padding: 3px 8px; }
   .result-toolbar { padding: 4px 8px; }
 }
 
-/* Di layar sempit grup turun ke baris kedua; kombo database tidak boleh hilang. */
-@media (max-width: 1320px) {
-  .tb-group { padding-right: 12px; }
-  .tb-group-end { margin-left: 0; }
-}
 .tb-group { display: flex; flex-direction: column; gap: 4px; padding-right: 16px; border-right: 1px solid var(--border-soft); flex: 0 0 auto; }
 .tb-group:last-child { border-right: none; padding-right: 0; }
 .tb-group-end { margin-left: auto; flex-direction: row; align-items: center; gap: 6px; }
+/* Di layar sempit grup turun ke baris kedua; kombo database tidak boleh hilang.
+   Aturan dasarnya di atas blok ini supaya @media yang menang. */
+@media (max-width: 1320px) {
+  /* Jarak antar grup dirapatkan 2 px supaya grup kanan tetap menempel setelah
+     ANALYSIS di 1280, bukan terdorong ke baris kedua. */
+  .toolbar { gap: 8px 10px; }
+  .tb-group { padding-right: 12px; }
+  .tb-group-end { margin-left: 0; }
+}
 .tb-group-label {
   font-size: 9.5px; font-weight: 700; letter-spacing: .07em; color: var(--muted); padding-left: 8px;
 }
