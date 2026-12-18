@@ -120,7 +120,15 @@ jobs:
           foreach ($f in @($exeName, $msiName)) {
             $hash = (Get-FileHash "dist-release/$f" -Algorithm SHA256).Hash.ToLower()
             $size = [math]::Round((Get-Item "dist-release/$f").Length / 1MB, 2)
-            "$hash  $f" | Out-File -FilePath "dist-release/$f.sha256" -Encoding ascii
+            # Akhir baris LF, bukan CRLF. `sha256sum -c` dan alat verifikasi lain
+            # membaca \r di ujung baris sebagai bagian nama berkas, jadi checksum yang
+            # benar pun ditolak. WriteAllText menulis persis satu baris "<hash>  <nama>\n":
+            # LF, tanpa spasi di ujung.
+            $shaPath = Join-Path $PWD "dist-release/$f.sha256"
+            [IO.File]::WriteAllText($shaPath, "$hash  $f`n", [Text.Encoding]::ASCII)
+            if ([IO.File]::ReadAllText($shaPath) -ne "$hash  $f`n") {
+              throw "Checksum $shaPath bukan satu baris LF tanpa spasi di ujung"
+            }
             $lines += "- ``$f`` ($size MB) - SHA256 ``$hash``"
             Write-Host "$f  $size MB  $hash"
           }
