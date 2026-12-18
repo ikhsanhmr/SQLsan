@@ -59,7 +59,6 @@ impl ExportOptions {
     }
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 /// Pembungkus Write yang menghitung byte benar-benar tertulis (dipakai stats.bytes).
 struct Counting<W: Write> {
     inner: W,
@@ -77,7 +76,7 @@ impl<W: Write> Write for Counting<W> {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub struct ExportStats {
     pub rows: u64,
     pub bytes: u64,
