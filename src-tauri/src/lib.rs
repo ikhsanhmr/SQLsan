@@ -37,6 +37,22 @@ impl AppState {
         }
     }
 
+    /// Id koneksi yang sedang dipakai sesi aktif (kalau ada).
+    fn current_connection_id(&self) -> Option<String> {
+        self.session
+            .lock()
+            .ok()
+            .and_then(|g| g.as_ref().map(|s| s.cfg.id.clone()))
+    }
+
+    /// Tutup sesi aktif; koneksi berikutnya memakai setelan yang baru disimpan.
+    async fn disconnect(&self) {
+        let sesi = self.session.lock().ok().and_then(|mut g| g.take());
+        if let Some(s) = sesi {
+            s.close().await;
+        }
+    }
+
     fn connections_path(&self) -> PathBuf {
         self.data_dir.join("connections.json")
     }
@@ -308,6 +324,13 @@ async fn app_save_connection(
         None => list.push(cfg.clone()),
     }
     state.save_connections(&list)?;
+    // F23: kalau koneksi ini sedang tersambung, setelan baru (mis. read_only) belum
+    // berlaku di sesi yang berjalan. Putuskan sesi supaya pengguna menyambung ulang
+    // dan tidak mengira mode read-only sudah aktif.
+    let aktif = state.current_connection_id();
+    if aktif.as_deref() == Some(cfg.id.as_str()) {
+        state.disconnect().await;
+    }
     Ok(cfg.id)
 }
 

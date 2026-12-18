@@ -95,6 +95,12 @@ impl Session {
         })
     }
 
+    /// Tutup pool dan tunnel. Dipakai saat koneksi diputus atau setelan berubah.
+    pub async fn close(&self) {
+        self.work.close().await;
+        self.admin.close().await;
+    }
+
     pub fn info(&self) -> &ServerInfo {
         &self.info
     }

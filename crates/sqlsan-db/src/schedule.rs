@@ -117,10 +117,8 @@ impl JobStore {
     }
 
     pub fn save(&self, path: &Path) -> DbResult<()> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(path, serde_json::to_string_pretty(self)?)?;
+        // S16: tulis atomik (tmp + rename) supaya jadwal tidak pernah setengah tertulis.
+        crate::store::write_atomic(path, serde_json::to_string_pretty(self)?.as_bytes())?;
         Ok(())
     }
 

@@ -271,8 +271,32 @@ pub fn first_keyword(sql: &str) -> String {
 }
 
 /// Cari kata kunci pada level atas (di luar tanda kurung).
+/// Ganti isi identifier ber-backtick dengan spasi (panjang tetap).
+fn blank_backtick_idents(sql: &str) -> String {
+    let b: Vec<char> = sql.chars().collect();
+    let mut out = String::with_capacity(sql.len());
+    let mut in_bt = false;
+    let mut i = 0usize;
+    while i < b.len() {
+        let c = b[i];
+        if c == '`' {
+            in_bt = !in_bt;
+            out.push('`');
+        } else if in_bt {
+            out.push(' ');
+        } else {
+            out.push(c);
+        }
+        i += 1;
+    }
+    out
+}
+
 pub fn has_top_level_keyword(sql: &str, kw: &str) -> bool {
-    let s = strip_literals(sql).to_uppercase();
+    // S11: isi identifier backtick dibuang lebih dulu, supaya `where` sebagai
+    // nama kolom tidak dianggap klausa WHERE (itu mematikan konfirmasi DELETE).
+    let tanpa_ident = blank_backtick_idents(sql);
+    let s = strip_literals(&tanpa_ident).to_uppercase();
     let kw = kw.to_uppercase();
     let bytes: Vec<char> = s.chars().collect();
     let mut depth = 0i32;

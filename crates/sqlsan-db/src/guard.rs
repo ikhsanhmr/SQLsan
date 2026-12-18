@@ -424,3 +424,35 @@ mod destructive_alter_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod backtick_ident_tests {
+    use super::*;
+
+    #[test]
+    fn kolom_bernama_where_tidak_mematikan_konfirmasi() {
+        let v = classify("UPDATE `where` SET aktif = 0");
+        assert!(
+            v.requires_confirmation,
+            "WHERE sebagai nama kolom bukan klausa"
+        );
+    }
+
+    #[test]
+    fn where_sungguhan_tetap_dikenali() {
+        let v = classify("UPDATE t SET a = 0 WHERE id = 1");
+        assert!(!v.requires_confirmation);
+    }
+
+    #[test]
+    fn kolom_bernama_limit_tidak_membuat_paginasi_berhenti() {
+        assert!(!crate::sqltext::has_top_level_keyword(
+            "SELECT `limit` FROM t",
+            "LIMIT"
+        ));
+        assert!(crate::sqltext::has_top_level_keyword(
+            "SELECT a FROM t LIMIT 5",
+            "LIMIT"
+        ));
+    }
+}
