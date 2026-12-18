@@ -1065,22 +1065,20 @@ async fn run_job(state: &AppState, id: &str) -> CmdResult<String> {
     // kredensial gagal, folder tujuan tidak bisa dibuat) harus tercatat, supaya
     // penjadwal tidak mengulanginya diam-diam tanpa jejak.
     let outcome = perform_backup(&job, state).await;
-    let (_msg, status) = match &outcome {
-        Ok((msg, _)) => (msg.clone(), "ok".to_string()),
-        Err(e) => (format!("failed: {}", e), "failed".to_string()),
+    // N24: hasil backup cukup pesan sukses; tidak ada nilai kedua yang dibawa.
+    let status = match &outcome {
+        Ok(_) => "ok".to_string(),
+        Err(e) => format!("failed: {}", e),
     };
     if let Some(j) = store.jobs.iter_mut().find(|j| j.id == id) {
         schedule::record_run(j, chrono::Utc::now(), &status);
     }
     store.save(&path).map_err(err)?;
-    match outcome {
-        Ok((msg, _)) => Ok(msg),
-        Err(e) => Err(e),
-    }
+    outcome
 }
 
 /// Jalankan satu backup; semua kegagalan dikembalikan sebagai pesan, bukan `?`.
-async fn perform_backup(job: &schedule::BackupJob, state: &AppState) -> Result<(String, ()), String> {
+async fn perform_backup(job: &schedule::BackupJob, state: &AppState) -> Result<String, String> {
     let cfg = state
         .load_connections()
         .map_err(|e| e.to_string())?
@@ -1101,7 +1099,11 @@ async fn perform_backup(job: &schedule::BackupJob, state: &AppState) -> Result<(
     match result {
         Ok(st) => {
             out.commit().map_err(|e| e.to_string())?;
-            Ok((format!("ok: {} rows -> {}", st.rows, file_path.display()), ()))
+            Ok(format!(
+                "ok: {} rows -> {}",
+                st.rows,
+                file_path.display()
+            ))
         }
         Err(e) => Err(e.to_string()),
     }

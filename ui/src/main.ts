@@ -21,6 +21,7 @@ import { formatSql, statementCount } from "./format";
 import { ResultGrid } from "./grid";
 import { addEntry, clearHistory, listEntries } from "./history";
 import { cellText, needsConfirmation } from "./lib";
+import { largeExportMessage, planColumns, shouldWarnLargeExport, type ColumnPlan } from "./rowplan";
 import { applyReadOnlyCombo, editAllowedFromCombo } from "./readonly-combo";
 
 type State = {
@@ -814,12 +815,8 @@ async function exportTable(db: string, table: string) {
   // N27: ekspor memuat seluruh tabel (N18). Untuk tabel besar, beri tahu dulu
   // ukurannya sebelum seluruh isi dialirkan ke grid dan ke berkas.
   const approx = await tableRowEstimate(db, table);
-  if (approx !== null && approx >= 100_000) {
-    const ok = await confirmDialog(
-      "Export a large table",
-      `Table ${db}.${table} has about ${approx.toLocaleString("en-US")} rows. The whole table is loaded into the grid before it is written to a file, so this can take a while and use a lot of memory. Continue?`,
-      false,
-    );
+  if (shouldWarnLargeExport(approx)) {
+    const ok = await confirmDialog("Export a large table", largeExportMessage(db, table, approx as number), false);
     if (!ok) return;
   }
   // N18: tanpa LIMIT — ekspor harus memuat SELURUH tabel, bukan 20000 baris pertama.
@@ -849,33 +846,23 @@ async function addRowDialog() {
   } catch {
     info = [];
   }
-  const rows = new Map<string, { input: HTMLInputElement; isNull: HTMLInputElement; notNull: boolean; auto: boolean }>();
+  const plans = planColumns(columns, info);
+  const rows = new Map<string, { input: HTMLInputElement; isNull: HTMLInputElement; plan: ColumnPlan }>();
   const body = el("div", { class: "form" });
-  for (const col of columns) {
-    const meta = info.find((c) => c.name === col.name);
-    const auto = !!meta && /auto_increment/i.test(meta.extra);
-    const notNull = !!meta && !meta.nullable;
-    const hasDefault = !!meta && (meta.default !== null || auto);
-    const t = col.type_name.toUpperCase();
+  for (const plan of plans) {
+    const t = plan.typeName.toUpperCase();
     const numeric = /INT|DECIMAL|NUMERIC|FLOAT|DOUBLE|REAL|YEAR/.test(t);
     const input = el("input", { type: numeric ? "number" : "text", placeholder: numeric ? "number" : "text" }) as HTMLInputElement;
-    const isNull = el("input", { type: "checkbox", "aria-label": `Set ${col.name} to NULL` }) as HTMLInputElement;
+    const isNull = el("input", { type: "checkbox", "aria-label": `Set ${plan.name} to NULL` }) as HTMLInputElement;
     // kolom NOT NULL tidak pernah boleh NULL, jadi kotaknya dimatikan dan tidak dicentang
-    isNull.disabled = notNull;
-    isNull.checked = !notNull;
-    const hint = auto
-      ? " auto increment (leave blank to let the server choose)"
-      : notNull && !hasDefault
-        ? " required (NOT NULL, no default)"
-        : notNull
-          ? " NOT NULL (has a default)"
-          : "";
-    rows.set(col.name, { input, isNull, notNull, auto });
+    isNull.disabled = plan.notNull;
+    isNull.checked = plan.preselectNull;
+    rows.set(plan.name, { input, isNull, plan });
     body.append(
       el("label", { class: "field" }, [
-        el("span", { text: `${col.name} (${col.type_name})` }),
+        el("span", { text: `${plan.name} (${plan.typeName})` }),
         input,
-        el("span", { class: "hint", text: hint }),
+        el("span", { class: "hint", text: plan.hint }),
         isNull,
       ]),
     );
@@ -897,29 +884,29 @@ async function addRowDialog() {
         primary: true,
         onClick: async () => {
           const values: [string, { t: string; v?: string | number }][] = [];
-          for (const col of columns) {
-            const { input, isNull, notNull, auto } = rows.get(col.name)!;
+          for (const plan of plans) {
+            const { input, isNull } = rows.get(plan.name)!;
             if (isNull.checked && !isNull.disabled) {
-              values.push([col.name, { t: "null" }]);
+              values.push([plan.name, { t: "null" }]);
               continue;
             }
             const raw = input.value;
-            if (notNull && raw.trim() === "" && !auto) {
-              toast(`Column ${col.name} is NOT NULL, so it needs a value.`, "err");
+            if (plan.required && raw.trim() === "") {
+              toast(`Column ${plan.name} is NOT NULL, so it needs a value.`, "err");
               return false;
             }
-            if (auto && raw.trim() === "") {
+            if (plan.autoIncrement && raw.trim() === "") {
               // biarkan server memilih nilainya: kolom ini tidak dikirim
               continue;
             }
-            const t = col.type_name.toUpperCase();
+            const t = plan.typeName.toUpperCase();
             if (/INT|YEAR/.test(t) && raw.trim() !== "" && Number.isFinite(Number(raw))) {
-              values.push([col.name, { t: "int", v: Number(raw) }]);
+              values.push([plan.name, { t: "int", v: Number(raw) }]);
             } else if (/DECIMAL|NUMERIC|FLOAT|DOUBLE|REAL/.test(t) && raw.trim() !== "") {
-              values.push([col.name, { t: "text", v: raw }]);
+              values.push([plan.name, { t: "text", v: raw }]);
             } else {
               // string kosong tetap dikirim sebagai teks kosong, bukan NULL
-              values.push([col.name, { t: "text", v: raw }]);
+              values.push([plan.name, { t: "text", v: raw }]);
             }
           }
           await grid.insertRow(values as never);
