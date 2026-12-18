@@ -215,8 +215,13 @@ Perilaku:
   yang tidak lengkap: SQLsan menulis pesan yang bisa dibaca ke stderr lalu keluar
   dengan kode 2 tanpa membuka jendela. Nilai argumen tidak pernah diulang di
   pesan (cukup nama flag-nya), dan tidak ada berkas log yang ditulis.
-- `--password-file` harus hanya bisa dibaca pemiliknya (mis. `chmod 600`); berkas
-  yang bisa dibaca pengguna lain ditolak dengan pesan yang menyebut mode-nya.
+- `--password-file` harus hanya bisa dibaca pemiliknya. Di Linux/macOS berkas
+  dengan mode longgar (mis. `chmod 644`) ditolak. Di Windows SQLsan memeriksa
+  izinnya lewat `icacls`; kalau izinnya terbuka untuk Everyone, Users, atau
+  Authenticated Users, atau kalau `icacls` tidak tersedia sehingga izinnya tidak
+  bisa dipastikan, aplikasi tetap menyambung tetapi menampilkan peringatan.
+  Batas ini disebut apa adanya: di Windows pemeriksaan itu tidak sekuat
+  pemeriksaan mode di Unix.
 
 ## Mengetes
 

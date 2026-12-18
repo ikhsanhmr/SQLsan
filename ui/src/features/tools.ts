@@ -1,4 +1,5 @@
 // Alat tahap 2 & 3: EXPLAIN/profiler, query builder, ER diagram, sinkronisasi, backup terjadwal.
+import { applyPickedFolder } from "../backup-folder";
 import { api, type BackupJob, type DatabaseInfo, type QuerySpec, type SchemaDiff } from "../api";
 import { confirmDialog, describeError, el, errorModal, modal, toast } from "../dialogs";
 import { buildErd, erdSize, needsConfirmation } from "../lib";
@@ -324,6 +325,16 @@ export async function scheduleDialog(connections: { id: string; name: string }[]
           el("span", { class: "hint", text: `${j.connection_name || j.connection_id} · ${j.database} · every ${j.every_minutes} min` }),
           el("span", { class: "hint", text: j.last_run ? `last ${j.last_run} (${j.last_result ?? "-"})` : "never" }),
         );
+        if (j.folder_approved === false) {
+          // Job lama: foldernya belum pernah disetujui lewat dialog di versi ini,
+          // jadi jadwalnya ditahan backend sampai pengguna memilihnya lagi.
+          r.append(
+            el("span", {
+              class: "hint",
+              text: "Folder needs to be picked again before this schedule runs.",
+            }),
+          );
+        }
         const run = el("button", { text: "Run" });
         run.onclick = async () => {
           try {
@@ -373,9 +384,10 @@ export async function scheduleDialog(connections: { id: string; name: string }[]
           label: "Choose folder",
           onClick: async () => {
             // Folder hasil dialog dipakai apa adanya: backend memeriksa folder ini
-            // terhadap daftar path yang disetujui.
+            // terhadap daftar path yang disetujui. Pembatalan dialog tidak
+            // mengosongkan folder yang sudah ada (lihat applyPickedFolder).
             const p = await api.pickFolder("Choose the backup folder");
-            if (p) dir.value = p;
+            dir.value = applyPickedFolder(dir.value, p);
             return false;
           },
         },

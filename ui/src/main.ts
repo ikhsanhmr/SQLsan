@@ -659,6 +659,8 @@ async function startupFromCommandLine() {
   setStatus("Connecting…");
   try {
     const res = await api.startupConnect();
+    // peringatan dari backend (mis. izin berkas sandi) harus terlihat, bukan senyap
+    if (res.warning) toast(res.warning, "err");
     const info = await api.sessionInfo();
     applyConnected(res, info?.connection.id ?? "cli", info?.connection ?? null);
   } catch (e) {

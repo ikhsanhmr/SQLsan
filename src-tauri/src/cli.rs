@@ -45,6 +45,20 @@ fn masked(arg: &str) -> String {
     }
 }
 
+/// Nilai dari bentuk `--flag=nilai`, atau argumen berikutnya.
+fn take_value(
+    flag: &str,
+    inline: Option<String>,
+    args: &[String],
+    i: &mut usize,
+) -> Result<String, String> {
+    match inline {
+        Some(v) if !v.is_empty() => Ok(v),
+        Some(_) => Err(format!("{flag} needs a value\n\n{USAGE}")),
+        None => value_for(flag, args, i),
+    }
+}
+
 fn value_for(flag: &str, args: &[String], i: &mut usize) -> Result<String, String> {
     *i += 1;
     match args.get(*i) {
@@ -65,12 +79,17 @@ pub fn parse(args: &[String]) -> Result<Parsed, String> {
     let mut password_file: Option<String> = None;
     let mut i = 0;
     while i < args.len() {
-        let arg = args[i].as_str();
+        let raw = args[i].as_str();
+        // Semua flag menerima bentuk `--flag=nilai` maupun `--flag nilai`.
+        let (arg, inline) = match raw.split_once('=') {
+            Some((name, value)) if name.starts_with("--") => (name, Some(value.to_string())),
+            _ => (raw, None),
+        };
         match arg {
             "--help" | "-h" => return Ok(Parsed::Help),
-            "--host" => host = Some(value_for("--host", args, &mut i)?),
+            "--host" => host = Some(take_value("--host", inline, args, &mut i)?),
             "--port" => {
-                let raw = value_for("--port", args, &mut i)?;
+                let raw = take_value("--port", inline, args, &mut i)?;
                 let n: u32 = raw
                     .parse()
                     .map_err(|_| format!("--port must be a number, not {raw}\n\n{USAGE}"))?;
@@ -79,9 +98,9 @@ pub fn parse(args: &[String]) -> Result<Parsed, String> {
                 }
                 port = Some(n as u16);
             }
-            "--user" => user = Some(value_for("--user", args, &mut i)?),
-            "--database" => database = Some(value_for("--database", args, &mut i)?),
-            "--password-file" => password_file = Some(value_for("--password-file", args, &mut i)?),
+            "--user" => user = Some(take_value("--user", inline, args, &mut i)?),
+            "--database" => database = Some(take_value("--database", inline, args, &mut i)?),
+            "--password-file" => password_file = Some(take_value("--password-file", inline, args, &mut i)?),
             // `--password` dan `--password=nilai` sama-sama ditolak, dan nilainya
             // tidak pernah digemakan.
             "--password" | "-p" => {
@@ -148,9 +167,20 @@ pub fn parse(args: &[String]) -> Result<Parsed, String> {
     }))
 }
 
+/// Isi berkas sandi, ditambah peringatan bila izin berkasnya tidak bisa
+/// dipastikan (Windows).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PasswordFile {
+    pub password: String,
+    pub warning: Option<String>,
+}
+
 /// Baca isi berkas sandi. Baris baru di ujung dibuang.
-pub fn read_password_file(path: &str) -> Result<String, String> {
-    // Berkas sandi yang bisa dibaca pengguna lain bukan berkas sandi yang layak.
+///
+/// Di Unix berkas yang bisa dibaca pengguna lain DITOLAK. Di Windows SQLsan
+/// memeriksa daftar izin lewat `icacls`; kalau pemeriksaan itu tidak bisa
+/// dilakukan, pengguna diberi peringatan, bukan dibiarkan tanpa kabar.
+pub fn read_password_file(path: &str) -> Result<PasswordFile, String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -165,11 +195,49 @@ pub fn read_password_file(path: &str) -> Result<String, String> {
     }
     let raw = std::fs::read_to_string(path)
         .map_err(|e| format!("cannot read the password file {path}: {e}"))?;
-    let pw = raw.trim_end_matches(&['\r', '\n'][..]).to_string();
-    if pw.is_empty() {
+    let password = raw.trim_end_matches(&['\r', '\n'][..]).to_string();
+    if password.is_empty() {
         return Err(format!("the password file {path} is empty"));
     }
-    Ok(pw)
+    Ok(PasswordFile {
+        password,
+        warning: acl_warning_for(path),
+    })
+}
+
+/// Peringatan dari keluaran `icacls` bila berkas bisa dibaca principal luas.
+/// Dipisah supaya bisa diuji tanpa Windows.
+pub fn acl_warning(text: &str) -> Option<String> {
+    const BROAD: [&str; 3] = ["Everyone", "BUILTIN\\Users", "Authenticated Users"];
+    if BROAD.iter().any(|p| text.contains(p)) {
+        return Some(
+            "The password file can be read by other accounts on this computer (its permissions allow Everyone, Users, or Authenticated Users). Restrict it to your own account, for example: icacls \"file\" /inheritance:r /grant:r \"%USERNAME%:R\""
+                .to_string(),
+        );
+    }
+    None
+}
+
+#[cfg(windows)]
+fn acl_warning_for(path: &str) -> Option<String> {
+    match std::process::Command::new("icacls").arg(path).output() {
+        Ok(out) => {
+            let text = String::from_utf8_lossy(&out.stdout).to_string();
+            acl_warning(&text).or(Some(
+                "SQLsan could not find a restricted permission entry for the password file. Make sure only your own account can read it."
+                    .to_string(),
+            ))
+        }
+        Err(_) => Some(
+            "SQLsan could not check who can read the password file (icacls is unavailable). Make sure only your own account can read it."
+                .to_string(),
+        ),
+    }
+}
+
+#[cfg(not(windows))]
+fn acl_warning_for(_path: &str) -> Option<String> {
+    None
 }
 
 /// Laporkan galat argumen ke stderr dan kembalikan kode keluar. Tidak menulis
@@ -264,7 +332,7 @@ mod tests {
     fn nilai_argumen_tidak_digemakan() {
         let e = parse(&a(&["--host", "h", "--port", "3306", "--user", "u", "--apa=sandi-rahasia"])).unwrap_err();
         assert!(!e.contains("sandi-rahasia"), "nilai tidak boleh tercetak: {e}");
-        assert!(e.contains("--apa=***"), "{e}");
+        assert!(e.contains("--apa"), "nama flag boleh muncul: {e}");
 
         let e2 = parse(&a(&["--host", "h", "--port", "3306", "--user", "u", "--password=sandi-rahasia"])).unwrap_err();
         assert!(!e2.contains("sandi-rahasia"), "sandi tidak boleh tercetak: {e2}");
@@ -290,8 +358,43 @@ mod tests {
         assert!(!err.contains("rahasia"), "isi berkas tidak boleh bocor: {err}");
 
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).unwrap();
-        assert_eq!(read_password_file(p.to_str().unwrap()).unwrap(), "rahasia");
+        assert_eq!(
+            read_password_file(p.to_str().unwrap()).unwrap().password,
+            "rahasia"
+        );
         let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
+    fn peringatan_acl_mengenali_principal_luas() {
+        let lebar = "C:\\pw.txt BUILTIN\\Users:(I)(RX)\n           Everyone:(I)(RX)\n";
+        assert!(acl_warning(lebar).is_some());
+        let sempit = "C:\\pw.txt DESKTOP\\budi:(R)\n";
+        assert!(acl_warning(sempit).is_none());
+    }
+
+    #[test]
+    fn bentuk_sama_dengan_tanda_sama_diterima() {
+        let got = parse(&a(&[
+            "--host=127.0.0.1",
+            "--port=3306",
+            "--user=root",
+            "--database=toko",
+            "--password-file=/tmp/pw.txt",
+        ]))
+        .unwrap();
+        match got {
+            Parsed::Connect(c) => {
+                assert_eq!(c.host, "127.0.0.1");
+                assert_eq!(c.port, 3306);
+                assert_eq!(c.user, "root");
+                assert_eq!(c.database.as_deref(), Some("toko"));
+                assert_eq!(c.password_file.as_deref(), Some("/tmp/pw.txt"));
+            }
+            other => panic!("harus Connect, dapat {other:?}"),
+        }
+        let e = parse(&a(&["--host="])).unwrap_err();
+        assert!(e.contains("--host needs a value"), "{e}");
     }
 
     #[test]

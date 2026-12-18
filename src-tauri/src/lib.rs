@@ -46,13 +46,54 @@ impl AppState {
             startup,
             paths: paths::ApprovedPaths::new(),
         };
-        // Folder tujuan job yang sudah tersimpan pernah dipilih lewat dialog saat
-        // job dibuat, jadi didaftarkan lagi di proses ini. Tanpa ini, backup
-        // terjadwal gagal setelah aplikasi dijalankan ulang.
-        if let Ok(store) = schedule::JobStore::load(&state.jobs_path()) {
-            for job in &store.jobs {
-                let _ = state.paths.approve(std::path::Path::new(&job.output_dir));
+        // SEED DAFTAR FOLDER BACKUP DARI JOB TERSIMPAN. Alasan lengkapnya:
+        //
+        // 1. Daftar folder yang disetujui hidup di memori proses, jadi tanpa seed
+        //    ini setiap backup terjadwal akan gagal setelah aplikasi dijalankan
+        //    ulang, padahal job-nya sah dan dulu dibuat lewat dialog.
+        // 2. Seed ini TIDAK membuka jalan baru untuk perintah berkas: folder hanya
+        //    masuk daftar folder (`backup_dirs`), yang dibaca `require_backup_dir`
+        //    saja. db_export, db_dump, db_restore, dan db_import_csv memakai daftar
+        //    berkas yang terpisah, jadi folder backup tidak pernah membuat sebuah
+        //    path sah untuk restore atau impor CSV.
+        // 3. Hanya job dengan `folder_approved = true` yang ikut di-seed. Nilai itu
+        //    hanya bisa diset app_save_backup_job setelah folder lolos pemeriksaan
+        //    dialog di versi ini. Job lama (dibuat sebelum pemeriksaan ada) tetap
+        //    false setelah dimuat, jadi jadwalnya tidak dijalankan dan pengguna
+        //    diminta memilih foldernya lagi.
+        // 4. Entri yang bukan direktori dilewati dengan catatan, bukan diam.
+        //
+        // Kalau nanti folder tujuan bisa datang dari sumber lain (impor job,
+        // sinkronisasi, argumen baris perintah), sumber itu WAJIB lewat dialog dan
+        // allowlist yang sama, bukan menambah pengecualian di sini.
+        match schedule::JobStore::load(&state.jobs_path()) {
+            Ok(store) => {
+                for job in &store.jobs {
+                    if !job.folder_approved {
+                        eprintln!(
+                            "sqlsan: backup job \"{}\" needs its folder picked again; its schedule is paused",
+                            job.name
+                        );
+                        continue;
+                    }
+                    let dir = std::path::Path::new(&job.output_dir);
+                    if !dir.is_dir() {
+                        eprintln!(
+                            "sqlsan: backup job \"{}\" points at {}, which is not a folder; skipped",
+                            job.name,
+                            job.output_dir
+                        );
+                        continue;
+                    }
+                    if let Err(e) = state.paths.approve_folder(dir) {
+                        eprintln!(
+                            "sqlsan: cannot approve the backup folder of job \"{}\": {}",
+                            job.name, e
+                        );
+                    }
+                }
             }
+            Err(e) => eprintln!("sqlsan: cannot read the backup jobs: {e}"),
         }
         state
     }
@@ -218,6 +259,8 @@ pub struct SessionInfoDto {
 pub struct ConnectResult {
     server: sqlsan_db::session::ServerInfo,
     databases: Vec<introspect::DatabaseInfo>,
+    /// Peringatan yang perlu ditampilkan ke pengguna (mis. izin berkas sandi).
+    warning: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -260,6 +303,8 @@ pub struct JobDto {
     include_data: bool,
     last_run: Option<String>,
     last_result: Option<String>,
+    /// False berarti folder tujuan perlu dipilih ulang lewat dialog.
+    folder_approved: bool,
 }
 
 impl From<schedule::BackupJob> for JobDto {
@@ -276,6 +321,7 @@ impl From<schedule::BackupJob> for JobDto {
             include_data: j.include_data,
             last_run: j.last_run.map(|d| d.to_rfc3339()),
             last_result: j.last_result,
+            folder_approved: j.folder_approved,
         }
     }
 }
@@ -311,6 +357,7 @@ impl JobInput {
             include_data: self.include_data,
             last_run: None,
             last_result: None,
+            folder_approved: false,
         }
     }
 }
@@ -386,7 +433,11 @@ async fn app_connect(state: State<'_, Arc<AppState>>, id: String) -> CmdResult<C
     let info = session.info().clone();
     let mut guard = state.session.lock().await;
     *guard = Some(Arc::new(session));
-    Ok(ConnectResult { server: info, databases })
+    Ok(ConnectResult {
+        server: info,
+        databases,
+        warning: None,
+    })
 }
 
 #[tauri::command]
@@ -451,14 +502,18 @@ async fn app_startup_connect(state: State<'_, Arc<AppState>>) -> CmdResult<Conne
     let mut cfg = ConnectionConfig::new("Command line", &args.host, args.port, &args.user);
     cfg.id = "cli".to_string();
     cfg.default_database = args.database.clone().unwrap_or_default();
-    let session = Session::connect(&cfg, &pw).await.map_err(err)?;
+    let session = Session::connect(&cfg, &pw.password).await.map_err(err)?;
     let databases = introspect::list_databases(&session).await.map_err(err)?;
     let info = session.info().clone();
     {
         let mut guard = state.session.lock().await;
         *guard = Some(Arc::new(session));
     }
-    Ok(ConnectResult { server: info, databases })
+    Ok(ConnectResult {
+        server: info,
+        databases,
+        warning: pw.warning,
+    })
 }
 
 /// Dialog simpan dari sisi Rust: path yang dipilih dicatat sebagai path yang
@@ -499,7 +554,7 @@ async fn app_pick_folder(
     match chosen {
         Some(fp) => {
             let path = fp.into_path().map_err(err)?;
-            state.paths.approve(&path).map(Some)
+            state.paths.approve_folder(&path).map(Some)
         }
         None => Ok(None),
     }
@@ -1178,8 +1233,12 @@ async fn app_save_backup_job(state: State<'_, Arc<AppState>>, job: JobInput) -> 
     let mut store = schedule::JobStore::load(&path).map_err(err)?;
     let mut new_job = job.into_job();
     // WAJIB: folder tujuan harus berasal dari dialog. Tanpa ini webview bisa
-    // menyimpan job yang menulis dump ke folder mana pun.
-    new_job.output_dir = paths::require_backup_dir(&state.paths, &new_job.output_dir)?;
+    // menyimpan job yang menulis dump ke folder mana pun. Pesannya menyebut nama
+    // job supaya pengguna tahu job mana yang perlu diperbaiki.
+    new_job.output_dir = state
+        .paths
+        .require_backup_dir(&new_job.output_dir, &new_job.name)?;
+    new_job.folder_approved = true;
     if let Some(old) = store.jobs.iter().find(|j| j.id == new_job.id) {
         new_job.last_run = old.last_run;
         new_job.last_result = old.last_result.clone();
@@ -1236,9 +1295,18 @@ async fn perform_backup(job: &schedule::BackupJob, state: &AppState) -> Result<S
         .map_err(|e| e.to_string())?;
     // Folder tujuan diperiksa lagi DI SINI, bukan hanya saat job disimpan: berkas
     // jobs.json bisa berubah di luar aplikasi (disunting tangan, disalin dari mesin
-    // lain), dan pemeriksaan saat simpan saja tidak menutup jalur itu. Daftar
-    // disetujui diisi dari dialog folder dan dari job yang sudah tersimpan.
-    let output_dir = paths::require_backup_dir(&state.paths, &job.output_dir)?;
+    // lain), dan pemeriksaan saat simpan saja tidak menutup jalur itu. Daftar yang
+    // dibaca di sini adalah daftar folder backup, terpisah dari daftar berkas yang
+    // dipakai ekspor/dump/restore/impor.
+    if !job.folder_approved {
+        return Err(format!(
+            "the backup folder of job \"{}\" needs to be picked again in the job settings",
+            job.name
+        ));
+    }
+    let output_dir = state
+        .paths
+        .require_backup_dir(&job.output_dir, &job.name)?;
     let file_path = schedule::unique_path(&output_dir, &job.file_name(chrono::Utc::now()))
         .map_err(|e| e.to_string())?;
     let mut opts = dump::DumpOptions::new(&job.database);
@@ -1286,7 +1354,20 @@ pub fn run(startup: Option<cli::StartupArgs>) {
                         Err(_) => continue,
                     };
                     for job in schedule::due_jobs(&store.jobs, chrono::Utc::now()) {
-                        let _ = run_job(&scheduler_state, &job.id).await;
+                        // Job yang foldernya belum disetujui di sesi ini tidak
+                        // dijalankan; pengguna melihat tandanya di daftar job.
+                        if !job.folder_approved
+                            || !scheduler_state.paths.backup_dir_approved(&job.output_dir)
+                        {
+                            eprintln!(
+                                "sqlsan: backup job \"{}\" is paused until its folder is picked again",
+                                job.name
+                            );
+                            continue;
+                        }
+                        if let Err(e) = run_job(&scheduler_state, &job.id).await {
+                            eprintln!("sqlsan: backup job \"{}\" failed: {}", job.name, e);
+                        }
                     }
                 }
             });
