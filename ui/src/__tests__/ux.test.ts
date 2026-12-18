@@ -2,7 +2,7 @@
 // susunan kerja yang diingat, klasifikasi galat, dan kueri tersimpan.
 import { beforeEach, describe, expect, it } from "vitest";
 
-import { detectDelimiter, normalizeRows, parseCsv } from "../csv";
+import { decodeCsvBytes, detectDelimiter, normalizeRows, parseCsv } from "../csv";
 import { rowsToText, quoteSqlValue } from "../copy";
 import { explainError, isConnectionLost } from "../errors";
 import { emptyLayout, loadLayout, saveLayout } from "../layout";
@@ -34,6 +34,27 @@ describe("pembaca CSV", () => {
   it("mengenali titik koma sebagai pemisah", () => {
     expect(detectDelimiter("a;b;c\n1;2;3")).toBe(";");
     expect(parseCsv("a;b\n1;2", ";")[1]).toEqual(["1", "2"]);
+  });
+
+  it("menolak berkas yang bukan UTF-8 dengan pesan yang menyuruh simpan ulang", () => {
+    // 0xE9 adalah "é" pada Latin-1: bukan urutan UTF-8 yang sah.
+    const latin1 = new Uint8Array([0x69, 0x64, 0x2c, 0x6e, 0x61, 0x6d, 0x61, 0x0a, 0x31, 0x2c, 0x63, 0x61, 0x66, 0xe9]);
+    expect(() => decodeCsvBytes(latin1, "produk.csv")).toThrow(/produk\.csv" is not valid UTF-8/);
+    expect(() => decodeCsvBytes(latin1, "produk.csv")).toThrow(/Save it as CSV UTF-8/);
+  });
+
+  it("membuang BOM setelah decode dan tetap membaca header dengan benar", () => {
+    const bytes = new TextEncoder().encode("\uFEFFid,nama\n1,kopi");
+    const text = decodeCsvBytes(bytes, "produk.csv");
+    expect(text.charCodeAt(0)).not.toBe(0xfeff);
+    expect(parseCsv(text)[0]).toEqual(["id", "nama"]);
+  });
+
+  it("menolak satu catatan yang lebih besar dari batas (kutip tidak ditutup)", () => {
+    expect(() => parseCsv('id,nama\n1,"kopi gayo\n2,teh', ",", 16)).toThrow(
+      /One CSV record is larger than 16 bytes \(near line 2\)/,
+    );
+    expect(() => parseCsv('id,nama\n1,"kopi gayo\n2,teh', ",", 16)).toThrow(/quote that is never closed/);
   });
 
   it("menyeragamkan lebar baris", () => {

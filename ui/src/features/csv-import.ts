@@ -2,7 +2,7 @@
 // lalu masukkan. Semua baris masuk dalam satu transaksi (batal semua kalau
 // satu gagal) kecuali pengguna memilih untuk melanjutkan baris yang berhasil.
 import { api, type ColumnInfo, type DatabaseInfo } from "../api";
-import { detectDelimiter, normalizeRows, parseCsv } from "../csv";
+import { decodeCsvBytes, detectDelimiter, normalizeRows, parseCsv } from "../csv";
 import { el, errorModal, modal, toast } from "../dialogs";
 import { rawErrorText } from "../errors";
 import type { Cell } from "../lib";
@@ -157,7 +157,9 @@ export function importCsvDialog(databases: DatabaseInfo[], db?: string, table?: 
     if (!file) return;
     fileName.textContent = file.name;
     try {
-      const text = await file.text();
+      // Dibaca sebagai byte lalu di-decode ketat: berkas non-UTF-8 ditolak
+      // dengan pesan, tidak diganti karakter rusak diam-diam.
+      const text = decodeCsvBytes(await file.arrayBuffer(), file.name);
       const delimiter = detectDelimiter(text);
       rows = parseCsv(text, delimiter);
       if (!rows.length) {
