@@ -141,8 +141,10 @@ export function modal(opts: ModalOptions): () => void {
 export function confirmDialog(
   title: string,
   message: string,
-  danger = false,
-  confirmLabel = "Continue",
+  danger: boolean,
+  // WAJIB: label harus menyebut akibatnya. Tidak ada nilai bawaan "Continue",
+  // supaya dialog tanpa label tidak bisa dibuat sama sekali.
+  confirmLabel: string,
 ): Promise<boolean> {
   return new Promise((resolve) => {
     let done = false;

@@ -287,6 +287,7 @@ export async function designTableDialog(db: string, table: string | null, onDone
                 "Rename this column?",
                 `Column "${oldCol.name}" is gone and "${newCol.name}" is new, with the same type.\n\nRename "${oldCol.name}" to "${newCol.name}" and keep its data? Choosing No drops the old column and its data.`,
                 false,
+                "Rename column",
               );
               if (doRename) {
                 design.renames = [{ from: oldCol.name, to: newCol.name }];
@@ -312,6 +313,7 @@ export async function designTableDialog(db: string, table: string | null, onDone
               "Columns will be dropped",
               `These columns and their data will be removed:\n\n${dropped.join("\n")}\n\nRename a column instead if you only want to change its name.`,
               true,
+              "Drop columns",
             );
             if (!okDrop) return false;
           }
