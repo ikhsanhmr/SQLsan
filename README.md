@@ -219,15 +219,26 @@ Perilaku:
   per sistem, dan ini disebut apa adanya:
   - Linux/macOS: berkas dengan mode longgar (mis. `chmod 644`) **ditolak**.
   - Windows: SQLsan membaca security descriptor berkas lewat API Windows
-    (`GetNamedSecurityInfoW`), mengubahnya menjadi SDDL, lalu mencari izin untuk
-    Everyone, Users, atau Authenticated Users. SDDL memakai SID, bukan nama grup,
-    jadi hasilnya sama di Windows berbahasa apa pun. Kalau izin terbuka untuk
-    salah satu principal itu, aplikasi tetap menyambung tetapi menampilkan
-    peringatan yang menyebut principal-nya. Kalau security descriptor tidak bisa
-    dibaca, muncul peringatan bahwa izinnya tidak bisa dipastikan; keadaan itu
-    tidak pernah dianggap aman.
-  - Berkas yang hanya bisa dibaca pemilik, SYSTEM, dan Administrators tidak
-    memunculkan peringatan apa pun.
+    (`GetNamedSecurityInfoW`), mengubahnya menjadi SDDL, lalu memakai DAFTAR-PUTIH:
+    setiap entri yang mengizinkan harus terbukti milik akun Anda sendiri, SYSTEM,
+    atau Administrators. Selain itu diperingatkan, termasuk grup domain, Everyone,
+    Users, Authenticated Users, dan entri yang tidak bisa dinilai (ACE bersyarat
+    atau objek). SDDL memakai SID, bukan nama grup, jadi hasilnya sama di Windows
+    berbahasa apa pun.
+  - Pemilik berkas ikut diperiksa, bukan dipercaya: berkas yang dimiliki akun lain
+    (misalnya dibuat lebih dulu di folder yang bisa ditulis bersama) dilaporkan,
+    karena pemilik selalu bisa membaca dan mengubah izinnya.
+  - Kalau security descriptor atau SID akun Anda tidak bisa dibaca, atau berkasnya
+    tidak punya daftar akses sama sekali, aplikasi tetap menyambung tetapi
+    menampilkan peringatan. Keadaan yang tidak terbaca tidak pernah dianggap aman.
+  - Pada mesin yang gabung domain, nama akun di pesan peringatan bisa muncul
+    terlambat beberapa detik: SQLsan menanyakan nama SID ke Windows, dan untuk SID
+    domain pertanyaan itu diteruskan ke server domain. Kalau server domain tidak
+    bisa dihubungi, pesannya hanya menampilkan SID tanpa nama. Pemeriksaan izinnya
+    sendiri tetap berjalan dan hasilnya tidak berubah; yang bisa lambat hanya
+    tampilan namanya. Ini disengaja: pencarian nama dilakukan di jalur yang sama
+    dengan penyambungan, dan memindahkannya ke latar belakang akan mengubah alur
+    koneksi, jadi risikonya dicatat di sini alih-alih diperbaiki tergesa-gesa.
 
 ## Mengetes
 
