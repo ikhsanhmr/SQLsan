@@ -248,8 +248,8 @@ export const api = {
   // query
   runQuery: (sql: string, page: number, pageSize: number, maxRows: number, confirmed: boolean, key?: string) =>
     call<ResultSet>("db_run_query", { sql, page, pageSize, maxRows, confirmed, key: key ?? null }),
-  runScript: (script: string, confirmed: boolean) =>
-    call<ResultSet[]>("db_run_script", { script, confirmed }),
+  runScript: (script: string, confirmed: boolean, key?: string) =>
+    call<ResultSet[]>("db_run_script", { script, confirmed, key: key ?? null }),
   cancelQuery: (key?: string) => call<void>("db_cancel_query", { key: key ?? null }),
 
   // edit baris

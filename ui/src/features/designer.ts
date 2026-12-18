@@ -229,6 +229,43 @@ export async function designTableDialog(db: string, table: string | null, onDone
                 .filter((x) => x.includes("DROP COLUMN"))
                 .map((x) => x.replace(/.*DROP COLUMN\s+`?([^`\s,;]+)`?.*/, "$1"))
             : [];
+          // B7: tawarkan rename kalau bentuknya satu kolom hilang + satu kolom baru
+          // dengan tipe sama. Rename dikirim eksplisit ke backend (CHANGE COLUMN),
+          // jadi isi kolom tidak hilang.
+          const added = existing
+            ? design.columns.filter((c) => !existing.columns.some((o) => o.name === c.name))
+            : [];
+          const removedCols = existing
+            ? existing.columns.filter((o) => !design.columns.some((c) => c.name === o.name))
+            : [];
+          if (removedCols.length === 1 && added.length === 1) {
+            const [oldCol] = removedCols;
+            const [newCol] = added;
+            if (oldCol.data_type === newCol.data_type) {
+              const doRename = await confirmDialog(
+                "Rename this column?",
+                `Column "${oldCol.name}" is gone and "${newCol.name}" is new, with the same type.\n\nRename "${oldCol.name}" to "${newCol.name}" and keep its data? Choosing No drops the old column and its data.`,
+                false,
+              );
+              if (doRename) {
+                design.renames = [{ from: oldCol.name, to: newCol.name }];
+                const renamed = await api
+                  .previewAlterTable(existing!, design)
+                  .catch(() => []);
+                const renamedText = renamed.filter(Boolean).join("\n");
+                if (!(await confirmDialog("Apply DDL", renamedText, true))) return false;
+                try {
+                  const sqls = await api.alterTable(existing!, design);
+                  toast(sqls.length ? `${sqls.length} ALTER statements executed.` : "No changes.");
+                  onDone();
+                } catch (e) {
+                  errorModal("Failed to apply changes", e);
+                  return false;
+                }
+                return false;
+              }
+            }
+          }
           if (dropped.length) {
             const okDrop = await confirmDialog(
               "Columns will be dropped",

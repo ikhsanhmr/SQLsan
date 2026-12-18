@@ -248,7 +248,14 @@ pub async fn columns(session: &Session, db: &str, table: &str) -> DbResult<Vec<C
             data_type: row[1].to_display(),
             column_type: row[2].to_display(),
             nullable: row[3].to_display().eq_ignore_ascii_case("YES"),
-            default: Some(row[4].to_display()).filter(|s| !s.is_empty()),
+            // COLUMN_DEFAULT NULL berarti "tanpa default"; string kosong berarti
+            // DEFAULT ''. Keduanya harus dibedakan supaya MODIFY COLUMN tidak
+            // menghapus DEFAULT ''.
+            default: if row[4].is_null() {
+                None
+            } else {
+                Some(row[4].to_display())
+            },
             extra: row[5].to_display(),
             key: row[6].to_display(),
             charset: Some(row[7].to_display()).filter(|s| !s.is_empty()),

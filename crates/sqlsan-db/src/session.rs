@@ -48,6 +48,8 @@ pub struct Session {
     info: ServerInfo,
     secret: Arc<String>,
     current_query_id: Arc<Mutex<std::collections::HashMap<String, u64>>>,
+    /// Database aktif (hasil USE terakhir) yang dipakai setiap koneksi baru.
+    active_db: Arc<Mutex<String>>,
     tunnel: Option<TunnelHandle>,
 }
 
@@ -74,9 +76,26 @@ impl Session {
             .acquire_timeout(timeout)
             .connect_with(opts.clone())
             .await?;
+        // Database aktif disimpan di sesi; setiap koneksi baru di pool menjalankan
+        // USE, jadi query di tab mana pun mendarat di database yang benar.
+        let active_db = Arc::new(Mutex::new(cfg.default_database.clone()));
+        let db_for_conn = active_db.clone();
         let work = MySqlPoolOptions::new()
             .max_connections(4)
             .acquire_timeout(timeout)
+            .after_connect(move |conn, _meta| {
+                let db = db_for_conn.clone();
+                Box::pin(async move {
+                    let name = db.lock().map(|g| g.clone()).unwrap_or_default();
+                    if !name.is_empty() {
+                        let sql = format!("USE {}", crate::sqltext::quote_ident(&name));
+                        sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+                            .execute(&mut *conn)
+                            .await?;
+                    }
+                    Ok(())
+                })
+            })
             .connect_with(opts)
             .await?;
         let info = read_server_info(&admin, host, port).await?;
@@ -87,6 +106,7 @@ impl Session {
             info,
             secret: Arc::new(password.to_string()),
             current_query_id: Arc::new(Mutex::new(std::collections::HashMap::new())),
+            active_db,
             tunnel,
         })
     }
@@ -195,6 +215,9 @@ impl Session {
     pub async fn use_database(&self, db: &str) -> DbResult<()> {
         if db.is_empty() {
             return Ok(());
+        }
+        if let Ok(mut g) = self.active_db.lock() {
+            *g = db.to_string();
         }
         let mut conn = self.work_conn().await?;
         sqlx::raw_sql(sqlx::AssertSqlSafe(format!(

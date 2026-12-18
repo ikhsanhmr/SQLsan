@@ -341,6 +341,113 @@ pub fn qualify(db: &str, table: &str) -> String {
     }
 }
 
+/// Bentuk ternormalisasi untuk pencocokan kata kunci: komentar eksekusi
+/// (`/*! ... */`) dibuka, komentar biasa dibuang, semua deret spasi/tab/newline
+/// menjadi satu spasi, lalu dihuruf-besarkan.
+///
+/// Dipakai guard supaya "INTO\nOUTFILE", "INTO  OUTFILE", "INTO\tOUTFILE", dan
+/// "INTO/**/OUTFILE" tidak lolos hanya karena beda spasi.
+pub fn normalize_for_match(sql: &str) -> String {
+    let b: Vec<char> = sql.chars().collect();
+    let mut out = String::with_capacity(sql.len());
+    let mut i = 0usize;
+    let mut st = St::Normal;
+    while i < b.len() {
+        let c = b[i];
+        match st {
+            St::Normal => {
+                if c == '\'' {
+                    st = St::Single;
+                    out.push(c);
+                } else if c == '"' {
+                    st = St::Double;
+                    out.push(c);
+                } else if c == '`' {
+                    st = St::Backtick;
+                    out.push(c);
+                } else if c == '#'
+                    || (c == '-'
+                        && i + 1 < b.len()
+                        && b[i + 1] == '-'
+                        && mysql_line_comment(&b, i + 2))
+                {
+                    while i < b.len() && b[i] != '\n' {
+                        i += 1;
+                    }
+                    out.push(' ');
+                } else if c == '/'
+                    && i + 1 < b.len()
+                    && b[i + 1] == '*'
+                    && i + 2 < b.len()
+                    && b[i + 2] == '!'
+                {
+                    i += 3;
+                    while i < b.len() && b[i].is_ascii_digit() {
+                        i += 1;
+                    }
+                    while i < b.len() && !(b[i] == '*' && i + 1 < b.len() && b[i + 1] == '/') {
+                        out.push(b[i]);
+                        i += 1;
+                    }
+                    i += 1;
+                    out.push(' ');
+                } else if c == '/' && i + 1 < b.len() && b[i + 1] == '*' {
+                    i += 2;
+                    while i < b.len() && !(b[i] == '*' && i + 1 < b.len() && b[i + 1] == '/') {
+                        i += 1;
+                    }
+                    i += 1;
+                    out.push(' ');
+                } else if c.is_whitespace() {
+                    out.push(' ');
+                } else {
+                    out.push(c);
+                }
+            }
+            St::Single => {
+                out.push(c);
+                if c == '\\' && i + 1 < b.len() {
+                    out.push(b[i + 1]);
+                    i += 1;
+                } else if c == '\'' {
+                    st = St::Normal;
+                }
+            }
+            St::Double => {
+                out.push(c);
+                if c == '\\' && i + 1 < b.len() {
+                    out.push(b[i + 1]);
+                    i += 1;
+                } else if c == '"' {
+                    st = St::Normal;
+                }
+            }
+            St::Backtick => {
+                out.push(c);
+                if c == '`' {
+                    st = St::Normal;
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    let mut collapsed = String::with_capacity(out.len());
+    let mut prev_space = false;
+    for ch in out.chars() {
+        if ch == ' ' {
+            if !prev_space {
+                collapsed.push(' ');
+            }
+            prev_space = true;
+        } else {
+            collapsed.push(ch);
+            prev_space = false;
+        }
+    }
+    collapsed.trim().to_uppercase()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

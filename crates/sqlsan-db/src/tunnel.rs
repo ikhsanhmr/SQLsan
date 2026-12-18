@@ -209,6 +209,24 @@ fn proxy(client: TcpStream, server: TcpStream) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Path ssh yang dipakai. Di Windows, `CreateProcess` mencari di folder aplikasi
+/// lebih dulu, jadi `ssh.exe` palsu di folder SQLsan bisa dijalankan dan menerima
+/// kredensial. Pakai lokasi resmi OpenSSH lebih dulu, baru PATH.
+pub fn ssh_binary() -> std::ffi::OsString {
+    if cfg!(windows) {
+        if let Ok(root) = std::env::var("SystemRoot") {
+            let p = std::path::Path::new(&root)
+                .join("System32")
+                .join("OpenSSH")
+                .join("ssh.exe");
+            if p.exists() {
+                return p.into_os_string();
+            }
+        }
+    }
+    std::ffi::OsString::from("ssh")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -250,22 +268,4 @@ mod tests {
         c.read_exact(&mut buf).unwrap();
         assert_eq!(&buf, b"halo");
     }
-}
-
-/// Path ssh yang dipakai. Di Windows, `CreateProcess` mencari di folder aplikasi
-/// lebih dulu, jadi `ssh.exe` palsu di folder SQLsan bisa dijalankan dan menerima
-/// kredensial. Pakai lokasi resmi OpenSSH lebih dulu, baru PATH.
-pub fn ssh_binary() -> std::ffi::OsString {
-    if cfg!(windows) {
-        if let Ok(root) = std::env::var("SystemRoot") {
-            let p = std::path::Path::new(&root)
-                .join("System32")
-                .join("OpenSSH")
-                .join("ssh.exe");
-            if p.exists() {
-                return p.into_os_string();
-            }
-        }
-    }
-    std::ffi::OsString::from("ssh")
 }

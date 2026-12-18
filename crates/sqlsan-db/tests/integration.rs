@@ -1224,3 +1224,82 @@ async fn schedule_logic_without_server() {
     schedule::record_run(&mut j, now, "ok");
     assert!(schedule::due_jobs(&[j], now).is_empty());
 }
+
+#[tokio::test]
+async fn skrip_memakai_satu_koneksi() {
+    let Some(c) = setup("SQLSAN_TEST_MYSQL", "oneconn").await else {
+        return;
+    };
+    // variabel sesi hanya bertahan bila semua pernyataan memakai koneksi yang sama
+    let opts = query::QueryOptions::default();
+    let out = query::run_all(
+        &c.s,
+        "SET @sqlsan_uji = 42; SELECT @sqlsan_uji AS v",
+        &opts,
+        true,
+    )
+    .await
+    .expect("skrip harus berhasil");
+    let last = out.last().expect("ada hasil");
+    assert_eq!(
+        last.rows[0][0].to_display(),
+        "42",
+        "variabel sesi harus bertahan"
+    );
+}
+
+#[tokio::test]
+async fn skrip_bisa_dibatalkan_lewat_kunci_tab() {
+    let Some(c) = setup("SQLSAN_TEST_MYSQL", "scriptcancel").await else {
+        return;
+    };
+    let opts = query::QueryOptions {
+        key: "tab-script".into(),
+        ..Default::default()
+    };
+    let s = &c.s;
+    let run = query::run_all(s, "SELECT SLEEP(30); SELECT 1", &opts, true);
+    let cancel = async {
+        tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+        s.cancel_key("tab-script").await
+    };
+    let started = std::time::Instant::now();
+    let (res, canc) = tokio::join!(run, cancel);
+    assert!(
+        canc.is_ok(),
+        "cancel harus menemukan query skrip: {:?}",
+        canc.err()
+    );
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(15),
+        "skrip tidak berhenti"
+    );
+    assert!(res.is_err() || res.unwrap().is_empty() || started.elapsed().as_secs() < 15);
+}
+
+#[tokio::test]
+async fn ganti_database_berlaku_di_semua_koneksi_pool() {
+    let Some(c) = setup("SQLSAN_TEST_MYSQL", "usepool").await else {
+        return;
+    };
+    // buat database kedua
+    c.s.exec_admin("CREATE DATABASE IF NOT EXISTS sqlsan_use_uji")
+        .await
+        .unwrap();
+    c.s.use_database("sqlsan_use_uji").await.unwrap();
+    // dua query berurutan bisa memakai koneksi berbeda dari pool
+    for _ in 0..4 {
+        let rs = query::run(
+            &c.s,
+            "SELECT DATABASE() AS d",
+            &query::QueryOptions::default(),
+            true,
+        )
+        .await
+        .unwrap();
+        assert_eq!(rs.rows[0][0].to_display(), "sqlsan_use_uji");
+    }
+    let _ =
+        c.s.exec_admin("DROP DATABASE IF EXISTS sqlsan_use_uji")
+            .await;
+}

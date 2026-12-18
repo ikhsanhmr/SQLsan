@@ -50,7 +50,7 @@ pub fn core_keyword(sql: &str) -> String {
 
 /// Penulisan yang tidak terlihat dari kata kunci pertama.
 fn writes_sideways(sql: &str) -> Option<&'static str> {
-    let up = strip_literals(sql).to_uppercase();
+    let up = crate::sqltext::normalize_for_match(sql);
     if up.contains("INTO OUTFILE") || up.contains("INTO DUMPFILE") {
         return Some("SELECT ... INTO OUTFILE/DUMPFILE writes a file on the server");
     }
@@ -101,6 +101,23 @@ pub fn enforce_read_only(cfg: &ConnectionConfig, sql: &str) -> DbResult<()> {
     if !cfg.read_only {
         return Ok(());
     }
+    // Komentar eksekusi MySQL bisa menyembunyikan pernyataan tambahan
+    // ("SELECT 1 /*!50000 ; DROP TABLE t; -- */"), jadi di koneksi read-only
+    // bentuk itu ditolak seluruhnya.
+    if sql.contains("/*!") {
+        return Err(DbError::Denied(format!(
+            "connection \"{}\" is read-only; MySQL executable comments (/*! ... */) are not allowed here",
+            cfg.name
+        )));
+    }
+    // Cek pada teks ASLI: split_statements membuang komentar, sehingga
+    // "INTO/**/OUTFILE" akan menjadi "INTOOUTFILE" dan lolos.
+    if let Some(reason) = writes_sideways(sql) {
+        return Err(DbError::Denied(format!(
+            "connection \"{}\" is read-only; {}",
+            cfg.name, reason
+        )));
+    }
     let stmts = split_statements(sql);
     if stmts.is_empty() && !sql.trim().is_empty() {
         return Err(DbError::Denied(
@@ -122,12 +139,6 @@ pub fn enforce_read_only(cfg: &ConnectionConfig, sql: &str) -> DbResult<()> {
                 "connection \"{}\" is read-only; statement {} was not executed",
                 cfg.name,
                 core_keyword(&stmt)
-            )));
-        }
-        if let Some(reason) = writes_sideways(&stmt) {
-            return Err(DbError::Denied(format!(
-                "connection \"{}\" is read-only; {}",
-                cfg.name, reason
             )));
         }
     }
@@ -304,5 +315,57 @@ mod read_only_hardening_tests {
     fn select_biasa_tetap_boleh() {
         assert!(enforce_read_only(&ro(), "SELECT * FROM t WHERE id = 1").is_ok());
         assert!(enforce_read_only(&ro(), "/* catatan */ SELECT 1").is_ok());
+    }
+}
+
+#[cfg(test)]
+mod whitespace_bypass_tests {
+    use super::*;
+
+    fn ro() -> ConnectionConfig {
+        let mut cfg = ConnectionConfig::new("test", "127.0.0.1", 3306, "u");
+        cfg.read_only = true;
+        cfg
+    }
+
+    #[test]
+    fn into_outfile_dengan_spasi_aneh_ditolak() {
+        for sql in [
+            "SELECT * FROM t INTO\nOUTFILE '/tmp/x'",
+            "SELECT * FROM t INTO  OUTFILE '/tmp/x'",
+            "SELECT * FROM t INTO\tOUTFILE '/tmp/x'",
+            "SELECT * FROM t INTO/**/OUTFILE '/tmp/x'",
+            "SELECT * FROM t INTO /* catatan */ OUTFILE '/tmp/x'",
+        ] {
+            assert!(
+                enforce_read_only(&ro(), sql).is_err(),
+                "harus ditolak: {sql:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn for_update_dengan_spasi_aneh_ditolak() {
+        for sql in [
+            "SELECT * FROM t FOR\nUPDATE",
+            "SELECT * FROM t FOR  UPDATE",
+            "SELECT * FROM t FOR/**/UPDATE",
+            "SELECT * FROM t LOCK IN  SHARE MODE",
+        ] {
+            assert!(
+                enforce_read_only(&ro(), sql).is_err(),
+                "harus ditolak: {sql:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn komentar_eksekusi_dengan_titik_koma_ditolak() {
+        assert!(enforce_read_only(&ro(), "SELECT 1 /*!50000 ; DROP TABLE t; -- */").is_err());
+    }
+
+    #[test]
+    fn select_biasa_dengan_spasi_aneh_tetap_boleh() {
+        assert!(enforce_read_only(&ro(), "SELECT  *\nFROM t WHERE id = 1").is_ok());
     }
 }

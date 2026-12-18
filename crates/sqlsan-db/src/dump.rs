@@ -128,7 +128,7 @@ pub async fn dump<W: Write>(
                     .join(", "),
                 qualify(&opts.database, name)
             );
-            let mut cols: Vec<String> = writable;
+            let cols: Vec<String> = writable;
             let mut batch: Vec<String> = Vec::new();
             let batch_size = opts.row_batch.max(1);
             let mut io_err: Option<std::io::Error> = None;

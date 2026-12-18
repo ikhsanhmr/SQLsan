@@ -27,6 +27,7 @@ export class ResultGrid {
   private status!: HTMLElement;
   private selected: number | null = null;
   private statusText = el("span");
+  private pager = el("span", { class: "pager" });
   private pageLabel = el("span");
   private sizeSelect = el("select") as HTMLSelectElement;
   private filterInput = el("input", { type: "search", placeholder: "search in results…" }) as HTMLInputElement;
@@ -70,14 +71,15 @@ export class ResultGrid {
       this.checked.clear();
       this.render();
     };
-    const pager = el("span", { class: "pager" }, [
+    this.pager.append(
       prev,
       this.pageLabel,
       next,
       el("span", { text: "  size " }),
       this.sizeSelect,
       this.filterInput,
-    ]);
+    );
+    const pager = this.pager;
     this.status.append(this.statusText, pager);
     this.root.append(this.head, scroll, this.status);
     this.renderEmpty();
@@ -127,7 +129,10 @@ export class ResultGrid {
     this.head.innerHTML = "";
     this.body.innerHTML = "";
     this.spacer.style.height = "0px";
-    this.status.textContent = "No results yet.";
+    // Jangan menulis ke wadah status: di dalamnya ada pager dan kotak pencarian.
+    this.statusText.textContent = "No results yet.";
+    this.pageLabel.textContent = "";
+    this.filterInput.value = "";
   }
 
   private view(): Cell[][] {
@@ -215,6 +220,9 @@ export class ResultGrid {
       this.filter ? `filter: "${this.filter}"` : "",
     ].filter(Boolean);
     this.statusText.textContent = bits.join(" · ");
+    // N3: pernyataan tanpa hasil (INSERT/UPDATE/DDL) tidak boleh punya pager,
+    // karena paging akan menjalankan ulang pernyataan itu.
+    this.pager.style.display = this.rs.columns.length > 0 ? "" : "none";
     this.pageLabel.textContent = ` page ${this.page} `;
     if (this.filterInput.value !== this.filter) this.filterInput.value = this.filter;
     if (this.sizeSelect.value !== String(this.pageSize)) this.sizeSelect.value = String(this.pageSize);

@@ -546,11 +546,16 @@ async fn db_run_script(
     state: State<'_, Arc<AppState>>,
     script: String,
     confirmed: bool,
+    key: Option<String>,
 ) -> CmdResult<Vec<ResultSet>> {
     state
         .with_session(|s| async move {
             let s = s.as_ref();
-            query::run_all(s, &script, &query::QueryOptions::default(), confirmed)
+            let opts = query::QueryOptions {
+                key: key.unwrap_or_default(),
+                ..Default::default()
+            };
+            query::run_all(s, &script, &opts, confirmed)
                 .await
                 .map_err(err)
         })

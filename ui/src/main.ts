@@ -606,7 +606,7 @@ async function runSql(sql: string, db?: string, table?: string) {
     // SQL-09: lebih dari satu pernyataan dijalankan berurutan lewat run_script;
     // MySQL menolak beberapa pernyataan dalam satu eksekusi biasa.
     if (statementCount(sql) > 1) {
-      const results = await api.runScript(sql, reasons.length > 0);
+      const results = await api.runScript(sql, reasons.length > 0, editor.activeTab()?.id);
       const last = results[results.length - 1];
       if (last) {
         grid.setHandlers({

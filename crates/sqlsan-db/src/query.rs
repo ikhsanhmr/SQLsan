@@ -40,7 +40,11 @@ pub fn build_paged_sql(sql: &str, page: u32, page_size: u32) -> (String, bool) {
     let kw = first_keyword(body);
     let select_like = matches!(kw.as_str(), "SELECT" | "WITH" | "TABLE");
     let has_limit = has_top_level_keyword(body, "LIMIT");
-    if select_like && !has_limit && page > 0 && page_size > 0 {
+    let locks = {
+        let up = crate::sqltext::normalize_for_match(body);
+        up.contains("FOR UPDATE") || up.contains("LOCK IN SHARE MODE")
+    };
+    if select_like && !has_limit && !locks && page > 0 && page_size > 0 {
         let offset = (page.saturating_sub(1)) as u64 * page_size as u64;
         // Tempelkan LIMIT/OFFSET langsung: membungkusnya dalam derived table
         // ("SELECT * FROM (...) AS x") gagal pada join yang punya nama kolom kembar
@@ -73,7 +77,7 @@ pub fn columns_of(row: &MySqlRow) -> Vec<ColumnMeta> {
 const SAFE_JS_INT: i64 = 9_007_199_254_740_991;
 
 fn safe_int(v: i64) -> Cell {
-    if v.abs() > SAFE_JS_INT {
+    if !(-SAFE_JS_INT..=SAFE_JS_INT).contains(&v) {
         Cell::Text(v.to_string())
     } else {
         Cell::Int(v)
@@ -109,11 +113,11 @@ pub fn decode_cell(row: &MySqlRow, i: usize) -> Cell {
         "TINYINT" | "SMALLINT" | "MEDIUMINT" | "INT" | "BIGINT" | "YEAR" => {
             if unsigned {
                 row.try_get::<u64, _>(i)
-                    .map(|v| safe_int_u(v))
+                    .map(safe_int_u)
                     .unwrap_or_else(|_| text_or_bytes(row, i))
             } else {
                 row.try_get::<i64, _>(i)
-                    .map(|v| safe_int(v))
+                    .map(safe_int)
                     .unwrap_or_else(|_| text_or_bytes(row, i))
             }
         }
@@ -229,7 +233,11 @@ pub async fn run(
     Ok(rs)
 }
 
-/// Jalankan script berisi beberapa pernyataan, berurutan.
+/// Jalankan script berisi beberapa pernyataan, berurutan, di SATU koneksi.
+///
+/// Satu koneksi penting supaya "START TRANSACTION; INSERT; COMMIT",
+/// "SET @x = 1; SELECT @x", dan "USE db; SELECT ..." berperilaku benar.
+/// Kunci pembatalan dipakai bersama supaya Cancel menghentikan skrip ini.
 pub async fn run_all(
     session: &Session,
     script: &str,
@@ -239,10 +247,31 @@ pub async fn run_all(
     guard::enforce_read_only(&session.cfg, script)?;
     guard::enforce_confirmation(script, confirmed)?;
     let mut out = Vec::new();
+    let mut conn = session.work_conn().await?;
+    let id = connection_id(&mut conn).await.ok();
+    session.set_current_query(&opts.key, id);
+    let mut result: DbResult<()> = Ok(());
     for stmt in crate::sqltext::split_statements(script) {
-        let rs = run(session, &stmt, opts, true).await?;
-        out.push(rs);
+        if let Err(e) = guard::enforce_read_only(&session.cfg, &stmt)
+            .and_then(|_| guard::enforce_confirmation(&stmt, true))
+        {
+            result = Err(e);
+            break;
+        }
+        let (sql, _) = build_paged_sql(&stmt, 0, 0);
+        match fetch_rows(&mut conn, &sql, opts.max_rows).await {
+            Ok(mut rs) => {
+                rs.sql = stmt.clone();
+                out.push(rs);
+            }
+            Err(e) => {
+                result = Err(e);
+                break;
+            }
+        }
     }
+    session.set_current_query(&opts.key, None);
+    result?;
     Ok(out)
 }
 
