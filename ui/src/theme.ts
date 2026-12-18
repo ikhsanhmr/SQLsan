@@ -17,6 +17,9 @@ export function currentTheme(): ThemeName {
 export function applyTheme(name: ThemeName): void {
   document.documentElement.dataset.theme = name;
   localStorage.setItem(KEY, name);
+  // Editor CodeMirror menyimpan tema sebagai extension, bukan CSS: ia harus
+  // diberi tahu, kalau tidak baris kursor dan warnanya tetap memakai tema lama.
+  window.dispatchEvent(new CustomEvent("sqlsan:theme", { detail: name }));
 }
 
 export function initTheme(): void {

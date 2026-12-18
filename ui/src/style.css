@@ -371,7 +371,7 @@ body {
   flex: 0 0 auto; white-space: nowrap;
 }
 .pager button:hover:not(:disabled) { background: var(--accent-soft); color: var(--accent); }
-.pager button:disabled { opacity: .45; }
+.pager button:disabled { opacity: .45; cursor: not-allowed; }
 .pager .load-more { border-color: var(--accent-line); color: var(--accent); font-weight: 600; background: var(--accent-soft); }
 .pager input[type="search"] {
   height: 24px; border: 1px solid var(--border); border-radius: 6px;
@@ -409,7 +409,7 @@ button { font: inherit; }
   border-radius: 8px; padding: 5px 14px; min-width: 74px;
 }
 .modal button:hover:not(:disabled), .form button:hover:not(:disabled) { background: var(--surface-sunken); }
-.modal button:disabled, .form button:disabled { opacity: .55; cursor: default; }
+.modal button:disabled, .form button:disabled { opacity: .55; cursor: not-allowed; }
 .modal button.primary { border-color: var(--primary-border); background: var(--primary-bg); color: var(--primary-text); font-weight: 650; }
 /* Tombol sekunder di kaki dialog: lebih tenang dari tombol utama. */
 .modal-foot button:not(.primary) { color: var(--muted); }
@@ -714,6 +714,15 @@ table.preview td.num { color: var(--muted); text-align: right; }
 /* ikon mengikuti warna teks supaya tetap terlihat di tema gelap */
 .toolbar button svg { color: currentColor; }
 input, select, textarea { background: var(--surface); color: var(--text); border-color: var(--border); }
+
+/* Kontrol nonaktif harus terlihat nonaktif di semua tema: opacity yang jelas
+   berbeda dari kontrol aktif yang setara, dan kursor yang menyatakan bahwa
+   kontrol itu tidak bisa dipakai. Satu aturan untuk semua kontrol - jangan
+   menambal per dialog, karena tambalan per dialog selalu ada yang terlewat. */
+input:disabled, select:disabled, textarea:disabled, button:disabled {
+  opacity: .5;
+  cursor: not-allowed;
+}
 :root[data-theme="dark"] button { color: var(--text); }
 :root[data-theme="dark"] .cm-editor,
 :root[data-theme="dark"] .cm-content,
@@ -765,7 +774,7 @@ input, select, textarea { background: var(--surface); color: var(--text); border
 }
 .tb-btn:hover { background: var(--accent-soft); color: var(--accent); }
 .tb-btn:active { background: var(--accent-line); }
-.tb-btn:disabled { opacity: .4; cursor: default; }
+.tb-btn:disabled { opacity: .4; cursor: not-allowed; }
 .tb-btn:disabled:hover { background: transparent; color: var(--text); }
 .tb-btn-labeled { font-weight: 500; }
 .tb-ico { display: inline-flex; }

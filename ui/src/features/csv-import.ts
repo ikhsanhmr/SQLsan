@@ -56,6 +56,7 @@ export function importCsvDialog(databases: DatabaseInfo[], db?: string, table?: 
   const summary = el("p", { class: "hint", text: "Choose a CSV file to see a preview and map its columns." });
 
   let rows: string[][] = [];
+  let fileLoaded = false;
   let header: string[] = [];
   let columns: ColumnInfo[] = [];
   let mapping: Mapping[] = [];
@@ -132,6 +133,16 @@ export function importCsvDialog(databases: DatabaseInfo[], db?: string, table?: 
   function renderPreview() {
     previewHost.innerHTML = "";
     const rowsShown = dataRows().slice(0, PREVIEW_ROWS);
+    // Ringkasan dihitung sebelum pratinjau: berkas tanpa baris data tetap harus
+    // mengatakannya, bukan meninggalkan kotak kosong tanpa keterangan.
+    const total = dataRows().length;
+    summary.textContent =
+      total === 0
+        ? headerBox.checked
+          ? "0 data row(s) in the file: only the column-name row was found. Nothing to import."
+          : "0 data row(s) in the file. Nothing to import."
+        : `${total} data row(s) in the file, ${mapping.filter((m) => m.target).length} column(s) mapped. ` +
+          `Showing the first ${Math.min(PREVIEW_ROWS, total)}.`;
     if (!rowsShown.length) return;
     const mapped = mapping.filter((m) => m.target);
     const table = el("table", { class: "preview" });
@@ -152,10 +163,6 @@ export function importCsvDialog(databases: DatabaseInfo[], db?: string, table?: 
     });
     table.append(thead, tbody);
     previewHost.append(table);
-    const total = dataRows().length;
-    summary.textContent =
-      `${total} data row(s) in the file, ${mapped.length} column(s) mapped. ` +
-      `Showing the first ${Math.min(PREVIEW_ROWS, total)}.`;
   }
 
   fileInput.onchange = async () => {
@@ -168,8 +175,14 @@ export function importCsvDialog(databases: DatabaseInfo[], db?: string, table?: 
       const text = decodeCsvBytes(await file.arrayBuffer(), file.name);
       const delimiter = detectDelimiter(text);
       rows = parseCsv(text, delimiter);
+      fileLoaded = true;
       if (!rows.length) {
-        summary.textContent = "The file is empty.";
+        // Berkas tanpa satu pun baris data: katakan apa adanya, jangan
+        // menawarkan impor 0 baris.
+        summary.textContent =
+          text.length === 0
+            ? "The file is empty."
+            : "The file has no data rows: every line is empty or only spaces.";
         previewHost.innerHTML = "";
         mapHost.innerHTML = "";
         return;
@@ -220,8 +233,15 @@ export function importCsvDialog(databases: DatabaseInfo[], db?: string, table?: 
             toast("Target table is empty.", "err");
             return false;
           }
-          if (!rows.length) {
+          if (!fileLoaded) {
             toast("Choose a CSV file first.", "err");
+            return false;
+          }
+          const data = dataRows();
+          // Berkas tanpa baris data tidak bisa diperbaiki dengan memetakan
+          // kolom, jadi dikatakan lebih dulu.
+          if (!data.length) {
+            toast("This file has no data rows to import.", "err");
             return false;
           }
           const mapped = mapping.filter((m) => m.target);
@@ -234,7 +254,6 @@ export function importCsvDialog(databases: DatabaseInfo[], db?: string, table?: 
             toast(`Two source columns point at "${double[0]}". Give each target one source column, or skip one.`, "err");
             return false;
           }
-          const data = dataRows();
           if (data.length > MAX_IMPORT) {
             toast(
               `This file has ${data.length} rows. The dialog imports up to ${MAX_IMPORT} rows at a time; split the file and import the parts.`,
@@ -263,13 +282,21 @@ export function importCsvDialog(databases: DatabaseInfo[], db?: string, table?: 
               } catch (e) {
                 throw new Error(`${rawErrorText(e)}\n\nAll ${edits.length} row(s) were rolled back. The table is unchanged.`);
               }
-              // Jumlah baris dari server, bukan dari niat perintahnya.
-              toast(
-                affected === edits.length
-                  ? `${affected} row(s) imported in one transaction.`
-                  : `${affected} of ${edits.length} row(s) imported in one transaction.`,
-                affected === edits.length ? undefined : "err",
-              );
+              // Jumlah baris dari server, bukan dari niat perintahnya. Kalau
+              // server melaporkan lebih banyak baris daripada yang dikirim,
+              // itu pertanda ada yang tidak beres: laporkan apa adanya, jangan
+              // diratakan menjadi kalimat yang masuk akal.
+              if (affected === edits.length) {
+                toast(`${affected} row(s) imported in one transaction.`);
+              } else if (affected > edits.length) {
+                toast(
+                  `The server reported ${affected} affected rows for the ${edits.length} row(s) sent. ` +
+                    `More rows changed than this file contains; check the table before trusting the count.`,
+                  "err",
+                );
+              } else {
+                toast(`${affected} of ${edits.length} row(s) imported in one transaction.`, "err");
+              }
             } else {
               let done = 0;
               const failures: ImportFailure[] = [];
