@@ -120,7 +120,15 @@ jobs:
           foreach ($f in @($exeName, $msiName)) {
             $hash = (Get-FileHash "dist-release/$f" -Algorithm SHA256).Hash.ToLower()
             $size = [math]::Round((Get-Item "dist-release/$f").Length / 1MB, 2)
-            "$hash  $f" | Out-File -FilePath "dist-release/$f.sha256" -Encoding ascii
+            # Akhir baris LF, bukan CRLF. `sha256sum -c` dan alat verifikasi lain
+            # membaca \r di ujung baris sebagai bagian nama berkas, jadi checksum yang
+            # benar pun ditolak. WriteAllText menulis persis satu baris "<hash>  <nama>\n":
+            # LF, tanpa spasi di ujung.
+            $shaPath = Join-Path $PWD "dist-release/$f.sha256"
+            [IO.File]::WriteAllText($shaPath, "$hash  $f`n", [Text.Encoding]::ASCII)
+            if ([IO.File]::ReadAllText($shaPath) -ne "$hash  $f`n") {
+              throw "Checksum $shaPath bukan satu baris LF tanpa spasi di ujung"
+            }
             $lines += "- ``$f`` ($size MB) - SHA256 ``$hash``"
             Write-Host "$f  $size MB  $hash"
           }
@@ -136,14 +144,39 @@ jobs:
           Copy-Item $sig.FullName "dist-release/$exeName.sig"
           $sigText = (Get-Content $sig.FullName -Raw).Trim()
 
+          # Artefak updater MSI adalah berkas .msi itu sendiri plus .msi.sig.
+          # Tanda tangan kunci MSI HARUS dari berkas ini, bukan dari .exe.sig:
+          # klien memverifikasi tanda tangan terhadap bytes yang benar-benar
+          # diunduh, jadi tanda tangan yang tertukar gagal di sisi pengguna.
+          $sigMsi = Get-ChildItem "$bundle/msi/*.msi.sig" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $sigMsi) {
+            $isi = (Get-ChildItem $bundle -Recurse -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name) -join ", "
+            Write-Error "Signature updater $msiName.sig tidak ditemukan di $bundle/msi (cek TAURI_SIGNING_PRIVATE_KEY). Isi bundle: $isi"
+            exit 1
+          }
+          Copy-Item $sigMsi.FullName "dist-release/$msiName.sig"
+          $sigMsiText = (Get-Content $sigMsi.FullName -Raw).Trim()
+
           # Manifest selalu ditulis sendiri, tidak memakai latest.json dari
           # build: isinya harus menunjuk berkas yang benar-benar diunggah.
           $latest = [ordered]@{
             version  = $env:VERSI
             notes    = "SQLsan $env:VERSI"
             pub_date = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+            # Klien updater mencari `{os}-{arch}-{jenis}` lebih dulu lalu jatuh
+            # ke `{os}-{arch}`. Jenis pemasangan ditanam di biner oleh bundler,
+            # jadi kunci polos hanya dipakai klien tanpa jenis (portable). Karena
+            # itu kunci polos tetap menunjuk .exe; kunci MSI dinamai terpisah.
             platforms = [ordered]@{
-              "windows-x86_64" = [ordered]@{
+              "windows-x86_64-nsis" = [ordered]@{
+                signature = $sigText
+                url       = "https://github.com/ikhsanhmr/SQLsan/releases/download/$env:TAG/$exeName"
+              }
+              "windows-x86_64-msi"  = [ordered]@{
+                signature = $sigMsiText
+                url       = "https://github.com/ikhsanhmr/SQLsan/releases/download/$env:TAG/$msiName"
+              }
+              "windows-x86_64"      = [ordered]@{
                 signature = $sigText
                 url       = "https://github.com/ikhsanhmr/SQLsan/releases/download/$env:TAG/$exeName"
               }
@@ -178,19 +211,27 @@ jobs:
           $manifest = Get-Content "dist-release/latest.json" -Raw | ConvertFrom-Json
           if ($manifest.version -ne $env:VERSI) { throw "latest.json version '$($manifest.version)' tidak sama dengan versi '$env:VERSI'" }
 
-          $url = $manifest.platforms.'windows-x86_64'.url
-          if ([string]::IsNullOrWhiteSpace($url)) { throw "latest.json tidak punya platforms.windows-x86_64.url" }
-          $nama = [System.IO.Path]::GetFileName(([uri]$url).AbsolutePath)
-          $path = "dist-release/$nama"
-          if (-not (Test-Path $path)) {
-            $isi = (Get-ChildItem dist-release | Select-Object -ExpandProperty Name) -join ", "
-            throw "latest.json menunjuk '$nama' tetapi berkas itu tidak ada di dist-release (isi: $isi)"
+          foreach ($kunci in @("windows-x86_64-nsis", "windows-x86_64-msi", "windows-x86_64")) {
+            $url = $manifest.platforms.$kunci.url
+            if ([string]::IsNullOrWhiteSpace($url)) { throw "latest.json tidak punya platforms.$kunci.url" }
+            $nama = [System.IO.Path]::GetFileName(([uri]$url).AbsolutePath)
+            $path = "dist-release/$nama"
+            if (-not (Test-Path $path)) {
+              $isi = (Get-ChildItem dist-release | Select-Object -ExpandProperty Name) -join ", "
+              throw "platforms.$kunci menunjuk '$nama' tetapi berkas itu tidak ada di dist-release (isi: $isi)"
+            }
+            $sigPath = "$path.sig"
+            if (-not (Test-Path $sigPath)) { throw "Tanda tangan $nama.sig tidak ada di dist-release" }
+            if ($manifest.platforms.$kunci.signature -ne (Get-Content $sigPath -Raw).Trim()) {
+              throw "Signature platforms.$kunci tidak sama dengan isi $nama.sig"
+            }
+            Write-Host "Verifikasi kunci $kunci -> $nama (tanda tangan cocok)"
           }
-
-          $sigPath = "$path.sig"
-          if (-not (Test-Path $sigPath)) { throw "Tanda tangan $nama.sig tidak ada di dist-release" }
-          if ($manifest.platforms.'windows-x86_64'.signature -ne (Get-Content $sigPath -Raw).Trim()) {
-            throw "Signature di latest.json tidak sama dengan isi $nama.sig"
+          if ($manifest.platforms.'windows-x86_64-nsis'.url -eq $manifest.platforms.'windows-x86_64-msi'.url) {
+            throw "Kunci NSIS dan kunci MSI menunjuk berkas yang sama."
+          }
+          if ($manifest.platforms.'windows-x86_64'.url -ne $manifest.platforms.'windows-x86_64-nsis'.url) {
+            throw "Kunci polos windows-x86_64 harus menunjuk installer NSIS (.exe)."
           }
 
           $shaPath = "$path.sha256"
@@ -229,7 +270,7 @@ jobs:
           set -euo pipefail
           v="${{ needs.build.outputs.version }}"
           ls -l dist
-          for f in "SQLsan_${v}_x64-setup.exe" "SQLsan_${v}_x64-setup.exe.sig" "SQLsan_${v}_x64-setup.exe.sha256" "SQLsan_${v}_x64.msi" "SQLsan_${v}_x64.msi.sha256" "latest.json" "RELEASE_NOTES.md"; do
+          for f in "SQLsan_${v}_x64-setup.exe" "SQLsan_${v}_x64-setup.exe.sig" "SQLsan_${v}_x64-setup.exe.sha256" "SQLsan_${v}_x64.msi" "SQLsan_${v}_x64.msi.sig" "SQLsan_${v}_x64.msi.sha256" "latest.json" "RELEASE_NOTES.md"; do
             test -f "dist/$f" || { echo "::error::Aset $f tidak ada di artifact"; exit 1; }
           done
           echo "Semua aset yang dirujuk latest.json ada di artifact."
@@ -247,5 +288,6 @@ jobs:
             dist/SQLsan_${{ needs.build.outputs.version }}_x64-setup.exe.sig
             dist/SQLsan_${{ needs.build.outputs.version }}_x64-setup.exe.sha256
             dist/SQLsan_${{ needs.build.outputs.version }}_x64.msi
+            dist/SQLsan_${{ needs.build.outputs.version }}_x64.msi.sig
             dist/SQLsan_${{ needs.build.outputs.version }}_x64.msi.sha256
             dist/latest.json
