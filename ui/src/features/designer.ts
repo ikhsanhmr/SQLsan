@@ -1,6 +1,6 @@
 // Desain tabel visual: kolom, index, foreign key + pratinjau ALTER TABLE.
 import { api, type TableDesign } from "../api";
-import { el, errorModal, modal, promptDialog, toast } from "../dialogs";
+import { confirmDialog, el, errorModal, modal, promptDialog, toast } from "../dialogs";
 
 const row = (cells: (HTMLElement | string)[]) => el("div", { class: "drow" }, cells);
 
@@ -196,7 +196,10 @@ export async function designTableDialog(db: string, table: string | null, onDone
         label: "Preview SQL",
         onClick: async () => {
           try {
-            const sqls = existing ? await api.alterTable(existing, design) : [await api.createTable(design)];
+            // Pratinjau TIDAK boleh mengeksekusi apa pun: pakai perintah preview.
+            const sqls = existing
+              ? await api.previewAlterTable(existing, design)
+              : [await api.previewCreateTable(design)];
             const pre = el("pre", { class: "code" });
             pre.textContent = sqls.length ? sqls.join("\n") : "-- no changes";
             modal({ title: "Preview changes", body: pre, wide: true });
@@ -210,6 +213,15 @@ export async function designTableDialog(db: string, table: string | null, onDone
         label: existing ? "Apply ALTER" : "Create table",
         primary: true,
         onClick: async () => {
+          const preview = existing
+            ? await api.previewAlterTable(existing, design).catch(() => [])
+            : [await api.previewCreateTable(design).catch(() => "")];
+          const text = preview.filter(Boolean).join("\n");
+          if (!text.trim()) {
+            toast(existing ? "No changes." : "Nothing to create.");
+            return false;
+          }
+          if (!(await confirmDialog("Apply DDL", text, true))) return false;
           try {
             if (existing) {
               const sqls = await api.alterTable(existing, design);

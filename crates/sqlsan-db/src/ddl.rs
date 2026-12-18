@@ -361,6 +361,16 @@ pub async fn load_design(session: &Session, db: &str, table: &str) -> DbResult<T
     })
 }
 
+/// SQL CREATE TABLE tanpa mengeksekusi apa pun (untuk pratinjau di UI).
+pub fn preview_create_table(design: &TableDesign) -> DbResult<String> {
+    create_table_sql(design)
+}
+
+/// Daftar ALTER TABLE tanpa mengeksekusi apa pun (untuk pratinjau di UI).
+pub fn preview_alter(current: &TableDesign, desired: &TableDesign) -> DbResult<Vec<String>> {
+    alter_statements(current, desired)
+}
+
 pub async fn create_table(session: &Session, design: &TableDesign) -> DbResult<String> {
     let sql = create_table_sql(design)?;
     crate::guard::enforce_read_only(&session.cfg, &sql)?;

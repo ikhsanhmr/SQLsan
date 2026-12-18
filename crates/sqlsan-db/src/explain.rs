@@ -48,9 +48,9 @@ pub async fn analyze(session: &Session, sql: &str, confirmed: bool) -> DbResult<
     // dengan jalur eksekusi wajib berlaku di sini.
     crate::guard::enforce_read_only(&session.cfg, body)?;
     crate::guard::enforce_confirmation(body, confirmed)?;
-    if session.is_mariadb() && !crate::guard::is_read_statement(body) {
+    if !crate::guard::is_read_statement(body) {
         return Err(crate::error::DbError::Denied(
-            "ANALYZE on MariaDB executes the statement, so only read statements (SELECT/SHOW/...) are allowed here. Run the statement in the editor with confirmation instead."
+            "ANALYZE/EXPLAIN ANALYZE can execute the statement (MariaDB runs it, MySQL runs it for supported statements), so only read statements (SELECT/SHOW/...) are allowed here. Run the statement in the editor with confirmation instead."
                 .to_string(),
         ));
     }

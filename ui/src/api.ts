@@ -263,6 +263,10 @@ export const api = {
   // desain tabel
   loadDesign: (db: string, table: string) => call<TableDesign>("db_load_design", { db, table }),
   createTable: (design: TableDesign) => call<string>("db_create_table", { design }),
+  // pratinjau: tidak mengirim DDL ke server
+  previewCreateTable: (design: TableDesign) => call<string>("db_preview_create_table", { design }),
+  previewAlterTable: (current: TableDesign, desired: TableDesign) =>
+    call<string[]>("db_preview_alter_table", { current, desired }),
   alterTable: (current: TableDesign, desired: TableDesign) =>
     call<string[]>("db_alter_table", { current, desired }),
 

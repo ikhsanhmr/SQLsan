@@ -660,6 +660,20 @@ async fn db_alter_table(
         .await
 }
 
+/// Pratinjau DDL: hanya menyusun SQL, tidak mengirim apa pun ke server.
+#[tauri::command]
+async fn db_preview_create_table(design: ddl::TableDesign) -> CmdResult<String> {
+    ddl::preview_create_table(&design).map_err(err)
+}
+
+#[tauri::command]
+async fn db_preview_alter_table(
+    current: ddl::TableDesign,
+    desired: ddl::TableDesign,
+) -> CmdResult<Vec<String>> {
+    ddl::preview_alter(&current, &desired).map_err(err)
+}
+
 // ---------------------------------------------------------------- backup
 
 #[tauri::command]
@@ -1056,6 +1070,8 @@ pub fn run() {
             db_load_design,
             db_create_table,
             db_alter_table,
+            db_preview_create_table,
+            db_preview_alter_table,
             db_dump,
             db_restore,
             db_import_csv,

@@ -770,6 +770,70 @@ async fn analyze_menolak_dml_di_read_only() {
 }
 
 #[tokio::test]
+async fn preview_ddl_tidak_menyentuh_server() {
+    let Some(c) = setup("SQLSAN_TEST_MYSQL", "prev").await else {
+        return;
+    };
+    // pratinjau CREATE: SQL terbentuk, tabel TIDAK dibuat
+    let mut d = ddl::TableDesign::blank(&c.db, "tabel_pratinjau");
+    d.columns.push(ddl::ColumnDef::new("id", "INT"));
+    let sql = ddl::preview_create_table(&d).expect("SQL pratinjau harus terbentuk");
+    assert!(sql.contains("CREATE TABLE"), "sql: {sql}");
+    let ada = introspect::load_objects(&c.s, &c.db)
+        .await
+        .unwrap()
+        .tables
+        .iter()
+        .any(|t| t.name == "tabel_pratinjau");
+    assert!(!ada, "pratinjau tidak boleh membuat tabel");
+
+    // pratinjau ALTER: daftar statement terbentuk, kolom TIDAK ditambahkan
+    let current = ddl::load_design(&c.s, &c.db, "barang").await.unwrap();
+    let mut desired = current.clone();
+    desired
+        .columns
+        .push(ddl::ColumnDef::new("kolom_baru", "INT"));
+    let stmts = ddl::preview_alter(&current, &desired).unwrap();
+    assert!(!stmts.is_empty(), "harus ada statement ALTER");
+    let sesudah = ddl::load_design(&c.s, &c.db, "barang").await.unwrap();
+    assert!(
+        !sesudah.columns.iter().any(|k| k.name == "kolom_baru"),
+        "pratinjau tidak boleh menambah kolom"
+    );
+}
+
+#[tokio::test]
+async fn analyze_menolak_dml_di_mysql() {
+    let Some(c) = setup("SQLSAN_TEST_MYSQL", "anamy").await else {
+        return;
+    };
+    let before =
+        c.s.fetch_admin(&format!("SELECT COUNT(*) FROM `{}`.`barang`", c.db), 10)
+            .await
+            .unwrap();
+    let err = explain::analyze(
+        &c.s,
+        &format!("DELETE FROM `{}`.`barang` WHERE id = 1", c.db),
+        true,
+    )
+    .await
+    .expect_err("ANALYZE pada DELETE harus ditolak walau sudah dikonfirmasi");
+    assert!(
+        err.to_string().to_lowercase().contains("read statement"),
+        "pesan: {err}"
+    );
+    let after =
+        c.s.fetch_admin(&format!("SELECT COUNT(*) FROM `{}`.`barang`", c.db), 10)
+            .await
+            .unwrap();
+    assert_eq!(
+        before.rows[0][0].to_display(),
+        after.rows[0][0].to_display(),
+        "tidak boleh ada baris yang terhapus"
+    );
+}
+
+#[tokio::test]
 async fn mysql_tunnel_style_connection() {
     let cfg = match parse_env("SQLSAN_TEST_MYSQL") {
         Some(c) => c,
