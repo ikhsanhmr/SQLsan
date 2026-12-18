@@ -288,18 +288,28 @@ truncationNote.style.display = "none";
 const pageResultsButton = el("button", { type: "button", class: "tb-btn", text: "Page results" }) as HTMLButtonElement;
 pageResultsButton.style.display = "none";
 pageResultsButton.onclick = () => {
+  // N18c: yang dijalankan adalah SQL yang menghasilkan grid ini, bukan isi editor
+  // (tab bisa sudah diubah, dan isinya bisa SQL lain).
+  const executed = grid.currentSql().trim();
+  if (!executed) return toast("No query to page through.", "err");
   // paging dinyalakan lalu query yang sama dijalankan lagi dari halaman 1
   limitRowsToggle.checked = true;
   grid.setPageSize(Math.max(1, Number(rowLimit.value) || 200));
   pageResultsButton.style.display = "none";
-  void runCurrent(true);
+  void runSql(executed);
 };
 
-function showTruncation(rs: { truncated: boolean; rows: unknown[] }) {
-  const info = truncationInfo(rs.truncated, rs.rows.length, grid.getPageSize());
+function showTruncation(rs: { truncated: boolean; rows: unknown[]; own_limit?: boolean }) {
+  const info = truncationInfo(rs.truncated, rs.rows.length, rs.own_limit === true);
   truncationNote.textContent = info.message;
   truncationNote.style.display = info.message ? "" : "none";
   pageResultsButton.style.display = info.canPage ? "" : "none";
+}
+
+/// N18a: pemberitahuan dan tombolnya harus hilang begitu hasilnya bukan milik grid.
+function hideTruncation() {
+  truncationNote.style.display = "none";
+  pageResultsButton.style.display = "none";
 }
 
 const deleteButton = tbBtn("trash", "Delete selected rows", () => grid.deleteSelected());
@@ -598,6 +608,7 @@ function clearConnectionView() {
   tree.innerHTML = "";
   dbCombo.innerHTML = "";
   grid.clear();
+  hideTruncation();
   syncRowButtons();
   syncReadOnlyCombo();
   statusRows.textContent = "0 row(s)";
@@ -860,8 +871,7 @@ async function runSql(sql: string, db?: string, table?: string) {
   } catch (e) {
     // S6: hasil lama tidak boleh tampak seperti hasil query yang baru gagal.
     grid.markStale("last query failed");
-    truncationNote.style.display = "none";
-    pageResultsButton.style.display = "none";
+    hideTruncation();
     setStatus("Query failed.");
     statusRows.textContent = "0 row(s)";
     errorModal("Query failed", e);
@@ -886,6 +896,7 @@ async function runCurrent(resetPage: boolean, page?: number) {
     } catch (e) {
       // S6: hasil lama tidak boleh tampak seperti hasil query yang baru gagal.
       grid.markStale("last query failed");
+      hideTruncation();
       errorModal("Query failed", e);
     }
     return;

@@ -296,7 +296,20 @@ export class ResultGrid {
       cell.classList.toggle("sorted", sorted);
       cell.setAttribute("aria-sort", sorted ? (this.sort!.descending ? "descending" : "ascending") : "none");
       const arrow = cell.querySelector(".arrow");
-      if (arrow) arrow.textContent = sorted ? (this.sort!.descending ? " ▼" : " ▲") : "";
+      // S17: penanda "halaman ini saja" ditaruh di kepala kolom, dekat kontrol
+      // sortirnya, bukan hanya di bilah status. Sortir tetap di klien.
+      const paged = this.pageSize > 0;
+      if (arrow) {
+        arrow.textContent = sorted ? (this.sort!.descending ? " ▼" : " ▲") : "";
+        arrow.setAttribute(
+          "title",
+          sorted && paged
+            ? "Sorted within this page only (paging is on, so other pages are not sorted)"
+            : "",
+        );
+      }
+      cell.title = sorted && paged ? `${this.rs?.columns[i]?.name ?? ""} — sorted within this page only` : "";
+      cell.classList.toggle("sorted-paged", sorted && paged);
     }
   }
 
@@ -604,8 +617,8 @@ export class ResultGrid {
       this.filter ? `filter: "${this.filter}"` : "",
       target,
       this.checkedIds.size ? `${this.checkedIds.size} selected` : "",
-      // S17: sortir hanya berlaku pada halaman yang sedang tampil.
-      this.sort && this.pageSize > 0 ? "sorted on this page only" : "",
+      // S17: penanda sortir-per-halaman ada di kepala kolom (dekat kontrol sortir),
+      // bukan di bilah status ini.
     ].filter(Boolean);
     this.statusText.textContent = bits.join(" · ");
     this.pageLabel.textContent = ` page ${this.page} `;

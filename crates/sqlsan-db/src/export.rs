@@ -130,11 +130,33 @@ pub async fn export<W: Write>(
     progress: &mut (dyn FnMut(u64) + Send),
 ) -> DbResult<ExportStats> {
     // S9: ekspor INSERT hanya sah kalau targetnya satu tabel yang diketahui.
-    if opts.format == ExportFormat::SqlInsert && opts.table.trim().is_empty() {
-        return Err(DbError::Denied(
-            "SQL INSERT export needs a target table: run a table query first, or pick CSV/JSON"
-                .into(),
-        ));
+    // Dua hal diperiksa, dan keduanya di sisi backend: UI hanya memberi pesan
+    // lebih cepat, bukan penjaga.
+    if opts.format == ExportFormat::SqlInsert {
+        let target = opts.table.trim();
+        if target.is_empty() {
+            return Err(DbError::Denied(
+                "SQL INSERT export needs a target table: run a table query first, or pick CSV/JSON"
+                    .into(),
+            ));
+        }
+        // Tabel yang dikirim pemanggil tidak dipercaya: tabel diturunkan dari
+        // metadata kolom hasil query, sama seperti aturan yang dipakai UI.
+        match crate::query::single_table_of(session, &opts.sql).await? {
+            None => {
+                return Err(DbError::Denied(format!(
+                    "SQL INSERT export refused: the query does not return columns from a single table (target was {}). Run a query on one table, or pick CSV/JSON",
+                    target
+                )))
+            }
+            Some(derived) if !derived.eq_ignore_ascii_case(target) => {
+                return Err(DbError::Denied(format!(
+                    "SQL INSERT export refused: the query returns columns from {}, not from {}. Run a query on that table, or pick CSV/JSON",
+                    derived, target
+                )))
+            }
+            Some(_) => {}
+        }
     }
     let start = Instant::now();
     let mut stats = ExportStats::default();

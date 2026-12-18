@@ -102,6 +102,8 @@ export type ResultSet = {
   last_insert_id: number;
   elapsed_ms: number;
   truncated: boolean;
+  /** Kueri sendiri sudah membatasi baris (LIMIT), jadi paging tidak berguna. */
+  own_limit?: boolean;
   sql: string;
   database: string;
 };

@@ -333,12 +333,24 @@ pub fn quote_ident(name: &str) -> String {
 }
 
 /// Identifier yang aman dipakai tanpa backtick (untuk validasi input builder).
+/// Nama yang boleh dipakai TANPA tanda kutip (mis. nama variabel sistem MySQL).
+/// Dipakai hanya di tempat identifier tidak bisa dikutip.
 pub fn is_simple_ident(name: &str) -> bool {
     !name.is_empty()
         && name
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$')
         && !name.chars().next().unwrap().is_ascii_digit()
+}
+
+/// Nama yang boleh dipakai sebagai identifier KUTIPAN (query builder).
+///
+/// Yang menentukan keamanan adalah `quote_ident` (backtick digandakan), bukan
+/// daftar karakter: identifier sah boleh mengandung tanda hubung, spasi, angka di
+/// depan, atau huruf non-ASCII. Yang ditolak hanya nama kosong, nama yang
+/// seluruhnya spasi, dan nama berisi karakter kendali (NUL, baris baru, tab).
+pub fn is_quotable_ident(name: &str) -> bool {
+    !name.trim().is_empty() && !name.chars().any(|c| c.is_control())
 }
 
 /// Kutip nilai string MySQL.
@@ -571,8 +583,19 @@ mod tests {
     fn quote_helpers() {
         assert_eq!(quote_ident("a`b"), "`a``b`");
         assert_eq!(quote_string("it's"), "'it''s'");
+        // tanpa tanda kutip: ketat, karena dipakai di posisi yang tidak bisa dikutip
         assert!(is_simple_ident("kolom_1"));
         assert!(!is_simple_ident("1kolom"));
         assert!(!is_simple_ident("a b"));
+        // dengan tanda kutip: identifier sah yang dulu ditolak sekarang diterima
+        assert!(is_quotable_ident("kolom_1"));
+        assert!(is_quotable_ident("1kolom"));
+        assert!(is_quotable_ident("a b"));
+        assert!(is_quotable_ident("data-lama"));
+        assert!(is_quotable_ident("pelanggan_日本"));
+        assert!(!is_quotable_ident(""));
+        assert!(!is_quotable_ident("   "));
+        assert!(!is_quotable_ident("a\nb"));
+        assert!(!is_quotable_ident("a\u{0}b"));
     }
 }

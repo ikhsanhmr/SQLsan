@@ -234,6 +234,8 @@ body {
 .grid-row.head-row { background: linear-gradient(var(--grid-head-a), var(--grid-head-b)); }
 .grid-body .grid-row:nth-child(even) { background: var(--grid-even); }
 .grid-row.selected { background: var(--grid-selected); }
+/* S17: kolom yang disortir sementara paging hidup — penandanya di kepala kolom */
+.grid-cell.sorted-paged { text-decoration: underline dotted; text-underline-offset: 2px; }
 .grid-row:focus-visible, .grid-cell:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
 .grid-cell {
   flex: 0 0 150px; padding: 0 6px; border-right: 1px solid var(--grid-line); border-bottom: 1px solid var(--grid-line-soft);
