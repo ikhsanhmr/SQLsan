@@ -339,6 +339,7 @@ pub async fn compare_data(
         .collect::<Vec<_>>()
         .join(", ");
     let opts = crate::query::QueryOptions {
+        key: String::new(),
         page: 0,
         page_size: 0,
         max_rows: limit + 1,

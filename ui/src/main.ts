@@ -123,7 +123,7 @@ const toolbar = el("div", { class: "toolbar" }, [
   tbBtn(icons.run, "Execute query (F9)", () => runCurrent(true)),
   tbBtn(icons.stop, "Cancel running query", async () => {
     try {
-      await api.cancelQuery();
+      await api.cancelQuery(editor.activeTab()?.id);
       setStatus("Cancel request sent.");
     } catch (e) {
       errorModal("Cannot cancel", e);
@@ -624,7 +624,7 @@ async function runSql(sql: string, db?: string, table?: string) {
       statusExec.textContent = `Exec: ${(last?.elapsed_ms ?? 0) / 1000} sec`;
       return;
     }
-    const rs = await api.runQuery(sql, 1, grid.getPageSize(), 20000, reasons.length > 0);
+    const rs = await api.runQuery(sql, 1, grid.getPageSize(), 20000, reasons.length > 0, editor.activeTab()?.id);
     const keys = targetTable && targetDb ? await api.keyColumns(targetDb, targetTable) : [];
     grid.setHandlers({
       onPage: (p) => void runCurrent(false, p),
@@ -658,7 +658,7 @@ async function runCurrent(resetPage: boolean, page?: number) {
     const executed = grid.currentSql().trim();
     if (!executed) return toast("No query to page through.", "err");
     try {
-      const rs = await api.runQuery(executed, page, grid.getPageSize(), 20000, false);
+      const rs = await api.runQuery(executed, page, grid.getPageSize(), 20000, false, editor.activeTab()?.id);
       grid.setPage(page);
       grid.setResult(rs);
       firstRow.value = String(page);

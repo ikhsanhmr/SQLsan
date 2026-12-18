@@ -90,8 +90,16 @@ export function restoreDialog(onDone: () => void) {
         onClick: async () => {
           const path = await open({ multiple: false, filters: [{ name: "SQL", extensions: ["sql"] }] });
           if (!path || Array.isArray(path)) return;
+          // Restore menjalankan DDL/DML dari berkas: konfirmasi dulu, lalu teruskan
+          // flag itu ke backend (guard tetap memeriksa per pernyataan).
+          const ok = await confirmDialog(
+            "Run this script?",
+            `The file will be executed on the current connection.\n\n${path}\n\nStatements in it can drop or overwrite data.`,
+            true,
+          );
+          if (!ok) return false;
           try {
-            const st = await api.restore(path);
+            const st = await api.restore(path, true);
             toast(`Restore finished: ${st.statements} statements, ${st.elapsed_ms} ms.`);
             onDone();
           } catch (e) {

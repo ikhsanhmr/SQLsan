@@ -14,6 +14,8 @@ use crate::value::{Cell, ColumnMeta, ResultSet};
 
 #[derive(Clone, Debug)]
 pub struct QueryOptions {
+    /// Kunci pemilik query (id tab editor). Slot pembatalan dipisah per kunci.
+    pub key: String,
     /// Halaman mulai dari 1. 0 berarti tanpa paginasi.
     pub page: u32,
     pub page_size: u32,
@@ -27,6 +29,7 @@ impl Default for QueryOptions {
             page: 1,
             page_size: 200,
             max_rows: 20_000,
+            key: String::new(),
         }
     }
 }
@@ -215,9 +218,9 @@ pub async fn run(
     let (paged_sql, _) = build_paged_sql(sql, opts.page, opts.page_size);
     let mut conn = session.work_conn().await?;
     let id = connection_id(&mut conn).await.ok();
-    session.set_current_query(id);
+    session.set_current_query(&opts.key, id);
     let result = fetch_rows(&mut conn, &paged_sql, opts.max_rows).await;
-    session.set_current_query(None);
+    session.set_current_query(&opts.key, None);
     let mut rs = result?;
     // Simpan SQL asli: UI memakai ini untuk ekspor, dan ekspor harus mengambil
     // SELURUH hasil, bukan hanya halaman yang sedang tampil.
@@ -261,7 +264,7 @@ where
     }
     let mut conn = session.work_conn().await?;
     let id = connection_id(&mut conn).await.ok();
-    session.set_current_query(id);
+    session.set_current_query("", id);
     let mut count: u64 = 0;
     let mut cols: Vec<ColumnMeta> = Vec::new();
     {
@@ -281,13 +284,13 @@ where
                 Ok(Some(Either::Left(_))) => {}
                 Ok(None) => break,
                 Err(e) => {
-                    session.set_current_query(None);
+                    session.set_current_query("", None);
                     return Err(DbError::Sqlx(e));
                 }
             }
         }
     }
-    session.set_current_query(None);
+    session.set_current_query("", None);
     Ok(count)
 }
 

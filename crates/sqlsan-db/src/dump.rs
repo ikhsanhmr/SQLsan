@@ -353,6 +353,7 @@ fn only_comments(s: &str) -> bool {
 pub async fn restore<R: BufRead>(
     session: &Session,
     reader: &mut R,
+    confirmed: bool,
     progress: &mut (dyn FnMut(u64, u64) + Send),
 ) -> DbResult<RestoreStats> {
     let start = Instant::now();
@@ -398,7 +399,7 @@ pub async fn restore<R: BufRead>(
                 let stmt = obj_buf.trim().trim_end_matches(';').trim().to_string();
                 if !stmt.is_empty() {
                     crate::guard::enforce_read_only(&session.cfg, &stmt)?;
-                    crate::guard::enforce_confirmation(&stmt, false)?;
+                    crate::guard::enforce_confirmation(&stmt, confirmed)?;
                     run_one(&mut conn, &stmt, &mut stats).await?;
                     progress(stats.statements, stats.statements);
                 }
@@ -412,14 +413,14 @@ pub async fn restore<R: BufRead>(
             }
             for stmt in sp.push(&format!("{}\n", line)) {
                 crate::guard::enforce_read_only(&session.cfg, &stmt)?;
-                crate::guard::enforce_confirmation(&stmt, false)?;
+                crate::guard::enforce_confirmation(&stmt, confirmed)?;
                 run_one(&mut conn, &stmt, &mut stats).await?;
                 progress(stats.statements, stats.statements);
             }
         }
         for stmt in sp.finish() {
             crate::guard::enforce_read_only(&session.cfg, &stmt)?;
-            crate::guard::enforce_confirmation(&stmt, false)?;
+            crate::guard::enforce_confirmation(&stmt, confirmed)?;
             run_one(&mut conn, &stmt, &mut stats).await?;
         }
         Ok(())

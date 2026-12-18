@@ -100,6 +100,7 @@ pub async fn profile(
         session,
         sql,
         &crate::query::QueryOptions {
+            key: String::new(),
             page: 1,
             page_size: 0,
             max_rows,

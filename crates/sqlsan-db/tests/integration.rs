@@ -188,6 +188,7 @@ async fn mysql_paging_and_truncation() {
         &c.s,
         &sql,
         &query::QueryOptions {
+            key: String::new(),
             page: 1,
             page_size: 10,
             max_rows: 1000,
@@ -201,6 +202,7 @@ async fn mysql_paging_and_truncation() {
         &c.s,
         &sql,
         &query::QueryOptions {
+            key: String::new(),
             page: 2,
             page_size: 10,
             max_rows: 1000,
@@ -216,6 +218,7 @@ async fn mysql_paging_and_truncation() {
         &c.s,
         &sql,
         &query::QueryOptions {
+            key: String::new(),
             page: 0,
             page_size: 0,
             max_rows: 4,
@@ -494,7 +497,7 @@ async fn mysql_backup_restore_roundtrip() {
         .await
         .unwrap();
     let mut reader = Cursor::new(script.into_bytes());
-    let r = dump::restore(&c.s, &mut reader, &mut |_, _| {})
+    let r = dump::restore(&c.s, &mut reader, true, &mut |_, _| {})
         .await
         .unwrap();
     assert!(r.statements > 3);
@@ -862,6 +865,7 @@ async fn ekspor_mengambil_semua_baris_bukan_satu_halaman() {
         &c.s,
         &sql,
         &query::QueryOptions {
+            key: String::new(),
             page: 1,
             page_size: 2,
             max_rows: 1000,
@@ -907,6 +911,7 @@ async fn paginasi_aman_untuk_join_dengan_nama_kolom_kembar() {
         &c.s,
         &sql,
         &query::QueryOptions {
+            key: String::new(),
             page: 1,
             page_size: 10,
             max_rows: 100,
@@ -964,6 +969,78 @@ async fn ekspor_ditolak_di_koneksi_read_only() {
     assert!(
         err.to_string().to_lowercase().contains("read-only"),
         "pesan: {err}"
+    );
+}
+
+#[tokio::test]
+async fn cancel_hanya_untuk_tab_yang_meminta() {
+    let Some(c) = setup("SQLSAN_TEST_MYSQL", "tabcancel").await else {
+        return;
+    };
+    let opts_a = query::QueryOptions {
+        key: "tab-a".into(),
+        ..Default::default()
+    };
+    let opts_b = query::QueryOptions {
+        key: "tab-b".into(),
+        ..Default::default()
+    };
+    let s = &c.s;
+    let run_a = query::run(s, "SELECT SLEEP(2)", &opts_a, true);
+    let run_b = query::run(s, "SELECT SLEEP(30)", &opts_b, true);
+    let cancel = async {
+        tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+        s.cancel_key("tab-b").await
+    };
+    let started = std::time::Instant::now();
+    let (a, b, canc) = tokio::join!(run_a, run_b, cancel);
+    assert!(
+        canc.is_ok(),
+        "cancel tab-b harus berhasil: {:?}",
+        canc.err()
+    );
+    assert!(
+        a.is_ok(),
+        "query tab lain tidak boleh ikut terbunuh: {:?}",
+        a.err()
+    );
+    // tab-b harus terhenti jauh sebelum 30 detik
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(15),
+        "query tab-b tidak terhenti: {:?}",
+        started.elapsed()
+    );
+    match b {
+        Ok(rs) => {
+            let v = rs
+                .rows
+                .first()
+                .map(|r| r[0].to_display())
+                .unwrap_or_default();
+            assert_eq!(v, "1", "SLEEP tab-b harus terinterupsi");
+        }
+        Err(e) => assert!(
+            format!("{e}").to_lowercase().contains("interrupt") || format!("{e}").contains("1317")
+        ),
+    }
+}
+
+#[tokio::test]
+async fn dua_tab_bisa_jalan_bersamaan() {
+    let Some(c) = setup("SQLSAN_TEST_MYSQL", "pool2").await else {
+        return;
+    };
+    let s = &c.s;
+    let opts = query::QueryOptions::default();
+    let a = query::run(s, "SELECT SLEEP(1)", &opts, true);
+    let b = query::run(s, "SELECT SLEEP(1)", &opts, true);
+    let started = std::time::Instant::now();
+    let (ra, rb) = tokio::join!(a, b);
+    let elapsed = started.elapsed();
+    assert!(ra.is_ok() && rb.is_ok(), "kedua query harus berhasil");
+    assert!(
+        elapsed < std::time::Duration::from_millis(1800),
+        "query kedua menunggu koneksi (pool terlalu kecil): {elapsed:?}"
     );
 }
 
@@ -1031,6 +1108,7 @@ async fn mariadb_full_features() {
         &c.s,
         &sql,
         &query::QueryOptions {
+            key: String::new(),
             page: 2,
             page_size: 2,
             max_rows: 100,
@@ -1079,7 +1157,9 @@ async fn mariadb_full_features() {
         .await
         .unwrap();
     let mut rd = Cursor::new(script.into_bytes());
-    dump::restore(&c.s, &mut rd, &mut |_, _| {}).await.unwrap();
+    dump::restore(&c.s, &mut rd, true, &mut |_, _| {})
+        .await
+        .unwrap();
     let rs = query::run(
         &c.s,
         &format!("SELECT nama FROM `{}`.`barang` WHERE id = 2", c.db),

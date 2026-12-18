@@ -47,7 +47,7 @@ pub struct Session {
     work: MySqlPool,
     info: ServerInfo,
     secret: Arc<String>,
-    current_query_id: Arc<Mutex<Option<u64>>>,
+    current_query_id: Arc<Mutex<std::collections::HashMap<String, u64>>>,
     tunnel: Option<TunnelHandle>,
 }
 
@@ -75,7 +75,7 @@ impl Session {
             .connect_with(opts.clone())
             .await?;
         let work = MySqlPoolOptions::new()
-            .max_connections(1)
+            .max_connections(4)
             .acquire_timeout(timeout)
             .connect_with(opts)
             .await?;
@@ -86,7 +86,7 @@ impl Session {
             work,
             info,
             secret: Arc::new(password.to_string()),
-            current_query_id: Arc::new(Mutex::new(None)),
+            current_query_id: Arc::new(Mutex::new(std::collections::HashMap::new())),
             tunnel,
         })
     }
@@ -123,23 +123,49 @@ impl Session {
         Ok(conn)
     }
 
-    pub fn set_current_query(&self, id: Option<u64>) {
+    /// Catat id koneksi untuk sebuah kunci (biasanya id tab editor). Setiap tab
+    /// punya slot sendiri supaya Cancel di satu tab tidak membunuh query tab lain.
+    pub fn set_current_query(&self, key: &str, id: Option<u64>) {
         if let Ok(mut g) = self.current_query_id.lock() {
-            *g = id;
+            match id {
+                Some(v) => {
+                    g.insert(key.to_string(), v);
+                }
+                None => {
+                    g.remove(key);
+                }
+            }
         }
     }
 
     pub fn current_query(&self) -> Option<u64> {
-        self.current_query_id.lock().ok().and_then(|g| *g)
+        self.current_query_for("")
+    }
+
+    pub fn current_query_for(&self, key: &str) -> Option<u64> {
+        self.current_query_id
+            .lock()
+            .ok()
+            .and_then(|g| g.get(key).copied())
     }
 
     /// Batalkan query yang sedang berjalan di koneksi kerja (`KILL QUERY`).
     /// MySQL/MariaDB tidak punya pembatalan di level protokol, jadi dipakai
     /// koneksi kedua untuk membunuh query tersebut.
     pub async fn cancel(&self) -> DbResult<()> {
-        let id = match self.current_query() {
+        self.cancel_key("").await
+    }
+
+    /// Batalkan query milik satu tab saja.
+    pub async fn cancel_key(&self, key: &str) -> DbResult<()> {
+        let id = match self.current_query_for(key) {
             Some(id) => id,
-            None => return Err(DbError::Msg("no query is running to cancel".into())),
+            None => {
+                return Err(DbError::Msg(format!(
+                    "no query is running in this tab to cancel (key {})",
+                    if key.is_empty() { "-" } else { key }
+                )))
+            }
         };
         let mut conn = self.connect_single().await?;
         sqlx::raw_sql(sqlx::AssertSqlSafe(format!("KILL QUERY {}", id)))

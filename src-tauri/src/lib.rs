@@ -525,11 +525,17 @@ async fn db_run_query(
     page_size: u32,
     max_rows: u32,
     confirmed: bool,
+    key: Option<String>,
 ) -> CmdResult<ResultSet> {
     state
         .with_session(|s| async move {
             let s = s.as_ref();
-            let opts = query::QueryOptions { page, page_size, max_rows };
+            let opts = query::QueryOptions {
+                page,
+                page_size,
+                max_rows,
+                key: key.unwrap_or_default(),
+            };
             query::run(s, &sql, &opts, confirmed).await.map_err(err)
         })
         .await
@@ -552,11 +558,15 @@ async fn db_run_script(
 }
 
 #[tauri::command]
-async fn db_cancel_query(state: State<'_, Arc<AppState>>) -> CmdResult<()> {
+async fn db_cancel_query(
+    state: State<'_, Arc<AppState>>,
+    key: Option<String>,
+) -> CmdResult<()> {
     state
         .with_session(|s| async move {
             let s = s.as_ref();
-            s.cancel().await.map_err(err)
+            // Hanya query milik tab yang meminta; tab lain tidak tersentuh.
+            s.cancel_key(&key.unwrap_or_default()).await.map_err(err)
         })
         .await
 }
@@ -708,13 +718,19 @@ async fn db_dump(
 }
 
 #[tauri::command]
-async fn db_restore(state: State<'_, Arc<AppState>>, path: String) -> CmdResult<dump::RestoreStats> {
+async fn db_restore(
+    state: State<'_, Arc<AppState>>,
+    path: String,
+    confirmed: bool,
+) -> CmdResult<dump::RestoreStats> {
     state
         .with_session(|s| async move {
             let s = s.as_ref();
             let file = std::fs::File::open(&path).map_err(err)?;
             let mut reader = std::io::BufReader::new(file);
-            dump::restore(s, &mut reader, &mut |_, _| {}).await.map_err(err)
+            dump::restore(s, &mut reader, confirmed, &mut |_, _| {})
+                .await
+                .map_err(err)
         })
         .await
 }

@@ -108,6 +108,7 @@ export type RowEdit = {
 
 export type TableDesign = {
   database: string;
+  renames?: { from: string; to: string }[];
   name: string;
   columns: {
     name: string;
@@ -245,11 +246,11 @@ export const api = {
     ),
 
   // query
-  runQuery: (sql: string, page: number, pageSize: number, maxRows: number, confirmed: boolean) =>
-    call<ResultSet>("db_run_query", { sql, page, pageSize, maxRows, confirmed }),
+  runQuery: (sql: string, page: number, pageSize: number, maxRows: number, confirmed: boolean, key?: string) =>
+    call<ResultSet>("db_run_query", { sql, page, pageSize, maxRows, confirmed, key: key ?? null }),
   runScript: (script: string, confirmed: boolean) =>
     call<ResultSet[]>("db_run_script", { script, confirmed }),
-  cancelQuery: () => call<void>("db_cancel_query"),
+  cancelQuery: (key?: string) => call<void>("db_cancel_query", { key: key ?? null }),
 
   // edit baris
   previewEdit: (edit: RowEdit) => call<string>("db_preview_edit", { edit }),
@@ -273,8 +274,8 @@ export const api = {
   // backup / restore / impor
   dump: (path: string, opts: DumpOptions, overwrite = false) =>
     call<{ tables: number; rows: number; bytes: number; elapsed_ms: number }>("db_dump", { path, opts, overwrite }),
-  restore: (path: string) =>
-    call<{ statements: number; elapsed_ms: number }>("db_restore", { path }),
+  restore: (path: string, confirmed: boolean) =>
+    call<{ statements: number; elapsed_ms: number }>("db_restore", { path, confirmed }),
   importCsv: (path: string, database: string, table: string, hasHeader: boolean) =>
     call<{ rows: number; elapsed_ms: number }>("db_import_csv", { path, database, table, hasHeader }),
 

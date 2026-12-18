@@ -14,7 +14,7 @@ describe("keamanan grid", () => {
 
   it("paging tidak mengaku sudah dikonfirmasi", () => {
     const paging = main.slice(main.indexOf("async function runCurrent"), main.indexOf("async function exportTable"));
-    expect(paging).toMatch(/runQuery\(executed, page, grid\.getPageSize\(\), 20000, false\)/);
+    expect(paging).toMatch(/runQuery\(executed, page, grid\.getPageSize\(\), 20000, false/);
   });
 
   it("tabel untuk edit baris tidak diambil dari pohon objek", () => {

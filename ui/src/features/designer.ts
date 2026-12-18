@@ -221,6 +221,22 @@ export async function designTableDialog(db: string, table: string | null, onDone
             toast(existing ? "No changes." : "Nothing to create.");
             return false;
           }
+          // Kolom yang akan dihapus harus disebut namanya sebelum DDL dijalankan.
+          const dropped = existing
+            ? (await api
+                .previewAlterTable(existing, { ...design, renames: [] })
+                .catch(() => []))
+                .filter((x) => x.includes("DROP COLUMN"))
+                .map((x) => x.replace(/.*DROP COLUMN\s+`?([^`\s,;]+)`?.*/, "$1"))
+            : [];
+          if (dropped.length) {
+            const okDrop = await confirmDialog(
+              "Columns will be dropped",
+              `These columns and their data will be removed:\n\n${dropped.join("\n")}\n\nRename a column instead if you only want to change its name.`,
+              true,
+            );
+            if (!okDrop) return false;
+          }
           if (!(await confirmDialog("Apply DDL", text, true))) return false;
           try {
             if (existing) {
