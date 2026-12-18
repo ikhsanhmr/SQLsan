@@ -29,7 +29,30 @@ export function isNull(c: Cell): boolean {
   return c.t === "null";
 }
 
+/** Tinggi baris grid, satu-satunya sumber (dipakai CSS lewat --row-h). */
+export const ROW_HEIGHT = 26;
+
 export type ColumnMeta = { name: string; type_name: string; nullable: boolean; table: string; org_table: string };
+
+/**
+ * Tabel asal hasil query, hanya kalau semua kolom berasal dari satu tabel yang sama.
+ * Hasil gabungan, subquery, atau kolom hitungan (tanpa nama tabel) mengembalikan null,
+ * sehingga edit/hapus baris dimatikan daripada menebak tabel yang salah.
+ */
+export function resultTable(
+  columns: ColumnMeta[],
+  database: string,
+): { database: string; table: string } | null {
+  if (!database || columns.length === 0) return null;
+  const tables = new Set<string>();
+  for (const c of columns) {
+    const name = (c.table || c.org_table || "").trim();
+    if (!name) return null;
+    tables.add(name);
+  }
+  if (tables.size !== 1) return null;
+  return { database, table: [...tables][0] };
+}
 export type ResultSet = {
   columns: ColumnMeta[];
   rows: Cell[][];
