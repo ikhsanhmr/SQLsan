@@ -15,15 +15,18 @@ export async function explainDialog(sql: string) {
       // eksekusi biasa berlaku, jadi minta konfirmasi lebih dulu di klien.
       let confirmed = false;
       let reasons: string[] = [];
+      let danger = false;
       try {
         const v = await api.classify(sql);
         reasons = v.requires_confirmation ? v.reasons : [];
+        danger = v.destructive === true;
       } catch {
         reasons = needsConfirmation(sql);
+        danger = reasons.length > 0;
       }
       // Konfirmasi berlaku untuk ketiga mode, termasuk EXPLAIN.
       if (reasons.length) {
-        confirmed = await confirmDialog("Confirm destructive statement", reasons.join("\n") + "\n\n" + sql, true);
+        confirmed = await confirmDialog("Confirm statement", reasons.join("\n") + "\n\n" + sql, danger);
         if (!confirmed) {
           pre.textContent = "Cancelled.";
           return;

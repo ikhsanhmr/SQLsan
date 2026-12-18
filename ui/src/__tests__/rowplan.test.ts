@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { ColumnInfo } from "../api";
-import { LARGE_EXPORT_ROWS, largeExportMessage, planColumns, shouldWarnLargeExport } from "../rowplan";
+import { LARGE_EXPORT_ROWS, largeExportMessage, nullBoxState, planColumns, shouldWarnLargeExport } from "../rowplan";
 
 const col = (name: string, type_name = "VARCHAR") => ({ name, type_name });
 
@@ -71,5 +71,28 @@ describe("peringatan ekspor tabel besar", () => {
     expect(msg).toContain("app_db.pesanan");
     expect(msg).toContain("250,000");
     expect(msg).toContain("whole table");
+  });
+});
+
+describe("kotak NULL mematikan kotak nilai (N28)", () => {
+  it("mencentang NULL mematikan kotak nilai dan mengosongkannya", () => {
+    const st = nullBoxState(true, false, false);
+    expect(st).toEqual({ disableInput: true, clearInput: true, restoreInput: false });
+  });
+
+  it("melepas centang menyalakan kembali kotak nilai", () => {
+    const st = nullBoxState(false, false, true);
+    expect(st).toEqual({ disableInput: false, clearInput: false, restoreInput: true });
+  });
+
+  it("kolom NOT NULL tidak pernah mematikan kotak nilai", () => {
+    expect(nullBoxState(true, true, false)).toEqual({ disableInput: false, clearInput: false, restoreInput: false });
+  });
+
+  it("tidak ada keadaan yang berubah dua kali", () => {
+    // kotak sudah mati dan NULL masih dicentang: tidak ada aksi berulang
+    expect(nullBoxState(true, false, true)).toEqual({ disableInput: false, clearInput: false, restoreInput: false });
+    // kotak hidup dan NULL tidak dicentang: tidak ada aksi
+    expect(nullBoxState(false, false, false)).toEqual({ disableInput: false, clearInput: false, restoreInput: false });
   });
 });

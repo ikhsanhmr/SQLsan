@@ -28,7 +28,7 @@ import { formatSql, statementCount } from "./format";
 import { ResultGrid } from "./grid";
 import { addEntry, clearHistory, listEntries } from "./history";
 import { cellText, needsConfirmation } from "./lib";
-import { largeExportMessage, planColumns, shouldWarnLargeExport, type ColumnPlan } from "./rowplan";
+import { largeExportMessage, nullBoxState, planColumns, shouldWarnLargeExport, type ColumnPlan } from "./rowplan";
 import { planStartup } from "./startup";
 import { truncationInfo } from "./truncation";
 import { applyReadOnlyCombo, editAllowedFromCombo } from "./readonly-combo";
@@ -972,18 +972,24 @@ async function runSql(sql: string, db?: string, table?: string) {
   // Backend adalah satu-satunya sumber aturan konfirmasi; versi klien hanya dipakai
   // di mode pratinjau (tanpa backend).
   let reasons: string[];
+  // Merah hanya untuk pernyataan yang benar-benar merusak; INSERT multi-baris
+  // minta konfirmasi tetapi tidak menghapus apa pun.
+  let danger = false;
   if (inTauri()) {
     try {
       const verdict = await api.classify(sql);
       reasons = verdict.requires_confirmation ? verdict.reasons : [];
+      danger = verdict.destructive === true;
     } catch {
       reasons = needsConfirmation(sql);
+      danger = reasons.length > 0;
     }
   } else {
     reasons = needsConfirmation(sql);
+    danger = reasons.length > 0;
   }
   if (reasons.length) {
-    if (!(await confirmDialog("Confirm destructive statement", reasons.join("\n") + "\n\n" + sql, true))) return;
+    if (!(await confirmDialog("Confirm statement", reasons.join("\n") + "\n\n" + sql, danger))) return;
   }
   const targetDb = db ?? state.currentDb;
   // BLOCKER: jangan memakai tabel yang kebetulan dipilih di pohon. Tabel untuk edit
@@ -1144,6 +1150,25 @@ async function addRowDialog() {
     // kolom NOT NULL tidak pernah boleh NULL, jadi kotaknya dimatikan dan tidak dicentang
     isNull.disabled = plan.notNull;
     isNull.checked = plan.preselectNull;
+    // N28: saat NULL dicentang, kotak nilai dimatikan dan teksnya disimpan. Tanpa
+    // ini teks tetap terlihat di kotak padahal yang dikirim NULL, dan pengguna
+    // wajar mengira teksnya tersimpan.
+    const syncNullBox = () => {
+      const state = nullBoxState(isNull.checked, plan.notNull, input.disabled);
+      if (state.disableInput) {
+        input.dataset.stash = input.value;
+        input.value = "";
+        input.disabled = true;
+        input.placeholder = "NULL";
+      } else if (state.restoreInput) {
+        input.disabled = false;
+        input.value = input.dataset.stash ?? "";
+        delete input.dataset.stash;
+        input.placeholder = numeric ? "number" : "text";
+      }
+    };
+    isNull.onchange = syncNullBox;
+    syncNullBox();
     rows.set(plan.name, { input, isNull, plan });
     body.append(
       el("label", { class: "field" }, [
@@ -1157,7 +1182,7 @@ async function addRowDialog() {
   body.append(
     el("p", {
       class: "hint",
-      text: "Leave the NULL box unticked to send a value; an empty text box sends an empty string, not NULL.",
+      text: "Ticking NULL turns that column's value box off. Leave it unticked to send a value; an empty text box sends an empty string, not NULL.",
     }),
   );
   modal({
