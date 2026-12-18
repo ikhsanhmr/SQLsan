@@ -764,4 +764,9 @@ input, select, textarea { background: var(--surface); color: var(--text); border
      terlihat; penyaringan tetap bisa lewat tombol WHERE. */
   .grid-filter-row { display: none; }
   .grid-status .truncation-chip { height: 20px; font-size: 11px; padding: 0 6px; }
+  /* Chip pindah ke bilah status di tinggi ini. Tanpa ini ia menyusut jadi "Tru…"
+     karena flex-shrink bawaan 1: yang harus mengalah adalah teks status, dan
+     jumlah baris sudah tampil di lencana tab Result. */
+  .grid-status .truncation-chip { flex: 0 0 auto; }
+  .grid-status .status-text { display: none; }
 }
