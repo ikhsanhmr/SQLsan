@@ -12,16 +12,16 @@ Installer selalu ada di halaman rilis terbaru:
 
 | Berkas | Isi |
 | --- | --- |
-| `SQLsan_0.1.0_x64-setup.exe` | installer NSIS (disarankan, paling kecil) |
-| `SQLsan_0.1.0_x64.msi` | installer MSI untuk pemasangan lewat GPO/manual |
-| `SQLsan_0.1.0_x64-setup.exe.sha256` | checksum SHA256 berkas .exe |
-| `SQLsan_0.1.0_x64.msi.sha256` | checksum SHA256 berkas .msi |
+| `SQLsan_0.1.1_x64-setup.exe` | installer NSIS (disarankan, paling kecil) |
+| `SQLsan_0.1.1_x64.msi` | installer MSI untuk pemasangan lewat GPO/manual |
+| `SQLsan_0.1.1_x64-setup.exe.sha256` | checksum SHA256 berkas .exe |
+| `SQLsan_0.1.1_x64.msi.sha256` | checksum SHA256 berkas .msi |
 
 Cara pasang:
 
-1. Buka halaman rilis di atas, unduh `SQLsan_0.1.0_x64-setup.exe`.
+1. Buka halaman rilis di atas, unduh `SQLsan_0.1.1_x64-setup.exe`.
 2. Verifikasi checksum (opsional, PowerShell):
-   `Get-FileHash .\SQLsan_0.1.0_x64-setup.exe -Algorithm SHA256`
+   `Get-FileHash .\SQLsan_0.1.1_x64-setup.exe -Algorithm SHA256`
    lalu bandingkan dengan isi berkas `.sha256`.
 3. Jalankan installer.
 
@@ -34,16 +34,16 @@ tangan.
 Yang bekerja adalah menghapus Mark of the Web pada berkas installer:
 
 - Cara 1: klik kanan installer, pilih **Properties**, centang **Unblock**, lalu **OK**.
-- Cara 2 (PowerShell): `Unblock-File .\SQLsan_0.1.0_x64-setup.exe`
+- Cara 2 (PowerShell): `Unblock-File .\SQLsan_0.1.1_x64-setup.exe`
 
 Setelah itu jalankan installer seperti biasa. Kalau installer dijalankan dari
 sesi PowerShell, pemeriksaan SmartScreen juga tidak berjalan.
 
-Versi 0.1.0 belum punya auto-updater, jadi pembaruan berarti mengunduh
-installer baru dari halaman Releases. Berkas yang baru diunduh membawa Mark of
-the Web lagi, jadi langkah Unblock di atas perlu diulang untuk berkas itu.
-(Pada aplikasi yang punya updater bawaan, pembaruan tidak membawa Mark of the
-Web sehingga peringatan tidak muncul lagi.)
+Sejak 0.1.1 aplikasi punya tombol pembaruan sendiri (lihat bagian
+"Pembaruan aplikasi"), jadi pembaruan normalnya lewat tombol itu dan tidak
+membawa Mark of the Web. Kalau kamu memasang ulang secara manual dengan
+installer yang baru diunduh, berkas itu membawa Mark of the Web lagi sehingga
+langkah Unblock perlu diulang.
 
 Kalau **Smart App Control** di Windows 11 berstatus **On**, aplikasi tanpa
 sertifikat diblokir total dan cara di atas tidak menolong. Cek di

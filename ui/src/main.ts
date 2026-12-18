@@ -3,9 +3,11 @@
 // tab koneksi, panel kiri (filter + pohon objek), panel kanan (tab Query di atas,
 // tab hasil di bawah), bilah status berbagian.
 import { api, inTauri, type ConnectionConfig, type DatabaseInfo } from "./api";
+import { initTheme } from "./theme";
 import { confirmDialog, el, errorModal, modal, toast } from "./dialogs";
 import { SqlEditor } from "./editor";
 import { processListDialog, usersDialog, variablesDialog } from "./features/admin";
+import { preferencesDialog } from "./features/preferences";
 import { createUpdaterControl } from "./features/updater";
 import { dumpDialog, importCsvDialog, restoreDialog } from "./features/backup";
 import { renderTree, showDdl } from "./features/browse";
@@ -41,6 +43,7 @@ const state: State = {
   connected: false,
 };
 
+initTheme();
 const app = document.getElementById("app")!;
 app.innerHTML = "";
 if (!inTauri()) {
@@ -52,7 +55,7 @@ if (!inTauri()) {
 }
 
 const icon = (body: string) =>
-  `<svg viewBox="0 0 16 16" fill="none" stroke="#2b4a6f" stroke-width="1.3">${body}</svg>`;
+  `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3">${body}</svg>`;
 const icons = {
   connect: icon('<path d="M2 8h7M9 5l3 3-3 3"/><circle cx="12.5" cy="8" r="2.2"/>'),
   save: icon('<path d="M3 2h8l2 2v10H3z"/><path d="M5 2v4h5V2"/>'),
@@ -85,7 +88,7 @@ function tbBtn(path: string, title: string, fn: () => void | Promise<void>) {
   return b;
 }
 
-const titleText = el("span", { text: "SQLsan 0.1 - [not connected]" });
+const titleText = el("span", { text: "SQLsan 0.1.1 - [not connected]" });
 const titlebar = el("div", { class: "titlebar" }, [
   titleText,
   el("div", { class: "titlebar-right" }, [
@@ -383,6 +386,7 @@ function openMenu(name: string) {
     item("Diagram ER…", () => erdDialog(state.currentDb));
     item("Compare schema…", () => syncDialog(state.databases, state.connections, state.currentDb));
     item("Scheduled backups…", () => scheduleDialog(state.connections, state.currentDb));
+    item("Preferences…", () => preferencesDialog());
   } else if (name === "Window") {
     item("New query tab", () => {
       editor.addTab(`Query ${editor.tabsList().length + 1}`);
