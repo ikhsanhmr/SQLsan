@@ -983,7 +983,7 @@ async function runSql(sql: string, db?: string, table?: string) {
     reasons = needsConfirmation(sql);
   }
   if (reasons.length) {
-    if (!(await confirmDialog("Confirm destructive statement", reasons.join("\n") + "\n\n" + sql, true))) return;
+    if (!(await confirmDialog("Confirm statement", reasons.join("\n") + "\n\n" + sql, true))) return;
   }
   const targetDb = db ?? state.currentDb;
   // BLOCKER: jangan memakai tabel yang kebetulan dipilih di pohon. Tabel untuk edit
