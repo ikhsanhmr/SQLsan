@@ -1,18 +1,23 @@
-// Kontrol pembaruan aplikasi: tombol ikon kecil di kanan atas jendela,
-// popover kecil di bawahnya. Alur: cek versi -> tampilkan versi baru ->
-// unduh dengan progres -> pasang -> tombol Restart.
-import { getVersion } from "@tauri-apps/api/app";
+// Kontrol pembaruan aplikasi: tombol ikon kecil di kanan atas jendela dan
+// popover kecil di bawahnya.
+//
+// Kontrol ini hanya tampilan. Pemeriksaan, unduhan, dan pemasangan ada di
+// `auto-update.ts`: unduhan berjalan sendiri di latar belakang, dan tombol di
+// sini hanya meminta unduhan sekarang atau memasang unduhan yang sudah siap.
 import { relaunch } from "@tauri-apps/plugin-process";
-import { check, type Update } from "@tauri-apps/plugin-updater";
 
 import { el } from "../dialogs";
-
-type Phase = "idle" | "checking" | "available" | "downloading" | "installed" | "uptodate" | "error";
+import type { AutoUpdateSnapshot, AutoUpdater } from "./auto-update";
 
 const ICON =
   '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><circle cx="8" cy="8" r="5.6" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M8 4.6v5" stroke="currentColor" stroke-width="1.4"/><path d="M5.9 7.6 8 9.7l2.1-2.1" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>';
 
-export function createUpdaterControl(): HTMLElement {
+export type UpdaterControl = {
+  element: HTMLElement;
+  render: (snapshot: AutoUpdateSnapshot) => void;
+};
+
+export function createUpdaterControl(updater: AutoUpdater): UpdaterControl {
   const wrap = el("div", { class: "upd-wrap" });
   const btn = el("button", { class: "upd-btn", title: "Check for updates" });
   btn.innerHTML = ICON;
@@ -33,99 +38,113 @@ export function createUpdaterControl(): HTMLElement {
   pop.append(head, status, detail, bar, notes, actions);
   wrap.append(btn, pop);
 
-  let phase: Phase = "idle";
-  let update: Update | null = null;
+  const close = () => {
+    pop.style.display = "none";
+  };
 
-  const setActions = (items: { label: string; primary?: boolean; onClick: () => void | Promise<void> }[]) => {
+  const setActions = (
+    items: { label: string; primary?: boolean; disabled?: boolean; onClick: () => void | Promise<void> }[],
+  ) => {
     actions.innerHTML = "";
     for (const item of items) {
       const b = el("button", { class: item.primary ? "primary" : "", text: item.label });
+      b.disabled = item.disabled === true;
       b.onclick = () => void item.onClick();
       actions.append(b);
     }
     actions.style.display = items.length ? "flex" : "none";
   };
 
-  const close = () => {
-    pop.style.display = "none";
-  };
-
-  const runCheck = async () => {
-    phase = "checking";
-    status.textContent = "Checking for updates…";
-    detail.textContent = "";
-    notes.style.display = "none";
+  const render = (snapshot: AutoUpdateSnapshot) => {
     bar.style.display = "none";
-    setActions([]);
-    try {
-      const current = await getVersion();
-      update = await check();
-      if (!update) {
-        phase = "uptodate";
-        status.textContent = `You are on the latest version (${current}).`;
-        detail.textContent = "";
+    notes.style.display = "none";
+    switch (snapshot.phase) {
+      case "off":
+        status.textContent = "Automatic update download is turned off.";
+        detail.textContent = "Turn it back on in Preferences to check and download updates automatically.";
+        setActions([{ label: "Check now", onClick: () => void updater.download() }]);
         return;
-      }
-      phase = "available";
-      status.textContent = `Version ${update.version} is available.`;
-      detail.textContent = `You have ${current}.`;
-      if (update.body && update.body.trim()) {
-        notes.textContent = update.body.trim();
-        notes.style.display = "block";
-      }
-      setActions([
-        { label: "Update now", primary: true, onClick: () => void downloadAndInstall() },
-        { label: "Later", onClick: close },
-      ]);
-    } catch (e) {
-      phase = "error";
-      status.textContent = "Could not check for updates.";
-      detail.textContent = String(e).slice(0, 160);
+      case "checking":
+        status.textContent = "Checking for updates…";
+        detail.textContent = "";
+        setActions([]);
+        return;
+      case "downloading":
+        bar.style.display = "block";
+        if (snapshot.total !== null && snapshot.total > 0) {
+          const percent = Math.min(100, Math.round((snapshot.downloaded / snapshot.total) * 100));
+          bar.value = percent;
+          status.textContent = `Downloading ${snapshot.version ?? "the update"}… ${percent}%`;
+        } else {
+          bar.value = 0;
+          status.textContent = `Downloading ${snapshot.version ?? "the update"}…`;
+        }
+        detail.textContent = "The download runs in the background; you can keep working.";
+        setActions([]);
+        return;
+      case "ready":
+        status.textContent = `Version ${snapshot.version ?? "?"} is downloaded and ready to install.`;
+        detail.textContent = "Installing is up to you: the app never installs an update by itself.";
+        setActions([
+          { label: "Install now", primary: true, onClick: () => void install() },
+          { label: "Later", onClick: close },
+        ]);
+        return;
+      case "uptodate":
+        status.textContent = "You are on the latest version.";
+        detail.textContent = "";
+        setActions([{ label: "Check now", onClick: () => void updater.download() }]);
+        return;
+      case "failed":
+        status.textContent = "Could not get the update.";
+        detail.textContent = snapshot.error ?? "";
+        setActions([{ label: "Try again", onClick: () => void updater.download() }]);
+        return;
+      default:
+        status.textContent = "Updates are checked automatically after the app starts.";
+        detail.textContent = "";
+        setActions([{ label: "Check now", onClick: () => void updater.download() }]);
+        return;
     }
   };
 
-  const downloadAndInstall = async () => {
-    if (!update) return;
-    const u = update;
-    phase = "downloading";
-    bar.style.display = "block";
-    bar.value = 0;
+  const install = async () => {
+    status.textContent = "Installing…";
+    detail.textContent = "";
     setActions([]);
-    let total = 0;
-    let done = 0;
-    status.textContent = `Downloading ${u.version}…`;
-    try {
-      await u.downloadAndInstall((event) => {
-        if (event.event === "Started") {
-          total = event.data.contentLength ?? 0;
-        } else if (event.event === "Progress") {
-          done += event.data.chunkLength;
-          if (total > 0) {
-            const pct = Math.min(100, Math.round((done / total) * 100));
-            bar.value = pct;
-            status.textContent = `Downloading ${u.version}… ${pct}%`;
-          }
-        } else if (event.event === "Finished") {
-          bar.value = 100;
-          status.textContent = "Installing…";
-        }
-      });
-      phase = "installed";
-      status.textContent = `Version ${u.version} is installed.`;
-      detail.textContent = "Restart to finish.";
+    const outcome = await updater.install();
+    if (outcome.ok) {
+      // Di Windows pemasangan menutup aplikasi dan installer menjalankannya
+      // lagi. Kalau kontrol ini masih hidup, berarti aplikasi perlu dijalankan
+      // ulang sendiri.
+      status.textContent = "Update installed.";
+      detail.textContent = "Restart SQLsan to finish.";
       setActions([{ label: "Restart", primary: true, onClick: () => void relaunch() }]);
-    } catch (e) {
-      phase = "error";
-      status.textContent = "Update failed.";
-      detail.textContent = String(e).slice(0, 160);
+      return;
     }
+    if (outcome.reason === "busy") {
+      status.textContent = "A query is still running.";
+      detail.textContent = "Let the query finish or cancel it, then press Install now again.";
+      setActions([{ label: "Install now", primary: true, onClick: () => void install() }]);
+      return;
+    }
+    if (outcome.reason === "failed") {
+      status.textContent = "The update could not be installed.";
+      detail.textContent = outcome.message ?? "";
+      setActions([{ label: "Check now", onClick: () => void updater.download() }]);
+      return;
+    }
+    // Belum ada unduhan yang siap: tawarkan unduh sekarang.
+    status.textContent = "No update has been downloaded yet.";
+    detail.textContent = "";
+    setActions([{ label: "Check now", onClick: () => void updater.download() }]);
   };
 
   btn.onclick = (ev) => {
     ev.stopPropagation();
     if (pop.style.display === "none") {
       pop.style.display = "block";
-      if (phase === "idle" || phase === "error" || phase === "uptodate") void runCheck();
+      render(updater.snapshot());
     } else {
       close();
     }
@@ -138,5 +157,15 @@ export function createUpdaterControl(): HTMLElement {
     if (ev.key === "Escape") close();
   });
 
-  return wrap;
+  // Pemberitahuan bahwa unduhan siap dipasang, tanpa membuka popover: tooltip
+  // tombol menyebutkannya.
+  const renderWithHint = (snapshot: AutoUpdateSnapshot) => {
+    btn.title =
+      snapshot.phase === "ready" && snapshot.version !== null
+        ? `Update ${snapshot.version} is ready to install`
+        : "Check for updates";
+    if (pop.style.display !== "none") render(snapshot);
+  };
+
+  return { element: wrap, render: renderWithHint };
 }

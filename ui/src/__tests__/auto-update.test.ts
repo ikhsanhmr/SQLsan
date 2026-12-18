@@ -1,0 +1,190 @@
+// Unduhan pembaruan otomatis: yang diuji adalah pemisahan tahap unduh dan
+// tahap pasang, penjagaan saat ada kueri berjalan, dan pilihan pengguna.
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const { checkMock } = vi.hoisted(() => ({ checkMock: vi.fn() }));
+
+vi.mock("@tauri-apps/plugin-updater", () => ({
+  check: checkMock,
+}));
+
+import {
+  AUTO_UPDATE_INTERVAL_MS,
+  AUTO_UPDATE_STARTUP_DELAY_MS,
+  autoUpdateEnabled,
+  createAutoUpdater,
+  setAutoUpdateEnabled,
+  type AutoUpdateSnapshot,
+  type AutoUpdater,
+} from "../features/auto-update";
+
+type FakeUpdate = {
+  version: string;
+  close: ReturnType<typeof vi.fn>;
+  download: ReturnType<typeof vi.fn>;
+  install: ReturnType<typeof vi.fn>;
+};
+
+function fakeUpdate(version = "0.1.4"): FakeUpdate {
+  return {
+    version,
+    close: vi.fn(async () => {}),
+    download: vi.fn(async (onEvent?: (event: unknown) => void) => {
+      onEvent?.({ event: "Started", data: { contentLength: 1000 } });
+      onEvent?.({ event: "Progress", data: { chunkLength: 400 } });
+      onEvent?.({ event: "Progress", data: { chunkLength: 600 } });
+      onEvent?.({ event: "Finished" });
+    }),
+    install: vi.fn(async () => {}),
+  };
+}
+
+let active: AutoUpdater | null = null;
+
+function makeUpdater(isBusy: () => Promise<boolean> = async () => false) {
+  const states: AutoUpdateSnapshot[] = [];
+  const updater = createAutoUpdater({
+    isBusy,
+    onState: (snapshot) => states.push({ ...snapshot }),
+  });
+  active = updater;
+  return { updater, states };
+}
+
+beforeEach(() => {
+  checkMock.mockReset();
+  localStorage.clear();
+  vi.useFakeTimers();
+});
+
+afterEach(() => {
+  active?.stop();
+  active = null;
+  vi.useRealTimers();
+});
+
+describe("unduhan pembaruan otomatis", () => {
+  it("memeriksa dan mengunduh sendiri setelah jeda startup, tanpa memasang", async () => {
+    const update = fakeUpdate();
+    checkMock.mockResolvedValue(update as never);
+    const { updater, states } = makeUpdater();
+
+    updater.start();
+    expect(checkMock).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(AUTO_UPDATE_STARTUP_DELAY_MS);
+
+    expect(checkMock).toHaveBeenCalledTimes(1);
+    expect(update.download).toHaveBeenCalledTimes(1);
+    expect(update.install).not.toHaveBeenCalled();
+    expect(updater.snapshot()).toMatchObject({ phase: "ready", version: "0.1.4" });
+    expect(states.map((s) => s.phase)).toContain("downloading");
+    // Progres terakhir memakai ukuran total dari server.
+    expect(states[states.length - 1].downloaded).toBe(1000);
+  });
+
+  it("mengulang pemeriksaan tiap beberapa jam selama aplikasi berjalan", async () => {
+    checkMock.mockResolvedValue(fakeUpdate() as never);
+    const { updater } = makeUpdater();
+
+    updater.start();
+    await vi.advanceTimersByTimeAsync(AUTO_UPDATE_STARTUP_DELAY_MS);
+    expect(checkMock).toHaveBeenCalledTimes(1);
+
+    // Unduhan sudah siap: putaran berikutnya tidak mengunduh ulang.
+    await vi.advanceTimersByTimeAsync(AUTO_UPDATE_INTERVAL_MS);
+    expect(checkMock).toHaveBeenCalledTimes(1);
+    expect(updater.snapshot().phase).toBe("ready");
+  });
+
+  it("melaporkan versi terbaru tanpa mengunduh apa pun", async () => {
+    checkMock.mockResolvedValue(null);
+    const { updater } = makeUpdater();
+
+    updater.start();
+    await vi.advanceTimersByTimeAsync(AUTO_UPDATE_STARTUP_DELAY_MS);
+
+    expect(updater.snapshot().phase).toBe("uptodate");
+    expect(updater.snapshot().version).toBeNull();
+  });
+
+  it("menahan pemasangan selama masih ada kueri berjalan", async () => {
+    const update = fakeUpdate();
+    checkMock.mockResolvedValue(update as never);
+    const { updater } = makeUpdater(async () => true);
+
+    updater.start();
+    await vi.advanceTimersByTimeAsync(AUTO_UPDATE_STARTUP_DELAY_MS);
+
+    const outcome = await updater.install();
+    expect(outcome).toEqual({ ok: false, reason: "busy" });
+    expect(update.install).not.toHaveBeenCalled();
+    expect(updater.snapshot().phase).toBe("ready");
+  });
+
+  it("memasang unduhan yang sudah siap saat pengguna memintanya", async () => {
+    const update = fakeUpdate();
+    checkMock.mockResolvedValue(update as never);
+    const { updater } = makeUpdater();
+
+    updater.start();
+    await vi.advanceTimersByTimeAsync(AUTO_UPDATE_STARTUP_DELAY_MS);
+
+    const outcome = await updater.install();
+    expect(outcome).toEqual({ ok: true });
+    expect(update.install).toHaveBeenCalledTimes(1);
+  });
+
+  it("menolak memasang kalau belum ada unduhan yang siap", async () => {
+    const { updater } = makeUpdater();
+
+    const outcome = await updater.install();
+    expect(outcome).toEqual({ ok: false, reason: "not-ready" });
+    expect(checkMock).not.toHaveBeenCalled();
+  });
+
+  it("mencatat kegagalan unduhan tanpa melempar galat, lalu membuang unduhannya", async () => {
+    const update = fakeUpdate();
+    update.download.mockRejectedValue(new Error("network is down"));
+    checkMock.mockResolvedValue(update as never);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { updater } = makeUpdater();
+
+    updater.start();
+    await vi.advanceTimersByTimeAsync(AUTO_UPDATE_STARTUP_DELAY_MS);
+
+    expect(updater.snapshot().phase).toBe("failed");
+    expect(updater.snapshot().error).toContain("network is down");
+    expect(update.close).toHaveBeenCalledTimes(1);
+    // Tidak ada unduhan yang bisa dipasang setelah gagal.
+    expect(await updater.install()).toEqual({ ok: false, reason: "not-ready" });
+    warn.mockRestore();
+  });
+
+  it("tidak memeriksa apa pun kalau pengguna mematikan unduhan otomatis", async () => {
+    setAutoUpdateEnabled(false);
+    expect(autoUpdateEnabled()).toBe(false);
+    const { updater } = makeUpdater();
+
+    updater.start();
+    await vi.advanceTimersByTimeAsync(AUTO_UPDATE_STARTUP_DELAY_MS);
+
+    expect(checkMock).not.toHaveBeenCalled();
+    expect(updater.snapshot().phase).toBe("off");
+  });
+
+  it("mengikuti perubahan pilihan saat aplikasi berjalan", async () => {
+    checkMock.mockResolvedValue(null);
+    const { updater } = makeUpdater();
+
+    updater.start();
+    setAutoUpdateEnabled(false);
+    expect(updater.snapshot().phase).toBe("off");
+
+    // Menyalakan lagi langsung memeriksa, tanpa menunggu jadwal berikutnya.
+    setAutoUpdateEnabled(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(checkMock).toHaveBeenCalledTimes(1);
+    expect(updater.snapshot().phase).toBe("uptodate");
+  });
+});

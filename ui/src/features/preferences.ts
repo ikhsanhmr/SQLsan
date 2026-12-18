@@ -1,6 +1,7 @@
 // Preferences: pilihan tema. Perubahan langsung terlihat dan langsung tersimpan.
 import { el, modal } from "../dialogs";
 import { applyTheme, currentTheme, THEMES, type ThemeName } from "../theme";
+import { autoUpdateEnabled, setAutoUpdateEnabled } from "./auto-update";
 
 export function preferencesDialog(): void {
   const body = el("div", { class: "stack" });
@@ -25,6 +26,26 @@ export function preferencesDialog(): void {
   };
   render();
   body.append(el("h3", { text: "Appearance" }), group, hint);
+
+  // Pembaruan: unduhan berjalan di latar belakang, pemasangan tetap menunggu
+  // tombol Install now.
+  const autoBox = el("input", { type: "checkbox" }) as HTMLInputElement;
+  autoBox.checked = autoUpdateEnabled();
+  autoBox.onchange = () => {
+    setAutoUpdateEnabled(autoBox.checked);
+  };
+  const autoRow = el("label", { class: "theme-row" }, [
+    autoBox,
+    el("span", { text: "Download updates automatically" }),
+  ]);
+  body.append(
+    el("h3", { text: "Updates" }),
+    autoRow,
+    el("p", {
+      class: "hint",
+      text: "SQLsan checks for updates when it starts and every few hours, then downloads them in the background. Installing is always up to you: the app asks with a notice when the download is ready.",
+    }),
+  );
 
   modal({
     title: "Preferences",
