@@ -44,6 +44,16 @@ export class SqlEditor {
     this.root.append(this.tabBar, this.host);
   }
 
+  /** Wadah tempat EditorView hidup (dipakai mengatur tinggi dari main.ts). */
+  hostEl(): HTMLElement {
+    return this.host;
+  }
+
+  /** CodeMirror tidak memantau ukuran wadahnya sendiri: minta ukur ulang. */
+  measure() {
+    for (const t of this.tabs) t.view.requestMeasure();
+  }
+
   setCompletions(fn: () => string[]) {
     this.completer = fn;
   }

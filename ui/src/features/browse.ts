@@ -1,6 +1,6 @@
 // Object browser: database → tabel/view/procedure/function/trigger/event.
 import { api, type DatabaseObjects, type ObjectInfo } from "../api";
-import { el, errorModal, modal } from "../dialogs";
+import { el, errorModal, modal, placeMenu } from "../dialogs";
 
 export type BrowseActions = {
   openTable: (db: string, table: string) => void;
@@ -49,7 +49,7 @@ export function renderTree(host: HTMLElement, databases: string[], actions: Brow
           const sec = el("div", { class: "tree-section" });
           sec.append(el("div", { class: "tree-row section", text: `${s.label} (${items.length})` }));
           for (const it of items) {
-            const rowEl = el("div", { class: "tree-row item", role: "treeitem", tabindex: "0" });
+            const rowEl = el("div", { class: "tree-row item", role: "treeitem", tabindex: "0", title: it.name });
             rowEl.append(el("span", { class: "obj", text: it.name }));
             if (it.row_estimate !== null && it.kind === "table") {
               rowEl.append(el("span", { class: "hint", text: ` ~${it.row_estimate}` }));
@@ -89,8 +89,6 @@ export function renderTree(host: HTMLElement, databases: string[], actions: Brow
 function openContextMenu(ev: MouseEvent, db: string, name: string, kind: string, actions: BrowseActions) {
   document.querySelectorAll(".ctxmenu").forEach((n) => n.remove());
   const menu = el("div", { class: "ctxmenu" });
-  menu.style.left = `${ev.clientX}px`;
-  menu.style.top = `${ev.clientY}px`;
   const add = (label: string, fn: () => void) => {
     const b = el("button", { text: label });
     b.onclick = () => {
@@ -106,7 +104,7 @@ function openContextMenu(ev: MouseEvent, db: string, name: string, kind: string,
     add("Export table", () => actions.exportTable(db, name));
     add("Import CSV", () => actions.importCsv(db, name));
   }
-  document.body.append(menu);
+  placeMenu(menu, ev.clientX, ev.clientY);
   const close = () => {
     menu.remove();
     document.removeEventListener("click", close);

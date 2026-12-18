@@ -9,7 +9,9 @@ const css = readFileSync(resolve(__dirname, "../style.css"), "utf8");
 
 function block(selector: string): Record<string, string> {
   const idx = css.indexOf(selector);
-  if (idx < 0) return {};
+  // Blok tema yang hilang dulu dianggap kosong, sehingga dark/blue diuji dengan
+  // nilai light dan uji ini memberi rasa aman palsu. Sekarang gagal keras.
+  if (idx < 0) throw new Error(`blok tema tidak ditemukan: ${selector}`);
   const open = css.indexOf("{", idx);
   const close = css.indexOf("}", open);
   const body = css.slice(open + 1, close);
@@ -82,6 +84,12 @@ const PAIRS: [string, string][] = [
   ["conn-tab-production-text", "conn-tab-production-bg"],
   ["text", "fieldset-bg"],
   ["null-cell", "surface"],
+  ["null-cell", "grid-even"],
+  ["muted", "surface-sunken"],
+  ["chip-text", "chip-bg"],
+  ["warn-text", "warn-bg"],
+  ["debug-text", "debug-bg"],
+  ["accent", "accent-soft"],
   ["caret-text", "surface"],
   ["tab-x-text", "conn-tab-bg"],
   ["toast-text", "toast-bg"],
