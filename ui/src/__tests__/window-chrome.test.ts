@@ -9,6 +9,7 @@ const conf = JSON.parse(readFileSync(resolve(__dirname, "../../../src-tauri/taur
 };
 const mainSrc = readFileSync(resolve(__dirname, "../main.ts"), "utf8");
 const css = readFileSync(resolve(__dirname, "../style.css"), "utf8");
+const tabsSrc = readFileSync(resolve(__dirname, "../query-tabs.ts"), "utf8");
 
 describe("jendela utama", () => {
   const win = conf.app?.windows?.[0] ?? {};
@@ -32,7 +33,7 @@ describe("penanda merek", () => {
   });
 
   it("ikon tab query memakai aset yang sama", () => {
-    expect(mainSrc).toContain('class: "ico tab-ico", src: appIcon');
+    expect(tabsSrc).toContain('class: "ico tab-ico", src: iconSrc');
   });
 });
 
@@ -41,10 +42,9 @@ describe("bilah tab query", () => {
     expect(css).toMatch(/\.qtabs-scroll\s*\{[^}]*overflow-x:\s*auto/);
     expect(css).toMatch(/\.qtabs\s*\{[^}]*overflow:\s*hidden/);
     // Tab masuk ke wadah gulir; tombol tambah dan alat tetap di .qtabs.
-    expect(mainSrc).toContain("strip.append(tab)");
-    expect(mainSrc).toContain("queryTabs.append(strip)");
-    expect(mainSrc).toContain("queryTabs.append(add)");
-    expect(mainSrc).toContain("queryTabs.append(builder, designerBtn)");
+    expect(tabsSrc).toContain("strip.append(tab)");
+    expect(tabsSrc).toContain("host.append(strip)");
+    expect(tabsSrc).toContain("host.append(add, builder, designer)");
   });
 
   it("tombol tambah dan tombol alat tidak ikut menyusut", () => {
