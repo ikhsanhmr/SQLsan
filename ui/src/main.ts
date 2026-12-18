@@ -182,16 +182,37 @@ for (const name of menuNames) {
 
 const dbCombo = el("select", { class: "db-combo", title: "Active database" }) as HTMLSelectElement;
 dbCombo.onchange = () => {
-  state.currentDb = dbCombo.value;
+  const previous = state.currentDb;
+  const next = dbCombo.value;
+  state.currentDb = next;
   state.currentTable = "";
   refreshTree(filterInput.value);
   updateTitle();
-  // SQL-01: ganti database harus benar-benar menjalankan USE di sesi server,
-  // supaya query tanpa kualifikasi memakai database yang dipilih.
-  if (state.connected && inTauri()) {
-    void api.useDatabase(state.currentDb).catch((e) => errorModal("Failed to switch database", e));
-  }
+  // SQL-01: ganti database harus benar-benar menjalankan USE di sesi server.
+  if (state.connected && inTauri()) void switchDatabase(next, previous);
 };
+
+/**
+ * Pindah database di sesi server. Kalau USE gagal (database sudah dihapus, hak
+ * dicabut), tampilan tidak boleh tetap mengaku di database itu: kombo, state,
+ * dan judul dikembalikan ke database sebelumnya, dan galatnya ditampilkan.
+ */
+async function switchDatabase(next: string, previous: string): Promise<boolean> {
+  try {
+    await api.useDatabase(next);
+    return true;
+  } catch (e) {
+    state.currentDb = previous;
+    dbCombo.value = previous;
+    state.currentTable = "";
+    refreshTree(filterInput.value);
+    updateTitle();
+    errorModal("Failed to switch database", e, {
+      context: `The session is still on ${previous || "the server default database"}; queries without a database name run there.`,
+    });
+    return false;
+  }
+}
 
 const toolbar = el("div", { class: "toolbar", role: "toolbar", "aria-label": "Main toolbar" });
 
@@ -859,7 +880,8 @@ async function connect(id: string, opts: { quiet?: boolean; keepDatabase?: boole
     saveLayout({ connectionId: id, database: state.currentDb }, true);
     if (previousDb && previousDb === state.currentDb && inTauri()) {
       // Sambung ulang: sesi baru harus memakai database yang sama seperti tadi.
-      void api.useDatabase(state.currentDb).catch(() => {});
+      // Gagal di sini bukan diam-diam: sesi baru mulai di skema default server.
+      void switchDatabase(state.currentDb, "");
     }
     return true;
   } catch (e) {
@@ -1752,7 +1774,7 @@ function restoreLayout(layout: Layout) {
   if (layout.database && state.databases.some((d) => d.name === layout.database)) {
     state.currentDb = layout.database;
     dbCombo.value = layout.database;
-    if (inTauri()) void api.useDatabase(layout.database).catch(() => {});
+    if (inTauri()) void switchDatabase(layout.database, "");
   }
   if (layout.tabs.length) {
     for (const t of [...editor.tabsList()]) editor.closeTab(t.id);

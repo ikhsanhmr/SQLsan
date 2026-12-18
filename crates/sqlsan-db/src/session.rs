@@ -298,17 +298,36 @@ impl Session {
         if db.is_empty() {
             return Ok(());
         }
-        if let Ok(mut g) = self.active_db.lock() {
-            *g = db.to_string();
-        }
+        // active_db baru diubah SETELAH USE berhasil: kalau database sudah
+        // dihapus atau haknya dicabut, sesi server tetap di skema lama dan state
+        // internal tidak boleh mengaku sudah pindah.
+        let previous = self.active_db.lock().map(|g| g.clone()).unwrap_or_default();
         let mut conn = self.work_conn().await?;
-        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        let result = sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
             "USE {}",
             crate::sqltext::quote_ident(db)
         )))
         .execute(&mut *conn)
-        .await?;
-        Ok(())
+        .await;
+        match result {
+            Ok(_) => {
+                if let Ok(mut g) = self.active_db.lock() {
+                    *g = db.to_string();
+                }
+                Ok(())
+            }
+            Err(e) => {
+                if let Ok(mut g) = self.active_db.lock() {
+                    *g = previous;
+                }
+                Err(e.into())
+            }
+        }
+    }
+
+    /// Database yang sedang aktif menurut sesi ini (untuk uji dan log).
+    pub fn active_database(&self) -> String {
+        self.active_db.lock().map(|g| g.clone()).unwrap_or_default()
     }
 
     /// Jalankan query administrasi pada pool admin (metadata, SHOW, dsb).

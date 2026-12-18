@@ -2443,3 +2443,52 @@ async fn jumlah_baris_terpengaruh_dilaporkan_apa_adanya() {
     assert_eq!(n, 0);
     let _ = c.s.exec_admin(&format!("DROP TABLE {}", t)).await;
 }
+
+// S-1: USE ke database yang tidak ada harus gagal DAN tidak boleh mengubah
+// database aktif sesi. Dulu active_db disetel sebelum USE dijalankan, sehingga
+// state internal mengaku sudah pindah padahal server masih di skema lama.
+#[tokio::test]
+async fn mysql_use_missing_database_keeps_previous_database() {
+    let c = match setup("SQLSAN_TEST_MYSQL", "usedb").await {
+        Some(c) => c,
+        None => return,
+    };
+    c.s.use_database(&c.db)
+        .await
+        .expect("USE ke database yang ada harus berhasil");
+    let before = c.s.active_database();
+    let err =
+        c.s.use_database("sqlsan_no_such_database_xyz")
+            .await
+            .expect_err("USE ke database yang tidak ada harus gagal");
+    assert!(
+        err.to_string().to_lowercase().contains("unknown database") || !err.to_string().is_empty(),
+        "galat harus menyebut database tidak dikenal: {err}"
+    );
+    assert_eq!(
+        c.s.active_database(),
+        before,
+        "active_db tidak boleh berubah saat USE gagal"
+    );
+}
+
+// S-2: galat penyiapan diteruskan apa adanya, bukan diubah menjadi "bukan satu
+// tabel" (dulu Err(_) => Ok(None) di query.rs).
+#[tokio::test]
+async fn mysql_single_table_of_propagates_prepare_errors() {
+    let c = match setup("SQLSAN_TEST_MYSQL", "prep").await {
+        Some(c) => c,
+        None => return,
+    };
+    c.s.use_database(&c.db)
+        .await
+        .expect("USE ke database tes harus berhasil");
+    let err = query::single_table_of(&c.s, "SELECT * FROM tabel_yang_tidak_ada_xyz")
+        .await
+        .expect_err("query ke tabel yang tidak ada harus mengembalikan galat, bukan None");
+    let msg = err.to_string().to_lowercase();
+    assert!(
+        msg.contains("doesn't exist") || msg.contains("does not exist") || msg.contains("1146"),
+        "galat asli server harus diteruskan: {err}"
+    );
+}

@@ -452,11 +452,12 @@ pub async fn columns_only(session: &Session, sql: &str) -> DbResult<ResultSet> {
 pub async fn single_table_of(session: &Session, sql: &str) -> DbResult<Option<String>> {
     let mut conn = session.work_conn().await?;
     use sqlx::SqlSafeStr;
-    let stmt = match conn.prepare(sqlx::AssertSqlSafe(sql).into_sql_str()).await {
-        Ok(st) => st,
-        // pernyataan yang tidak bisa disiapkan bukan kandidat ekspor INSERT
-        Err(_) => return Ok(None),
-    };
+    // Galat penyiapan (salah sintaks, tabel hilang, tanpa hak) diteruskan apa
+    // adanya: dulu diubah menjadi "bukan satu tabel", sehingga pengguna diminta
+    // membetulkan hal yang salah.
+    let stmt = conn
+        .prepare(sqlx::AssertSqlSafe(sql).into_sql_str())
+        .await?;
     let mut found: Option<String> = None;
     for c in stmt.columns() {
         let table = column_table(c);

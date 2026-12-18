@@ -95,8 +95,13 @@ export function modal(opts: ModalOptions): () => void {
   const head = el("div", { class: "modal-head" }, [el("strong", { id: titleId, text: opts.title })]);
   const body = el("div", { class: "modal-body" }, [opts.body]);
   const foot = el("div", { class: "modal-foot" });
+  // Satu aksi utama per dialog: tombol primary kedua dan seterusnya diturunkan
+  // jadi sekunder, supaya tidak ada dua tombol beraksen penuh bersebelahan.
+  let primaryTaken = false;
   for (const b of opts.buttons ?? [{ label: "Close" }]) {
-    const btn = el("button", { type: "button", class: b.primary ? "primary" : "", text: b.label });
+    const isPrimary = b.primary === true && !primaryTaken;
+    if (isPrimary) primaryTaken = true;
+    const btn = el("button", { type: "button", class: isPrimary ? "primary" : "", text: b.label });
     btn.onclick = async () => {
       if (btn.disabled) return;
       // Nonaktifkan seluruh tombol selama aksi berjalan: tidak ada klik ganda,
