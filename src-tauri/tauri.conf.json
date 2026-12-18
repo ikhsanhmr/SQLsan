@@ -22,6 +22,7 @@
     }
   },
   "bundle": {
+    "publisher": "LOKPROMEDIA",
     "active": true,
     "targets": [
       "msi",
@@ -41,6 +42,7 @@
     },
     "shortDescription": "Klien MySQL/MariaDB",
     "longDescription": "SQLsan adalah GUI client MySQL/MariaDB gratis dan open source (MIT) untuk Windows 10/11.",
+    "copyright": "LOKPROMEDIA",
     "createUpdaterArtifacts": true
   },
   "plugins": {
