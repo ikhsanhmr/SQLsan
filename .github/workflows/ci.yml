@@ -20,9 +20,9 @@ jobs:
         working-directory: ui
       - run: npm run typecheck
         working-directory: ui
-      - run: npm test
-        working-directory: ui
       - run: npm run build
+        working-directory: ui
+      - run: npm test
         working-directory: ui
 
   lint:
