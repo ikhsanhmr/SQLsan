@@ -240,8 +240,9 @@ export async function syncDialog(
           }
           if (!(await confirmDialog("Run sync", lastScript, true))) return false;
           try {
+            // Backend mengembalikan jumlah baris terpengaruh, bukan jumlah pernyataan.
             const n = await api.applySyncScript(lastScript, lastTargetConn);
-            toast(`${n} statements executed.`);
+            toast(n === 0 ? "Sync ran but changed no rows." : `Sync changed ${n} rows.`, n === 0 ? "err" : undefined);
           } catch (e) {
             errorModal("Sync failed", e);
           }

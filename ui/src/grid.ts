@@ -53,6 +53,7 @@ export class ResultGrid {
   private prevBtn!: HTMLButtonElement;
   private nextBtn!: HTMLButtonElement;
   private pageLabel!: HTMLElement;
+  private filterChip!: HTMLButtonElement;
   private sizeSelect!: HTMLSelectElement;
   private sizeLabel!: HTMLElement;
   /** Kueri membatasi barisnya sendiri (LIMIT), jadi paging tidak bisa menambah apa pun. */
@@ -133,7 +134,13 @@ export class ResultGrid {
     this.loadMoreBtn.style.display = "none";
     this.loadMoreBtn.onclick = () => this.handlers.onLoadMore?.();
     this.sizeLabel = el("span", { text: "  size " });
+    // Chip filter: di jendela pendek teks status disembunyikan, jadi nilai filter
+    // ditampilkan di sini supaya orang tidak menebak apa yang menyaring grid.
+    this.filterChip = el("button", { type: "button", class: "filter-chip" }) as HTMLButtonElement;
+    this.filterChip.title = "Remove the filters";
+    this.filterChip.onclick = () => this.clearFilters();
     const pager = el("span", { class: "pager" }, [
+      this.filterChip,
       this.loadMoreBtn,
       this.prevBtn,
       this.pageLabel,
@@ -986,7 +993,15 @@ export class ResultGrid {
     // Penanda kelas supaya CSS bisa menampilkan keterangan filter di jendela
     // pendek: di sana teks status disembunyikan, dan filter yang aktif tidak
     // boleh jadi tak terlihat.
-    this.root.classList.toggle("filtering", this.activeFilterCount() > 0);
+    const filtering = this.activeFilterCount() > 0;
+    this.root.classList.toggle("filtering", filtering);
+    if (filtering) {
+      const search = this.filter.trim();
+      const cols = this.colFilters.filter((v) => v.trim()).length;
+      const parts = [search ? `filter: "${search}"` : "", cols ? `${cols} column filter(s)` : ""].filter(Boolean);
+      this.filterChip.textContent = parts.join(" · ");
+      this.filterChip.title = `Remove the filters: ${parts.join(" · ")}`;
+    }
     this.pageLabel.textContent = ` page ${this.page} `;
     this.prevBtn.disabled = this.page <= 1;
     // Halaman berikutnya hanya mungkin kalau kueri ini bisa dipaginasi dan halaman

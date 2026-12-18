@@ -257,12 +257,19 @@ export function importCsvDialog(databases: DatabaseInfo[], db?: string, table?: 
             if (abortBox.checked) {
               // Satu panggilan batch = satu transaksi di backend: satu gagal,
               // semuanya di-ROLLBACK.
+              let affected = 0;
               try {
-                await api.applyBatch(edits);
+                affected = (await api.applyBatch(edits)).affected;
               } catch (e) {
                 throw new Error(`${rawErrorText(e)}\n\nAll ${edits.length} row(s) were rolled back. The table is unchanged.`);
               }
-              toast(`${edits.length} row(s) imported in one transaction.`);
+              // Jumlah baris dari server, bukan dari niat perintahnya.
+              toast(
+                affected === edits.length
+                  ? `${affected} row(s) imported in one transaction.`
+                  : `${affected} of ${edits.length} row(s) imported in one transaction.`,
+                affected === edits.length ? undefined : "err",
+              );
             } else {
               let done = 0;
               const failures: ImportFailure[] = [];

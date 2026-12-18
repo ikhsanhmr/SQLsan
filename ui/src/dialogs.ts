@@ -108,7 +108,8 @@ export function modal(opts: ModalOptions): () => void {
         const r = b.onClick ? await b.onClick(close) : undefined;
         if (r !== false) close();
       } catch (e) {
-        errorModal(b.label, e);
+        // Judul harus menyebut apa yang gagal, bukan hanya nama tombolnya.
+        errorModal(`${b.label} failed`, e);
       } finally {
         box.removeAttribute("aria-busy");
         all.forEach((x) => (x.disabled = false));

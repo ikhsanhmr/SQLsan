@@ -355,6 +355,13 @@ body {
 }
 .grid-status .status-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pager { display: flex; gap: 6px; align-items: center; flex-wrap: nowrap; }
+/* Chip filter: hanya tampil saat teks status disembunyikan (jendela pendek). */
+.filter-chip {
+  display: none; align-items: center; height: 22px; padding: 0 8px; border-radius: 7px;
+  border: 1px solid var(--accent-line); background: var(--accent-soft); color: var(--accent);
+  font-size: 11.5px; font-weight: 600; white-space: nowrap; max-width: 220px; overflow: hidden; text-overflow: ellipsis;
+}
+.filter-chip:hover { background: var(--accent-line); }
 .pager span { white-space: nowrap; }
 .pager button {
   border: 1px solid var(--border); background: var(--surface); color: var(--text);
@@ -787,7 +794,9 @@ input, select, textarea { background: var(--surface); color: var(--text); border
   .grid-status .status-text { display: none; }
   /* Filter aktif: keterangan tetap tampil supaya data yang tersaring tidak
      disangka data penuh. */
-  .grid.filtering .grid-status .status-text { display: block; max-width: 40%; }
+  .grid.filtering .grid-status .status-text { display: none; }
+  /* Nilai filter tampil penuh di chip, bukan terpotong di teks status. */
+  .grid.filtering .grid-status .filter-chip { display: inline-flex; }
 }
 
 /* Jendela pendek: Preferences dirapatkan supaya isinya muat tanpa gulir panjang. */
