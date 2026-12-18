@@ -637,7 +637,9 @@ async function openTable(db: string, table: string) {
   state.currentTable = table;
   dbCombo.value = db;
   updateTitle();
-  const sql = `SELECT * FROM \`${db}\`.\`${table}\` LIMIT 200;`;
+  // R3: identifier ber-backtick harus di-escape (nama tabel boleh mengandung `).
+  const bt = (v: string) => v.replace(/`/g, "``");
+  const sql = `SELECT * FROM \`${bt(db)}\`.\`${bt(table)}\` LIMIT 200;`;
   const existing = editor.tabsList().find((t) => t.title === table);
   if (existing) {
     editor.activate(existing.id);
@@ -758,7 +760,9 @@ async function runCurrent(resetPage: boolean, page?: number) {
 
 async function exportTable(db: string, table: string) {
   if (!db || !table) return toast("Select a table first.", "err");
-  await runSql(`SELECT * FROM \`${db}\`.\`${table}\` LIMIT 20000;`, db, table);
+  // N18: tanpa LIMIT — ekspor harus memuat SELURUH tabel, bukan 20000 baris pertama.
+  const bt = (v: string) => v.replace(/`/g, "``");
+  await runSql(`SELECT * FROM \`${bt(db)}\`.\`${bt(table)}\`;`, db, table);
   await exportCurrent();
 }
 

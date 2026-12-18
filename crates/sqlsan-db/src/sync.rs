@@ -303,6 +303,25 @@ fn row_key(row: &[Cell], key_idx: &[usize]) -> String {
         .join("\u{1f}")
 }
 
+/// SET ... untuk UPDATE: kolom yang NULL di sumber ikut di-set NULL (S14),
+/// supaya perbedaan yang hanya berupa NULL tidak dilewati.
+fn update_sets(col_names: &[String], keys: &[String], row: &[Cell]) -> String {
+    col_names
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| !keys.contains(c))
+        .map(|(i, c)| {
+            let v = if row[i].is_null() {
+                "NULL".to_string()
+            } else {
+                row[i].to_sql_literal()
+            };
+            format!("{} = {}", quote_ident(c), v)
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 fn row_hash(row: &[Cell]) -> String {
     let mut h = Sha256::new();
     for c in row {
@@ -430,13 +449,7 @@ pub async fn compare_data(
     }
     for k in &different {
         if let Some((row, _)) = src_map.get(k) {
-            let sets = col_names
-                .iter()
-                .enumerate()
-                .filter(|(i, c)| !keys.contains(c) && !row[*i].is_null())
-                .map(|(i, c)| format!("{} = {}", quote_ident(c), row[i].to_sql_literal()))
-                .collect::<Vec<_>>()
-                .join(", ");
+            let sets = update_sets(&col_names, &keys, row);
             let wh = key_positions
                 .iter()
                 .map(|(name, i)| format!("{} = {}", quote_ident(name), row[*i].to_sql_literal()))
@@ -497,5 +510,32 @@ mod tests {
         let ddl_sql = "CREATE TABLE `barang` (\n  `id` int\n)";
         let out = rename_table_in_ddl(ddl_sql, "barang", "toko2");
         assert!(out.contains("CREATE TABLE `toko2`.`barang`"));
+    }
+}
+
+#[cfg(test)]
+mod null_sync_tests {
+    use super::*;
+
+    fn cols() -> Vec<String> {
+        vec!["id".to_string(), "nama".to_string(), "catatan".to_string()]
+    }
+
+    #[test]
+    fn kolom_null_ikut_di_set_null() {
+        let row = vec![Cell::Int(1), Cell::Text("a".into()), Cell::Null];
+        let sets = update_sets(&cols(), &["id".to_string()], &row);
+        assert!(sets.contains("`catatan` = NULL"), "sets: {sets}");
+        assert!(
+            !sets.contains("`id`"),
+            "kolom kunci tidak boleh di-SET: {sets}"
+        );
+    }
+
+    #[test]
+    fn nilai_biasa_tetap_ditulis() {
+        let row = vec![Cell::Int(1), Cell::Text("budi".into()), Cell::Null];
+        let sets = update_sets(&cols(), &["id".to_string()], &row);
+        assert!(sets.contains("`nama` = 'budi'"), "sets: {sets}");
     }
 }

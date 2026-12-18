@@ -1060,34 +1060,51 @@ async fn run_job(state: &AppState, id: &str) -> CmdResult<String> {
         .find(|j| j.id == id)
         .cloned()
         .ok_or_else(|| format!("Schedule {} not found", id))?;
-    let cfg = state
-        .load_connections()?
-        .into_iter()
-        .find(|c| c.id == job.connection_id)
-        .ok_or_else(|| "The connection for this schedule is missing".to_string())?;
-    let pw = credential::get(&cfg.id)?;
-    let session = Session::connect(&cfg, &pw).await.map_err(err)?;
-    let file_path = schedule::unique_path(&job.output_dir, &job.file_name(chrono::Utc::now())).map_err(err)?;
-    let mut opts = dump::DumpOptions::new(&job.database);
-    opts.include_data = job.include_data;
-    let mut out = output::OutputFile::create(&file_path.display().to_string(), false)?;
-    let result = dump::dump(&session, &opts, out.writer(), &mut |_, _, _| {}).await;
-    let result = match result {
-        Ok(st) => out.commit().map(|_| st).map_err(err),
-        Err(e) => Err(err(e)),
-    };
-    let (msg, status) = match result {
-        Ok(st) => (
-            format!("ok: {} rows -> {}", st.rows, file_path.display()),
-            "ok".to_string(),
-        ),
+
+    // S16: SETIAP kegagalan (termasuk sebelum dump dimulai: koneksi hilang,
+    // kredensial gagal, folder tujuan tidak bisa dibuat) harus tercatat, supaya
+    // penjadwal tidak mengulanginya diam-diam tanpa jejak.
+    let outcome = perform_backup(state, &job).await;
+    let (msg, status) = match &outcome {
+        Ok((msg, _)) => (msg.clone(), "ok".to_string()),
         Err(e) => (format!("failed: {}", e), "failed".to_string()),
     };
     if let Some(j) = store.jobs.iter_mut().find(|j| j.id == id) {
         schedule::record_run(j, chrono::Utc::now(), &status);
     }
     store.save(&path).map_err(err)?;
-    Ok(msg)
+    match outcome {
+        Ok((msg, _)) => Ok(msg),
+        Err(e) => Err(e),
+    }
+}
+
+/// Jalankan satu backup; semua kegagalan dikembalikan sebagai pesan, bukan `?`.
+async fn perform_backup(job: &schedule::BackupJob, state: &AppState) -> Result<(String, ()), String> {
+    let cfg = state
+        .load_connections()
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .find(|c| c.id == job.connection_id)
+        .ok_or_else(|| "the connection for this schedule is missing".to_string())?;
+    let pw = credential::get(&cfg.id).map_err(|e| e.to_string())?;
+    let session = Session::connect(&cfg, &pw)
+        .await
+        .map_err(|e| e.to_string())?;
+    let file_path = schedule::unique_path(&job.output_dir, &job.file_name(chrono::Utc::now()))
+        .map_err(|e| e.to_string())?;
+    let mut opts = dump::DumpOptions::new(&job.database);
+    opts.include_data = job.include_data;
+    let mut out = output::OutputFile::create(&file_path.display().to_string(), false)
+        .map_err(|e| e.to_string())?;
+    let result = dump::dump(&session, &opts, out.writer(), &mut |_, _, _| {}).await;
+    match result {
+        Ok(st) => {
+            out.commit().map_err(|e| e.to_string())?;
+            Ok((format!("ok: {} rows -> {}", st.rows, file_path.display()), ()))
+        }
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 #[tauri::command]
