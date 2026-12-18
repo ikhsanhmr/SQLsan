@@ -591,6 +591,17 @@ async fn db_apply_batch(
         .await
 }
 
+/// Ganti database aktif pada sesi (menjalankan USE di koneksi kerja).
+#[tauri::command]
+async fn db_use_database(state: State<'_, Arc<AppState>>, db: String) -> CmdResult<()> {
+    state
+        .with_session(move |s| async move {
+            let s = s.as_ref();
+            s.use_database(&db).await.map_err(err)
+        })
+        .await
+}
+
 /// Klasifikasi pernyataan menurut guard yang sama dengan jalur eksekusi,
 /// supaya UI tidak punya aturan konfirmasi sendiri.
 #[tauri::command]
@@ -1084,6 +1095,7 @@ pub fn run() {
             db_admin_sql,
             db_explain,
             db_classify_sql,
+            db_use_database,
             db_analyze,
             db_profile,
             db_build_query,

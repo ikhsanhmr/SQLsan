@@ -291,6 +291,8 @@ export const api = {
     call<string>("db_set_variable", { name, value, global }),
   adminSql: (sql: string, confirmed: boolean) => call<void>("db_admin_sql", { sql, confirmed }),
 
+  useDatabase: (db: string) => call<void>("db_use_database", { db }),
+
   // klasifikasi guard (satu sumber aturan dengan backend)
   classify: (sql: string) =>
     call<{ requires_confirmation: boolean; reasons: string[]; risky_statements: string[] }>("db_classify_sql", {

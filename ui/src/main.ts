@@ -17,7 +17,7 @@ const prefsMod = () => import("./features/preferences");
 
 import { renderTree, showDdl } from "./features/browse";
 import { connectionDialog, renderConnectionList } from "./features/connections";
-import { formatSql } from "./format";
+import { formatSql, statementCount } from "./format";
 import { ResultGrid } from "./grid";
 import { addEntry, clearHistory, listEntries } from "./history";
 import { needsConfirmation } from "./lib";
@@ -110,6 +110,11 @@ dbCombo.onchange = () => {
   state.currentDb = dbCombo.value;
   refreshTree();
   updateTitle();
+  // SQL-01: ganti database harus benar-benar menjalankan USE di sesi server,
+  // supaya query tanpa kualifikasi memakai database yang dipilih.
+  if (state.connected && inTauri()) {
+    void api.useDatabase(state.currentDb).catch((e) => errorModal("Failed to switch database", e));
+  }
 };
 
 const toolbar = el("div", { class: "toolbar" }, [
@@ -281,8 +286,13 @@ function renderQueryTabs() {
     if (fn) t.onclick = fn;
     return t;
   };
-  const first = editor.tabsList()[0];
-  queryTabs.append(mk(active ? active.title : "Query", true, first ? () => editor.activate(first.id) : undefined));
+  const tabs = editor.tabsList();
+  if (!tabs.length) {
+    queryTabs.append(mk("Query", true));
+  }
+  for (const t of tabs) {
+    queryTabs.append(mk(t.title, t.id === active?.id, () => editor.activate(t.id)));
+  }
   queryTabs.append(mk("Query Builder", false, () => void toolsMod().then((m) => m.builderDialog(state.databases, state.currentDb, (s) => editor.setSql(s)))));
   queryTabs.append(
     mk("Schema Designer", false, () => void designerMod().then((m) => m.designTableDialog(state.currentDb, state.currentTable || null, () => refreshTree()))),
@@ -481,6 +491,30 @@ async function refreshDatabases() {
   }
 }
 
+const SQL_KEYWORDS = [
+  "SELECT", "FROM", "WHERE", "JOIN", "LEFT JOIN", "RIGHT JOIN", "INNER JOIN", "GROUP BY", "ORDER BY",
+  "HAVING", "LIMIT", "OFFSET", "INSERT INTO", "VALUES", "UPDATE", "SET", "DELETE FROM", "CREATE TABLE",
+  "ALTER TABLE", "DROP TABLE", "TRUNCATE", "EXPLAIN", "ANALYZE", "SHOW", "USE", "AS", "ON", "AND", "OR",
+  "NOT", "NULL", "IS NULL", "COUNT", "SUM", "AVG", "MIN", "MAX", "DISTINCT", "UNION", "CASE", "WHEN",
+];
+
+/// Autocomplete: kata kunci SQL + semua tabel/kolom yang sudah diketahui.
+function completions(): string[] {
+  const names = new Set<string>(SQL_KEYWORDS);
+  for (const d of state.databases) names.add(d.name);
+  // nama tabel/procedure/trigger dari pohon objek yang sedang terbuka
+  for (const row of Array.from(document.querySelectorAll(".tree-row.item"))) {
+    const first = (row.textContent ?? "").trim().split(/\s+/)[0];
+    if (first && /^[A-Za-z_][\w$]*$/.test(first)) names.add(first);
+  }
+  // kolom hasil query yang sedang tampil
+  for (const cell of Array.from(document.querySelectorAll(".grid-row.head-row .grid-cell"))) {
+    const name = (cell.getAttribute("title") ?? "").split(" · ")[0];
+    if (name && name !== "#") names.add(name);
+  }
+  return [...names].sort();
+}
+
 function refreshTree(filter = "") {
   renderTree(tree, state.databases.map((d) => d.name), {
     openTable: (db, table) => void openTable(db, table),
@@ -549,6 +583,27 @@ async function runSql(sql: string, db?: string, table?: string) {
   const targetTable = table ?? state.currentTable;
   const started = performance.now();
   try {
+    // SQL-09: lebih dari satu pernyataan dijalankan berurutan lewat run_script;
+    // MySQL menolak beberapa pernyataan dalam satu eksekusi biasa.
+    if (statementCount(sql) > 1) {
+      const results = await api.runScript(sql, reasons.length > 0);
+      const last = results[results.length - 1];
+      if (last) {
+        grid.setHandlers({
+          onPage: (p) => void runCurrent(false, p),
+          getEditable: () => false,
+          database: targetDb,
+          table: "",
+          keyColumns: [],
+        });
+        grid.setPage(1);
+        grid.setResult(last);
+      }
+      toast(`${results.length} statements executed.`);
+      setStatus(`${results.length} statements executed.`);
+      statusExec.textContent = `Exec: ${(last?.elapsed_ms ?? 0) / 1000} sec`;
+      return;
+    }
     const rs = await api.runQuery(sql, 1, grid.getPageSize(), 20000, reasons.length > 0);
     const keys = targetTable && targetDb ? await api.keyColumns(targetDb, targetTable) : [];
     grid.setHandlers({
@@ -736,6 +791,8 @@ window.addEventListener("keydown", (ev) => {
   }
   if (ev.key === "Delete" && document.activeElement?.classList.contains("grid-cell")) void grid.deleteSelected();
 });
+
+editor.setCompletions(completions);
 
 void refreshConnections();
 

@@ -79,6 +79,67 @@ export function formatSql(sql: string, indent = "  "): string {
   return out.join("\n");
 }
 
+/// Pisahkan script menjadi pernyataan, menghormati string, kutip balik, dan komentar.
+export function splitSqlStatements(sql: string): string[] {
+  const out: string[] = [];
+  let buf = "";
+  let i = 0;
+  const push = () => {
+    const t = buf.trim();
+    if (t) out.push(t);
+    buf = "";
+  };
+  while (i < sql.length) {
+    const c = sql[i];
+    const next = sql[i + 1];
+    if (c === "'" || c === '"' || c === "`") {
+      const quote = c;
+      buf += c;
+      i++;
+      while (i < sql.length) {
+        buf += sql[i];
+        if (sql[i] === "\\") {
+          buf += sql[i + 1] ?? "";
+          i += 2;
+          continue;
+        }
+        if (sql[i] === quote) {
+          if (sql[i + 1] === quote) {
+            buf += sql[i + 1];
+            i += 2;
+            continue;
+          }
+          i++;
+          break;
+        }
+        i++;
+      }
+      continue;
+    }
+    if (c === "-" && next === "-") {
+      while (i < sql.length && sql[i] !== "\n") buf += sql[i++];
+      continue;
+    }
+    if (c === "/" && next === "*") {
+      buf += "/*";
+      i += 2;
+      while (i < sql.length && !(sql[i] === "*" && sql[i + 1] === "/")) buf += sql[i++];
+      buf += "*/";
+      i += 2;
+      continue;
+    }
+    if (c === ";") {
+      push();
+      i++;
+      continue;
+    }
+    buf += c;
+    i++;
+  }
+  push();
+  return out;
+}
+
 export function statementCount(sql: string): number {
-  return sql.split(";").map((s) => s.trim()).filter(Boolean).length;
+  return splitSqlStatements(sql).length;
 }
