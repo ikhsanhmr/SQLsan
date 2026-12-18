@@ -93,11 +93,14 @@ fn default_timeout() -> u64 {
     10
 }
 
-/// Nilai yang ikut menyusun argumen `ssh`. Nilai yang dimulai tanda minus dibaca
-/// ssh sebagai opsi - mis. user `-oProxyCommand=...` menjalankan perintah lokal
-/// sebelum ssh menyambung - dan karakter di luar huruf/angka/titik/garis bawah/
-/// minus membuat nilai itu tidak lagi satu kata. Ditolak dengan pesan yang
-/// menyebut kolomnya, bukan dibiarkan sampai ke argv.
+/// Nilai yang ikut menyusun argumen `ssh`. Yang berbahaya hanya satu: nilai
+/// yang dimulai tanda minus dibaca ssh sebagai opsi - mis. user
+/// `-oProxyCommand=...` menjalankan perintah lokal. Tidak ada shell di jalur ini
+/// (Command::new tanpa cmd.exe/sh), jadi titik dua, garis miring terbalik, spasi,
+/// dan tanda kurung tidak berbahaya dan harus dibiarkan lewat: host IPv6,
+/// "host:port", dan user domain "CORP\\deploy" adalah profil yang sah.
+/// Karakter kontrol (baris baru, NUL, tab) tetap ditolak karena bisa memecah
+/// nilai menjadi dua baris perintah.
 fn check_ssh_value(field: &str, value: &str) -> crate::DbResult<()> {
     let v = value.trim();
     if v.starts_with('-') {
@@ -105,12 +108,9 @@ fn check_ssh_value(field: &str, value: &str) -> crate::DbResult<()> {
             "SSH {field} must not start with \"-\": ssh would read it as an option, not as a value"
         )));
     }
-    if !v
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
-    {
+    if v.chars().any(|c| c.is_control()) {
         return Err(crate::DbError::Msg(format!(
-            "SSH {field} may only contain letters, digits, dot, dash and underscore"
+            "SSH {field} must not contain control characters (newline, tab, NUL)"
         )));
     }
     Ok(())
@@ -232,16 +232,51 @@ mod tests {
     }
 
     #[test]
-    fn ssh_values_with_shell_characters_are_rejected() {
-        for bad in [
-            "tunnel;rm -rf /",
-            "tunnel`id`",
-            "tunnel$(id)",
-            "tunnel name",
-            "tunnel|x",
+    fn profiles_that_are_legitimate_are_accepted() {
+        // Host IPv6, host dengan port, user domain, dan user berspasi adalah
+        // profil nyata; tidak ada shell di jalur ssh, jadi semuanya sah.
+        for (host, user, remote) in [
+            ("2001:db8::1", "deploy", "::1"),
+            ("[2001:db8::1]", "deploy", "::1"),
+            ("203.0.113.5:2222", "deploy", "10.0.0.5"),
+            ("bastion.example", "CORP\\deploy", "127.0.0.1"),
+            ("bastion.example", "deploy user", "127.0.0.1"),
         ] {
-            let cfg = with_ssh("bastion.example", bad, "10.0.0.5");
-            assert!(cfg.validate().is_err(), "harus ditolak: {bad}");
+            let cfg = with_ssh(host, user, remote);
+            assert!(
+                cfg.validate().is_ok(),
+                "harus diterima: {host} / {user} / {remote}"
+            );
+        }
+    }
+
+    #[test]
+    fn values_starting_with_dash_are_still_rejected() {
+        for (host, user, remote) in [
+            ("-oProxyCommand=id", "deploy", "127.0.0.1"),
+            ("bastion.example", "-oProxyCommand=id", "127.0.0.1"),
+            ("bastion.example", "deploy", "-oProxyCommand=id"),
+        ] {
+            let cfg = with_ssh(host, user, remote);
+            assert!(
+                cfg.validate().is_err(),
+                "harus ditolak: {host} / {user} / {remote}"
+            );
+        }
+    }
+
+    #[test]
+    fn control_characters_are_rejected() {
+        for bad in ["deploy\nProxyCommand id", "deploy\u{0}id", "deploy\tid"] {
+            let cfg = with_ssh("bastion.example", bad, "127.0.0.1");
+            let msg = cfg
+                .validate()
+                .expect_err("nilai dengan karakter kontrol harus ditolak")
+                .to_string();
+            assert!(
+                msg.contains("control characters"),
+                "pesan harus menyebut karakter kontrol: {msg}"
+            );
         }
     }
 }

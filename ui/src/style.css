@@ -10,8 +10,8 @@
   --border-soft: #eceff3;
   --text: #171b21;
   --muted: #5c6b7a;
-  --accent: #4f46e5;
-  --accent-hover: #4338ca;
+  --accent: #4F5AD6;
+  --accent-hover: #3F49B4;
   --accent-soft: #eef0fe;
   --accent-line: #c9cbf8;
   --sel: #eef0fe;
@@ -63,8 +63,8 @@
   --toast-err-text: #ffffff;
   --banner-bg: #b45309;
   --banner-text: #fff8ed;
-  --primary-bg: #4f46e5;
-  --primary-border: #4f46e5;
+  --primary-bg: #4F5AD6;
+  --primary-border: #4F5AD6;
   --primary-text: #ffffff;
   --erd-fill: #f4f5fb;
   --erd-stroke: #8f96d8;
@@ -212,13 +212,18 @@ body {
 .qtab {
   display: flex; align-items: center; gap: 6px; padding: 4px 9px; background: transparent; color: var(--tab-text);
   border: 1px solid transparent; border-radius: 7px; font-size: 12px; cursor: pointer; max-width: 220px;
-  /* Menyusut dulu sampai batas ini, baru bilahnya menggulir. */
-  flex: 0 1 auto; min-width: 84px;
+  /* Menyusut dulu sampai batas ini, baru bilahnya menggulir. 108 px: label
+     masih bisa dibedakan ("Query 12" vs "Query 18"), bukan "Qu…". */
+  flex: 0 1 auto; min-width: 108px;
 }
 .qtab:hover { background: var(--surface-sunken); }
 .qtab.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; border-color: var(--accent-line); }
 .qtab .label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .qtab .x { border: none; background: transparent; font-size: 10px; padding: 0 1px; color: var(--tab-x-text); min-width: 0; }
+/* Tombol tutup hanya tampil pada tab aktif atau yang disorot: tab lain memakai
+   ruangnya untuk label. */
+.qtab .x { display: none; }
+.qtab.active .x, .qtab:hover .x, .qtab:focus-within .x { display: inline-block; }
 .qtab-add, .qtab-tool {
   border: 1px solid var(--border); background: var(--surface); color: var(--text);
   width: 22px; height: 22px; padding: 0; border-radius: 7px; flex: 0 0 22px;
@@ -486,7 +491,17 @@ fieldset.sub { border: 1px solid var(--border-soft); border-radius: 10px; paddin
   margin: 0; padding: 6px 8px; border-left: 2px solid var(--warn-border);
   background: var(--warn-bg); color: var(--warn-text); font-size: 12px; border-radius: 0 6px 6px 0;
 }
-.err-message { max-height: 30vh; }
+/* Kutipan pesan server: garis kiri tipis, tanpa latar dan tanpa bingkai penuh,
+   supaya tidak tampak seperti kolom isian. */
+.err-summary { margin: 0; font-weight: 600; font-size: 12.5px; color: var(--text); }
+/* Penjelasan saat pencarian pohon tidak menemukan objek. */
+.tree-nomatch { margin: 0; padding: 6px 8px; }
+.err-quote {
+  margin: 0; padding: 6px 0 6px 12px; border-left: 3px solid var(--border);
+  background: transparent; color: var(--muted);
+  font-family: var(--mono); font-size: 12px; white-space: pre-wrap;
+  max-height: 30vh; overflow: auto;
+}
 .err-next {
   display: flex; flex-direction: column; gap: 3px; padding: 10px 12px;
   border: 1px solid var(--warn-border); border-radius: 8px; background: var(--warn-bg); color: var(--warn-text);
@@ -566,9 +581,11 @@ table.preview td.num { color: var(--muted); text-align: right; }
   --border-soft: #272b32;
   --text: #e8eaee;
   --muted: #9aa3ae;
-  --accent: #a5b4fc;
-  --accent-hover: #c7d2fe;
-  --accent-soft: #262b3d;
+  --accent: #747DDF;
+  --accent-hover: #929AF0;
+  /* Lebih gelap dari sebelumnya (#262b3d): aksen #747DDF di atasnya 3.84:1,
+     sekarang 4.61:1. */
+  --accent-soft: #191d27;
   --accent-line: #3d4570;
   --sel: #2a3044;
   --danger: #ff9b91;
@@ -620,8 +637,10 @@ table.preview td.num { color: var(--muted); text-align: right; }
   --toast-err-text: #ffe4e4;
   --banner-bg: #b45309;
   --banner-text: #fff7ed;
-  --primary-bg: #4f46e5;
-  --primary-border: #6366f1;
+  /* Tombol utama tetap #4F5AD6 di tema gelap: teks putih di atasnya 5.58:1,
+     sedangkan di atas #747DDF hanya 3.66:1. */
+  --primary-bg: #4F5AD6;
+  --primary-border: #4F5AD6;
   --primary-text: #ffffff;
   --erd-fill: #232838;
   --erd-stroke: #4a5170;
