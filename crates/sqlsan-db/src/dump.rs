@@ -462,6 +462,102 @@ pub struct ImportStats {
 }
 
 /// Baca CSV (mendukung tanda kutip dan baris baru di dalam field).
+///
+/// Pembaca CSV streaming: satu catatan per pemanggilan, memori terbatas pada
+/// satu catatan (S12). Mendukung field multi-baris dan kutip ganda ("").
+pub struct CsvStream<R: std::io::BufRead> {
+    reader: R,
+    buf: Vec<char>,
+    pos: usize,
+    eof: bool,
+}
+
+impl<R: std::io::BufRead> CsvStream<R> {
+    pub fn new(reader: R) -> Self {
+        CsvStream {
+            reader,
+            buf: Vec::new(),
+            pos: 0,
+            eof: false,
+        }
+    }
+
+    fn fill(&mut self) -> DbResult<bool> {
+        if self.pos < self.buf.len() {
+            return Ok(true);
+        }
+        self.buf.clear();
+        self.pos = 0;
+        let mut bytes = Vec::new();
+        let n = std::io::BufRead::read_until(&mut self.reader, b'\n', &mut bytes)?;
+        if n == 0 {
+            self.eof = true;
+            return Ok(false);
+        }
+        let text = String::from_utf8_lossy(&bytes);
+        self.buf.extend(text.chars());
+        Ok(true)
+    }
+
+    fn peek(&mut self) -> DbResult<Option<char>> {
+        if !self.fill()? {
+            return Ok(None);
+        }
+        Ok(self.buf.get(self.pos).copied())
+    }
+
+    fn bump(&mut self) {
+        self.pos += 1;
+    }
+
+    /// Catatan berikutnya, atau None bila berkas habis.
+    pub fn next_record(&mut self) -> DbResult<Option<Vec<String>>> {
+        let mut row: Vec<String> = Vec::new();
+        let mut field = String::new();
+        let mut in_quotes = false;
+        let mut started = false;
+        loop {
+            let Some(c) = self.peek()? else {
+                if !started {
+                    return Ok(None);
+                }
+                row.push(field);
+                return Ok(Some(row));
+            };
+            self.bump();
+            started = true;
+            if in_quotes {
+                if c == '"' {
+                    if self.peek()? == Some('"') {
+                        field.push('"');
+                        self.bump();
+                    } else {
+                        in_quotes = false;
+                    }
+                } else {
+                    field.push(c);
+                }
+                continue;
+            }
+            match c {
+                '"' => in_quotes = true,
+                ',' => row.push(std::mem::take(&mut field)),
+                '\n' => {
+                    row.push(std::mem::take(&mut field));
+                    if row.len() == 1 && row[0].trim().is_empty() {
+                        row.clear();
+                        started = false;
+                        continue;
+                    }
+                    return Ok(Some(row));
+                }
+                '\r' => {}
+                _ => field.push(c),
+            }
+        }
+    }
+}
+
 pub fn parse_csv(text: &str) -> Vec<Vec<String>> {
     let mut rows = Vec::new();
     let mut row = Vec::new();
@@ -511,19 +607,35 @@ pub async fn import_csv<R: BufRead>(
 ) -> DbResult<ImportStats> {
     crate::guard::enforce_read_only(&session.cfg, &format!("INSERT INTO {}", opts.table))?;
     let start = Instant::now();
-    let mut text = String::new();
-    reader.read_to_string(&mut text)?;
-    let mut records = parse_csv(&text);
-    if records.is_empty() {
-        return Err(DbError::Msg("CSV file is empty".into()));
+    let mut stats = ImportStats::default();
+    let mut stream = CsvStream::new(reader);
+    // S12: dibaca per catatan, bukan seluruh berkas ke memori.
+    let mut first = match stream.next_record()? {
+        Some(r) => r,
+        None => return Err(DbError::Msg("CSV file is empty".into())),
+    };
+    // BOM UTF-8 pada kolom pertama dibuang supaya tidak menjadi bagian nama kolom.
+    if let Some(f) = first.first_mut() {
+        *f = f.trim_start_matches('\u{feff}').to_string();
     }
     let cols: Vec<String> = if opts.has_header {
-        records.remove(0)
+        first
     } else {
         let cols_info = introspect::columns(session, &opts.database, &opts.table).await?;
-        cols_info.iter().map(|c| c.name.clone()).collect()
+        let names: Vec<String> = cols_info.iter().map(|c| c.name.clone()).collect();
+        // catatan pertama sudah berupa data, jadi simpan untuk diproses di loop
+        let mut conn = session.admin_conn().await?;
+        sqlx::raw_sql("START TRANSACTION")
+            .execute(&mut *conn)
+            .await?;
+        let res = insert_batch(session, &mut conn, opts, &names, &[first], &mut stats).await;
+        if let Err(e) = res {
+            let _ = sqlx::raw_sql("ROLLBACK").execute(&mut *conn).await;
+            return Err(e);
+        }
+        names
     };
-    if records.is_empty() {
+    if cols.is_empty() {
         return Err(DbError::Msg("CSV file contains only a header".into()));
     }
     let mut conn = session.admin_conn().await?;
@@ -531,55 +643,91 @@ pub async fn import_csv<R: BufRead>(
         .execute(&mut *conn)
         .await?;
     let batch = opts.batch_rows.max(1);
-    let mut stats = ImportStats::default();
+    let mut group: Vec<Vec<String>> = Vec::new();
+    loop {
+        match stream.next_record() {
+            Ok(Some(rec)) => {
+                group.push(rec);
+                if group.len() >= batch {
+                    if let Err(e) =
+                        insert_batch(session, &mut conn, opts, &cols, &group, &mut stats).await
+                    {
+                        let _ = sqlx::raw_sql("ROLLBACK").execute(&mut *conn).await;
+                        return Err(e);
+                    }
+                    group.clear();
+                    progress(stats.rows);
+                }
+            }
+            Ok(None) => break,
+            Err(e) => {
+                let _ = sqlx::raw_sql("ROLLBACK").execute(&mut *conn).await;
+                return Err(e);
+            }
+        }
+    }
+    if !group.is_empty() {
+        if let Err(e) = insert_batch(session, &mut conn, opts, &cols, &group, &mut stats).await {
+            let _ = sqlx::raw_sql("ROLLBACK").execute(&mut *conn).await;
+            return Err(e);
+        }
+        progress(stats.rows);
+    }
+    sqlx::raw_sql("COMMIT").execute(&mut *conn).await?;
+    stats.elapsed_ms = start.elapsed().as_millis() as u64;
+    Ok(stats)
+}
+
+/// Sisipkan satu kelompok catatan dalam satu INSERT.
+async fn insert_batch(
+    _session: &Session,
+    conn: &mut sqlx::MySqlConnection,
+    opts: &ImportOptions,
+    cols: &[String],
+    group: &[Vec<String>],
+    stats: &mut ImportStats,
+) -> DbResult<()> {
     let target = qualify(&opts.database, &opts.table);
     let col_list = cols
         .iter()
         .map(|c| quote_ident(c))
         .collect::<Vec<_>>()
         .join(", ");
-    for group in records.chunks(batch) {
-        let mut values = Vec::new();
-        for rec in group {
-            if rec.len() != cols.len() {
-                let _ = sqlx::raw_sql("ROLLBACK").execute(&mut *conn).await;
-                return Err(DbError::Msg(format!(
-                    "column count mismatch: header has {} columns, data has {} (row {})",
-                    cols.len(),
-                    rec.len(),
-                    stats.rows + 1
-                )));
-            }
-            let vals = rec
-                .iter()
-                .map(|v| quote_string(v))
-                .collect::<Vec<_>>()
-                .join(", ");
-            values.push(format!("({})", vals));
-        }
-        let sql = format!(
-            "INSERT INTO {} ({}) VALUES {}",
-            target,
-            col_list,
-            values.join(", ")
-        );
-        if let Err(e) = sqlx::raw_sql(sqlx::AssertSqlSafe(sql.as_str()))
-            .execute(&mut *conn)
-            .await
-        {
-            let _ = sqlx::raw_sql("ROLLBACK").execute(&mut *conn).await;
+    let mut values = Vec::new();
+    for rec in group {
+        if rec.len() != cols.len() {
             return Err(DbError::Msg(format!(
+                "column count mismatch: header has {} columns, data has {} (row {})",
+                cols.len(),
+                rec.len(),
+                stats.rows + 1
+            )));
+        }
+        let vals = rec
+            .iter()
+            .map(|v| quote_string(v))
+            .collect::<Vec<_>>()
+            .join(", ");
+        values.push(format!("({})", vals));
+    }
+    let sql = format!(
+        "INSERT INTO {} ({}) VALUES {}",
+        target,
+        col_list,
+        values.join(", ")
+    );
+    sqlx::raw_sql(sqlx::AssertSqlSafe(sql.as_str()))
+        .execute(&mut *conn)
+        .await
+        .map_err(|e| {
+            DbError::Msg(format!(
                 "import cancelled (rolled back) at row {}: {}",
                 stats.rows + 1,
                 e
-            )));
-        }
-        stats.rows += group.len() as u64;
-        progress(stats.rows);
-    }
-    sqlx::raw_sql("COMMIT").execute(&mut *conn).await?;
-    stats.elapsed_ms = start.elapsed().as_millis() as u64;
-    Ok(stats)
+            ))
+        })?;
+    stats.rows += group.len() as u64;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -634,5 +782,55 @@ mod tests {
     fn only_comments_detection() {
         assert!(only_comments("-- halo\n\n"));
         assert!(!only_comments("SELECT 1"));
+    }
+}
+
+#[cfg(test)]
+mod csv_stream_tests {
+    use super::*;
+    use std::io::Cursor;
+
+    fn collect(text: &str) -> Vec<Vec<String>> {
+        let mut st = CsvStream::new(Cursor::new(text.as_bytes().to_vec()));
+        let mut out = Vec::new();
+        while let Some(rec) = st.next_record().unwrap() {
+            out.push(rec);
+        }
+        out
+    }
+
+    #[test]
+    fn field_multibaris_dibaca_utuh() {
+        let recs = collect("id,catatan\n1,\"baris satu\nbaris dua\"\n");
+        assert_eq!(recs.len(), 2);
+        assert_eq!(recs[1][1], "baris satu\nbaris dua");
+    }
+
+    #[test]
+    fn kutip_ganda_di_dalam_field() {
+        let recs = collect("id,nama\n1,\"dia berkata \"\"halo\"\"\"\n");
+        assert_eq!(recs[1][1], "dia berkata \"halo\"");
+    }
+
+    #[test]
+    fn baris_tanpa_newline_di_akhir() {
+        let recs = collect("id,nama\n1,budi");
+        assert_eq!(recs.len(), 2);
+        assert_eq!(recs[1][1], "budi");
+    }
+
+    #[test]
+    fn crlf_dan_baris_kosong_diabaikan() {
+        let recs = collect("id,nama\r\n1,budi\r\n\r\n2,siti\r\n");
+        assert_eq!(recs.len(), 3, "recs: {recs:?}");
+        assert_eq!(recs[2][1], "siti");
+    }
+
+    #[test]
+    fn hasil_sama_dengan_parse_csv() {
+        let text = "a,b\n1,\"x,y\"\n2,\"kutip \"\"q\"\"\"\n";
+        let streamed = collect(text);
+        let parsed = parse_csv(text);
+        assert_eq!(streamed, parsed);
     }
 }

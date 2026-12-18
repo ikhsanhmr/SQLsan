@@ -74,7 +74,7 @@ export async function processListDialog() {
           el("span", { class: "hint", text: `${p.time_secs}s` }),
           el("span", { class: "mono", text: p.info.slice(0, 80) }),
         );
-        if (p.info) {
+        {
           const kill = el("button", { class: "icon", text: "⛔", title: "KILL this connection" });
           kill.onclick = async () => {
             if (!(await confirmDialog("Kill process", `KILL ${p.id} (${p.user})?`, true))) return;

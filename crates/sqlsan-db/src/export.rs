@@ -129,6 +129,13 @@ pub async fn export<W: Write>(
     writer: &mut W,
     progress: &mut (dyn FnMut(u64) + Send),
 ) -> DbResult<ExportStats> {
+    // S9: ekspor INSERT hanya sah kalau targetnya satu tabel yang diketahui.
+    if opts.format == ExportFormat::SqlInsert && opts.table.trim().is_empty() {
+        return Err(DbError::Denied(
+            "SQL INSERT export needs a target table: run a table query first, or pick CSV/JSON"
+                .into(),
+        ));
+    }
     let start = Instant::now();
     let mut stats = ExportStats::default();
     let mut counter = Counting {

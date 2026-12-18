@@ -61,7 +61,13 @@ function input(value: string, type = "text", ariaLabel?: string): HTMLInputEleme
   return el("input", attrs) as HTMLInputElement;
 }
 
-export function connectionDialog(existing: ConnectionConfig | null, onSaved: () => void) {
+export function connectionDialog(
+  existing: ConnectionConfig | null,
+  onSaved: () => void,
+  opts: { wasConnectedId?: string; onDisconnected?: () => void } = {},
+) {
+  const wasConnectedId = opts.wasConnectedId;
+  const onDisconnected = opts.onDisconnected;
   const cfg = existing ? structuredClone(existing) : emptyConnection();
   const nameF = field("Connection name", input(cfg.name, "text", "Connection name"));
   const hostF = field("Host", input(cfg.host, "text", "Host"));
@@ -210,11 +216,26 @@ export function connectionDialog(existing: ConnectionConfig | null, onSaved: () 
         onClick: async () => {
           if (!checkForm()) return false;
           try {
-            await api.saveConnection(collect(), password.value || null);
-            toast("Connection saved.");
+            // F23: menyimpan koneksi yang sedang aktif memutus sesi di backend.
+            // Sambung ulang otomatis supaya tampilan tidak menampilkan "tersambung"
+            // padahal sesi sudah ditutup; kalau gagal, kembalikan UI ke keadaan
+            // belum tersambung dan beri tahu pengguna.
+            const id = await api.saveConnection(collect(), password.value || null);
             onSaved();
+            if (wasConnectedId && wasConnectedId === id) {
+              try {
+                await api.connect(id);
+                toast("Connection saved. Reconnected with the new settings.");
+              } catch (e) {
+                onDisconnected?.();
+                errorModal("Saved, but reconnecting failed", describeError(e));
+                return false;
+              }
+            } else {
+              toast("Connection saved.");
+            }
           } catch (e) {
-            errorModal("Failed to save connection", e);
+            errorModal("Failed to save connection", describeError(e));
             return false;
           }
         },

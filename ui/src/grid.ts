@@ -30,6 +30,7 @@ export class ResultGrid {
   private scroll!: HTMLElement;
   private body!: HTMLElement;
   private spacer!: HTMLElement;
+  private noRows!: HTMLElement;
   private statusText!: HTMLElement;
   private prevBtn!: HTMLButtonElement;
   private nextBtn!: HTMLButtonElement;
@@ -56,7 +57,8 @@ export class ResultGrid {
 
     this.spacer = el("div", { class: "grid-spacer" });
     this.body = el("div", { class: "grid-body" });
-    this.scroll = el("div", { class: "grid-scroll" }, [this.spacer, this.body]);
+    this.noRows = el("div", { class: "grid-norows", role: "status" });
+    this.scroll = el("div", { class: "grid-scroll" }, [this.spacer, this.body, this.noRows]);
     this.scroll.onscroll = () => this.onScroll();
 
     this.emptyState = el("div", { class: "empty-state" }, [
@@ -217,6 +219,7 @@ export class ResultGrid {
     this.body.innerHTML = "";
     this.spacer.style.height = "0px";
     this.emptyState.style.display = "flex";
+    this.noRows.style.display = "none";
     this.scroll.style.display = "none";
     this.statusText.textContent = "No results yet.";
     this.pageLabel.textContent = " page 1 ";
@@ -309,6 +312,22 @@ export class ResultGrid {
       return;
     }
     const rows = this.view();
+    // hasil 0 baris: pesan tampil di dalam grid (di bawah kepala kolom), bukan bidang kosong
+    this.noRows.style.display = rows.length === 0 ? "flex" : "none";
+    this.noRows.replaceChildren();
+    if (rows.length === 0) {
+      this.body.innerHTML = "";
+      this.spacer.style.height = "0px";
+      this.body.setAttribute("aria-rowcount", "0");
+      this.noRows.append(
+        el("strong", { text: this.filter ? `No rows match "${this.filter}".` : "The query returned 0 rows." }),
+        el("span", {
+          text: this.filter ? "Clear the search box to see all rows again." : "Run a different query to see rows here.",
+        }),
+      );
+      this.updateStatus();
+      return;
+    }
     this.spacer.style.height = `${rows.length * ROW_HEIGHT}px`;
     const { start, end } = visibleRange(this.scroll.scrollTop, this.scroll.clientHeight, ROW_HEIGHT, rows.length);
     this.body.innerHTML = "";
@@ -477,9 +496,11 @@ export class ResultGrid {
         {
           label: "Preview & save",
           primary: true,
-          onClick: async () => {
+          onClick: async (close) => {
             const edited: Cell = setNull.checked ? { t: "null" } : { t: "text", v: input.value };
-            // dialog edit tetap terbuka selama pratinjau SQL dan konfirmasi tampil
+            // dialog edit ditutup lebih dulu: pratinjau SQL tampil sebagai satu dialog,
+            // tidak bertumpuk di atas dialog edit.
+            close();
             await this.submitEdit({
               database: target.database,
               table: target.table,
@@ -487,7 +508,7 @@ export class ResultGrid {
               key: this.keyPairs(row),
               values: [[column, edited]],
             });
-            return true;
+            return false;
           },
         },
       ],
@@ -604,6 +625,11 @@ export class ResultGrid {
     this.resetSelection();
     this.renderEmpty();
     this.statusText.textContent = `No results (${reason}).`;
+  }
+
+  /// Metadata kolom hasil (nama + tipe) untuk dialog "Add row".
+  columnMeta(): { name: string; type_name: string }[] {
+    return this.rs ? this.rs.columns.map((c) => ({ name: c.name, type_name: c.type_name })) : [];
   }
 
   /// Nama kolom hasil yang sedang tampil (dipakai dialog "Add row").

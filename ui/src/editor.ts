@@ -172,6 +172,18 @@ export class SqlEditor {
     return this.activeTab()?.view.state.doc.toString() ?? "";
   }
 
+  /// Tandai tab aktif sudah dijalankan (titik "dirty" hilang).
+  markClean() {
+    const t = this.activeTab();
+    if (!t) return;
+    t.dirty = false;
+    this.renderTabs();
+  }
+
+  isDirty(): boolean {
+    return this.activeTab()?.dirty ?? false;
+  }
+
   setSql(text: string) {
     const t = this.activeTab();
     if (!t) return;

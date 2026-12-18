@@ -1539,3 +1539,66 @@ async fn max_rows_menghentikan_stream() {
         started.elapsed()
     );
 }
+
+#[tokio::test]
+async fn impor_csv_multibaris_dan_kutip() {
+    let Some(c) = setup("SQLSAN_TEST_MYSQL", "csvml").await else {
+        return;
+    };
+    let t = format!("`{}`.`csv_uji`", c.db);
+    c.s.exec_admin(&format!(
+        "CREATE TABLE {} (id INT PRIMARY KEY, catatan TEXT, nama VARCHAR(50))",
+        t
+    ))
+    .await
+    .unwrap();
+    // field multi-baris + kutip ganda di dalam field
+    let csv =
+        "id,catatan,nama\n1,\"baris satu\nbaris dua\",\"dia berkata \"\"halo\"\"\"\n2,biasa,siti\n";
+    let opts = dump::ImportOptions {
+        database: c.db.clone(),
+        table: "csv_uji".into(),
+        has_header: true,
+        batch_rows: 10,
+    };
+    let mut reader = std::io::Cursor::new(csv.as_bytes().to_vec());
+    let st = dump::import_csv(&c.s, &opts, &mut reader, &mut |_| {})
+        .await
+        .unwrap();
+    assert_eq!(st.rows, 2, "dua catatan harus masuk");
+    let rs = query::run(
+        &c.s,
+        &format!("SELECT catatan, nama FROM {} ORDER BY id", t),
+        &query::QueryOptions::default(),
+        true,
+    )
+    .await
+    .unwrap();
+    assert_eq!(rs.rows[0][0].to_display(), "baris satu\nbaris dua");
+    assert_eq!(rs.rows[0][1].to_display(), "dia berkata \"halo\"");
+    let _ = c.s.exec_admin(&format!("DROP TABLE {}", t)).await;
+}
+
+#[tokio::test]
+async fn ekspor_sql_insert_tanpa_tabel_ditolak() {
+    let Some(c) = setup("SQLSAN_TEST_MYSQL", "exnotab").await else {
+        return;
+    };
+    let mut out: Vec<u8> = Vec::new();
+    let opts = export::ExportOptions {
+        format: export::ExportFormat::SqlInsert,
+        database: c.db.clone(),
+        table: String::new(),
+        sql: "SELECT 1 AS x".into(),
+        csv_header: false,
+        batch_rows: 10,
+    };
+    let err = export::export(&c.s, &opts, &mut out, &mut |_| {})
+        .await
+        .expect_err("INSERT tanpa tabel harus ditolak");
+    assert!(
+        err.to_string().to_lowercase().contains("target table"),
+        "pesan: {err}"
+    );
+    assert!(out.is_empty());
+}

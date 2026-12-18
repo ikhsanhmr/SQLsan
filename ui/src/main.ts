@@ -253,11 +253,13 @@ limitRowsToggle.onchange = () => {
 };
 
 const deleteButton = tbBtn(icons.trash, "Delete selected rows", () => grid.deleteSelected());
+const addRowButton = tbBtn(icons.table, "Add row", () => addRowDialog());
 deleteButton.disabled = true;
 
 const resultToolbar = el("div", { class: "result-toolbar" }, [
   tbBtn(icons.refresh, "Re-run query", () => runCurrent(true)),
   tbBtn(icons.export, "Export results", () => exportCurrent()),
+  addRowButton,
   deleteButton,
   el("span", { class: "sep" }),
   readOnlyCombo,
@@ -409,7 +411,18 @@ function renderConnTabs() {
     await disconnect();
   };
   tab.append(x);
-  tab.onclick = () => connectionDialog(current ?? null, refreshConnections);
+  tab.onclick = () =>
+    connectionDialog(current ?? null, refreshConnections, {
+      wasConnectedId: state.connectionId ?? undefined,
+      onDisconnected: () => {
+        state.connected = false;
+        state.connectionId = "";
+        state.currentDb = "";
+        refreshTree();
+        updateTitle();
+        setStatus("Disconnected. Reconnect to continue.");
+      },
+    });
   connTabs.append(tab);
   const add = el("button", { type: "button", class: "conn-tab-add", text: "＋", title: "New connection" });
   add.onclick = () => connectionDialog(null, refreshConnections);
@@ -499,7 +512,18 @@ async function refreshConnections() {
     connList,
     state.connections,
     (id) => void connect(id),
-    (c) => connectionDialog(c, refreshConnections),
+    (c) =>
+      connectionDialog(c, refreshConnections, {
+        wasConnectedId: state.connectionId ?? undefined,
+        onDisconnected: () => {
+          state.connected = false;
+          state.connectionId = "";
+          state.currentDb = "";
+          refreshTree();
+          updateTitle();
+          setStatus("Disconnected. Reconnect to continue.");
+        },
+      }),
     async (c) => {
       if (!(await confirmDialog("Delete connection", `Delete connection "${c.name}"?`, true))) return;
       try {
@@ -633,6 +657,8 @@ function refreshTree(filter = "") {
 }
 
 async function openTable(db: string, table: string) {
+  // Tab "Table Data" tidak boleh menghapus SQL yang belum dijalankan.
+  if (editor.isDirty()) editor.addTab(table);
   state.currentDb = db;
   state.currentTable = table;
   dbCombo.value = db;
@@ -722,6 +748,7 @@ async function runSql(sql: string, db?: string, table?: string) {
     statusTotal.textContent = `Total: ${(total / 1000).toFixed(3)} sec`;
     statusRows.textContent = `${rs.rows.length} row(s)${rs.truncated ? " (truncated)" : ""}`;
     setStatus("Query batch completed successfully");
+    editor.markClean();
     renderResultTabs();
   } catch (e) {
     // S6: hasil lama tidak boleh tampak seperti hasil query yang baru gagal.
@@ -767,18 +794,30 @@ async function exportTable(db: string, table: string) {
 }
 
 /// Dialog "Add row": satu input per kolom hasil, lalu INSERT lewat backend.
+/// N20: tipe nilai mengikuti metadata kolom, dan NULL dibedakan dari string kosong.
 function addRowDialog() {
-  const columns = grid.columnNames();
+  const columns = grid.columnMeta();
   if (!columns.length) {
     toast("Run a query on a single table first.", "err");
     return;
   }
-  const inputs = new Map<string, HTMLInputElement>();
+  const rows = new Map<string, { input: HTMLInputElement; isNull: HTMLInputElement }>();
   const body = el("div", { class: "form" });
-  for (const name of columns) {
-    const input = el("input", { type: "text", placeholder: "empty = NULL" }) as HTMLInputElement;
-    inputs.set(name, input);
-    body.append(el("label", { class: "field" }, [el("span", { text: name }), input]));
+  for (const col of columns) {
+    const t = col.type_name.toUpperCase();
+    const numeric = /INT|DECIMAL|NUMERIC|FLOAT|DOUBLE|REAL|YEAR/.test(t);
+    const input = el("input", { type: numeric ? "number" : "text", placeholder: numeric ? "number" : "text" }) as HTMLInputElement;
+    const isNull = el("input", { type: "checkbox" }) as HTMLInputElement;
+    isNull.checked = true;
+    rows.set(col.name, { input, isNull });
+    body.append(
+      el("label", { class: "field" }, [
+        el("span", { text: `${col.name} (${col.type_name})` }),
+        input,
+        el("span", { class: "hint", text: " NULL" }),
+        isNull,
+      ]),
+    );
   }
   modal({
     title: "Add row",
@@ -790,10 +829,23 @@ function addRowDialog() {
         label: "Insert",
         primary: true,
         onClick: async () => {
-          const values: [string, { t: string; v?: string }][] = [];
-          for (const [name, input] of inputs) {
+          const values: [string, { t: string; v?: string | number }][] = [];
+          for (const col of columns) {
+            const { input, isNull } = rows.get(col.name)!;
+            if (isNull.checked) {
+              values.push([col.name, { t: "null" }]);
+              continue;
+            }
             const raw = input.value;
-            values.push([name, raw === "" ? { t: "null" } : { t: "text", v: raw }]);
+            const t = col.type_name.toUpperCase();
+            if (/INT|YEAR/.test(t) && raw.trim() !== "" && Number.isFinite(Number(raw))) {
+              values.push([col.name, { t: "int", v: Number(raw) }]);
+            } else if (/DECIMAL|NUMERIC|FLOAT|DOUBLE|REAL/.test(t) && raw.trim() !== "") {
+              values.push([col.name, { t: "text", v: raw }]);
+            } else {
+              // string kosong tetap dikirim sebagai teks kosong, bukan NULL
+              values.push([col.name, { t: "text", v: raw }]);
+            }
           }
           await grid.insertRow(values as never);
           return true;

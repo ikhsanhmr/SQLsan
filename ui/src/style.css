@@ -221,6 +221,13 @@ body {
 .grid-scroll { position: relative; overflow: auto; flex: 1 1 auto; min-height: 0; }
 .grid-body { position: absolute; top: 0; left: 0; width: max-content; min-width: 100%; }
 .grid-spacer { width: 1px; }
+/* hasil 0 baris: pesan di dalam grid, di bawah kepala kolom */
+.grid-norows {
+  position: sticky; left: 0; display: none; flex-direction: column; align-items: center; justify-content: center;
+  gap: 6px; width: 100%; min-height: 120px; padding: 18px; text-align: center;
+  color: var(--muted); font-size: 12px; pointer-events: none;
+}
+.grid-norows strong { color: var(--text); font-size: 12.5px; }
 .grid-row { display: flex; height: var(--row-h, 26px); width: max-content; min-width: 100%; }
 .grid-row.head-row { background: linear-gradient(var(--grid-head-a), var(--grid-head-b)); }
 .grid-body .grid-row:nth-child(even) { background: var(--grid-even); }

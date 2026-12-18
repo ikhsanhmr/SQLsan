@@ -19,7 +19,25 @@ export function el<K extends keyof HTMLElementTagNameMap>(
 }
 
 /** Pesan galat yang bisa dibaca dari Error, string, atau galat IPC Tauri. */
+/// Kode galat MySQL yang sering muncul, dengan saran tindakan.
+const MYSQL_HINTS: [RegExp, string][] = [
+  [/\b1045\b|access denied for user/i, "Access denied: check the user name, password, and the host the server sees."],
+  [/\b1049\b|unknown database/i, "That database does not exist: reload the database list and pick an existing one."],
+  [/\b1064\b|syntax error/i, "The statement has a syntax error: check the highlighted part and run Format SQL."],
+  [/\b1146\b|doesn't exist|does not exist/i, "The table does not exist: reload the object tree, or check the selected database."],
+  [/\b2003\b|can't connect|could not connect/i, "The server is not reachable: check the host, port, and that MySQL is running."],
+  [/read-only/i, "This connection is read-only: change it in the connection settings and reconnect."],
+];
+
 export function describeError(err: unknown): string {
+  const raw = rawErrorText(err);
+  for (const [re, hint] of MYSQL_HINTS) {
+    if (re.test(raw)) return `${hint}\n\nDetails: ${raw}`;
+  }
+  return raw;
+}
+
+function rawErrorText(err: unknown): string {
   if (err === null || err === undefined) return "Unknown error.";
   if (err instanceof Error) return err.message || err.name || "Unknown error.";
   if (typeof err === "string") return err.replace(/^Error:\s*/, "");
