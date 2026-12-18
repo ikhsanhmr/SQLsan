@@ -22,8 +22,17 @@ jobs:
         working-directory: ui
       - run: npm run build
         working-directory: ui
-      - run: npm test
+      # Jumlah tes dicatat ke ringkasan run supaya angka di README bisa
+      # dibandingkan dengan yang benar-benar dijalankan, bukan ditebak.
+      - name: Unit test frontend
         working-directory: ui
+        run: |
+          set -euo pipefail
+          npm test 2>&1 | tee /tmp/vitest.log
+          baris=$(sed -e 's/\x1b\[[0-9;]*m//g' /tmp/vitest.log | grep -E "Tests +[0-9]+ passed" | tail -1)
+          [ -n "$baris" ] || { echo "::error::tidak ada baris ringkasan vitest"; exit 1; }
+          echo "vitest: $baris" >> "$GITHUB_STEP_SUMMARY"
+          echo "vitest: $baris"
 
   lint:
     name: Lint (fmt + clippy)
@@ -79,12 +88,48 @@ jobs:
           mysql -h127.0.0.1 -P3307 -uroot -prootpw -e "CREATE USER IF NOT EXISTS 'sqlsan'@'%' IDENTIFIED BY 'sqlsan_pw'; GRANT ALL PRIVILEGES ON *.* TO 'sqlsan'@'%'; FLUSH PRIVILEGES;"
           mysql -h127.0.0.1 -P3307 -usqlsan -psqlsan_pw -e "SELECT VERSION();"
       - name: Unit test
-        run: cargo test -p sqlsan-db --lib
+        run: |
+          set -euo pipefail
+          cargo test -p sqlsan-db --lib 2>&1 | tee /tmp/lib.log
+          baris=$(grep -E "^test result: ok\." /tmp/lib.log | tail -1)
+          [ -n "$baris" ] || { echo "::error::tidak ada baris hasil tes lib"; exit 1; }
+          lulus=$(echo "$baris" | sed -E 's/.*ok\. ([0-9]+) passed.*/\1/')
+          echo "Tes lib dijalankan: $lulus lulus" >> "$GITHUB_STEP_SUMMARY"
+          echo "lib: $lulus lulus"
+      # Kasus tepi tidak butuh server, tetapi tetap diberi variabel yang sama
+      # supaya tidak ada tes yang diam-diam dilewati. Langkah ini menolak
+      # dirinya sendiri kalau jumlah tes yang dijalankan kurang dari enam,
+      # atau kalau ada yang tersaring/terabaikan: langkah yang menjalankan nol
+      # tes dan tetap hijau adalah persis cacat yang sedang ditutup.
+      - name: Tes kasus tepi
+        env:
+          SQLSAN_TEST_MYSQL: "127.0.0.1:3306:sqlsan:sqlsan_pw"
+          SQLSAN_TEST_MARIADB: "127.0.0.1:3307:sqlsan:sqlsan_pw"
+        run: |
+          set -euo pipefail
+          cargo test -p sqlsan-db --test edge_cases 2>&1 | tee /tmp/edge.log
+          baris=$(grep -E "^test result: ok\." /tmp/edge.log | tail -1)
+          [ -n "$baris" ] || { echo "::error::tidak ada baris hasil tes kasus tepi"; exit 1; }
+          echo "$baris" | grep -q "0 failed" || { echo "::error::ada tes kasus tepi yang gagal"; exit 1; }
+          echo "$baris" | grep -q "0 ignored" || { echo "::error::ada tes kasus tepi yang diabaikan"; exit 1; }
+          echo "$baris" | grep -q "0 filtered out" || { echo "::error::ada tes kasus tepi yang tersaring sehingga tidak dijalankan"; exit 1; }
+          lulus=$(echo "$baris" | sed -E 's/.*ok\. ([0-9]+) passed.*/\1/')
+          [ "$lulus" -ge 6 ] || { echo "::error::tes kasus tepi yang dijalankan hanya $lulus, kurang dari 6"; exit 1; }
+          echo "Tes kasus tepi dijalankan: $lulus lulus" >> "$GITHUB_STEP_SUMMARY"
+          echo "edge_cases: $lulus lulus"
+
       - name: Tes integrasi ke server sungguhan
         env:
           SQLSAN_TEST_MYSQL: "127.0.0.1:3306:sqlsan:sqlsan_pw"
           SQLSAN_TEST_MARIADB: "127.0.0.1:3307:sqlsan:sqlsan_pw"
-        run: cargo test -p sqlsan-db --test integration -- --test-threads=1
+        run: |
+          set -euo pipefail
+          cargo test -p sqlsan-db --test integration -- --test-threads=1 2>&1 | tee /tmp/integrasi.log
+          baris=$(grep -E "^test result: ok\." /tmp/integrasi.log | tail -1)
+          [ -n "$baris" ] || { echo "::error::tidak ada baris hasil tes integrasi"; exit 1; }
+          lulus=$(echo "$baris" | sed -E 's/.*ok\. ([0-9]+) passed.*/\1/')
+          echo "Tes integrasi dijalankan: $lulus lulus" >> "$GITHUB_STEP_SUMMARY"
+          echo "integrasi: $lulus lulus"
 
   installer:
     name: Installer Windows (MSI + NSIS)
