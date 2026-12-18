@@ -1,5 +1,4 @@
 // Alat tahap 2 & 3: EXPLAIN/profiler, query builder, ER diagram, sinkronisasi, backup terjadwal.
-import { save } from "@tauri-apps/plugin-dialog";
 import { api, type BackupJob, type DatabaseInfo, type QuerySpec, type SchemaDiff } from "../api";
 import { confirmDialog, describeError, el, errorModal, modal, toast } from "../dialogs";
 import { buildErd, erdSize, needsConfirmation } from "../lib";
@@ -373,7 +372,7 @@ export async function scheduleDialog(connections: { id: string; name: string }[]
         {
           label: "Choose folder",
           onClick: async () => {
-            const p = await save({ defaultPath: "backup.sql" });
+            const p = await api.pickSavePath("Backup file name", "backup.sql");
             if (typeof p === "string") dir.value = p.replace(/[\\/][^\\/]*$/, "");
             return false;
           },

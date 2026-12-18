@@ -16,6 +16,9 @@ use sqlsan_db::{admin, builder, ddl, dump, edit, explain, export, introspect, ou
 use tauri::State;
 use tokio::sync::Mutex;
 
+pub mod cli;
+pub mod paths;
+
 type CmdResult<T> = Result<T, String>;
 
 fn err<E: std::fmt::Display>(e: E) -> String {
@@ -25,15 +28,23 @@ fn err<E: std::fmt::Display>(e: E) -> String {
 pub struct AppState {
     session: Mutex<Option<Arc<Session>>>,
     data_dir: PathBuf,
+    /// Koneksi dari argumen baris perintah (kalau ada).
+    startup: Option<cli::StartupArgs>,
+    /// Berkas yang dipilih pengguna lewat dialog. Perintah ekspor/dump/restore/
+    /// impor hanya menerima path di daftar ini, jadi webview tidak bisa meminta
+    /// SQLsan menulis atau membaca berkas sembarang.
+    paths: paths::ApprovedPaths,
 }
 
 impl AppState {
-    fn new() -> Self {
+    fn new(startup: Option<cli::StartupArgs>) -> Self {
         let data_dir = data_dir();
         let _ = std::fs::create_dir_all(&data_dir);
         AppState {
             session: Mutex::new(None),
             data_dir,
+            startup,
+            paths: paths::ApprovedPaths::new(),
         }
     }
 
@@ -395,6 +406,95 @@ async fn app_info(state: State<'_, Arc<AppState>>) -> CmdResult<AppInfo> {
     })
 }
 
+/// Permintaan koneksi dari argumen baris perintah, untuk mengisi dialog koneksi.
+#[derive(Serialize)]
+pub struct StartupRequest {
+    host: String,
+    port: u16,
+    user: String,
+    database: Option<String>,
+    has_password: bool,
+}
+
+#[tauri::command]
+async fn app_startup_request(state: State<'_, Arc<AppState>>) -> CmdResult<Option<StartupRequest>> {
+    Ok(state.startup.as_ref().map(|a| StartupRequest {
+        host: a.host.clone(),
+        port: a.port,
+        user: a.user.clone(),
+        database: a.database.clone(),
+        has_password: a.password_file.is_some(),
+    }))
+}
+
+/// Sambung langsung memakai argumen baris perintah dan berkas sandi.
+#[tauri::command]
+async fn app_startup_connect(state: State<'_, Arc<AppState>>) -> CmdResult<ConnectResult> {
+    let args = state
+        .startup
+        .clone()
+        .ok_or_else(|| "SQLsan was not started with connection arguments.".to_string())?;
+    let file = args.password_file.clone().ok_or_else(|| {
+        "No --password-file was given, so SQLsan cannot connect by itself. Fill in the password in the connection dialog."
+            .to_string()
+    })?;
+    let pw = cli::read_password_file(&file)?;
+    let mut cfg = ConnectionConfig::new("Command line", &args.host, args.port, &args.user);
+    cfg.id = "cli".to_string();
+    cfg.default_database = args.database.clone().unwrap_or_default();
+    let session = Session::connect(&cfg, &pw).await.map_err(err)?;
+    let databases = introspect::list_databases(&session).await.map_err(err)?;
+    let info = session.info().clone();
+    {
+        let mut guard = state.session.lock().await;
+        *guard = Some(Arc::new(session));
+    }
+    Ok(ConnectResult { server: info, databases })
+}
+
+/// Dialog simpan dari sisi Rust: path yang dipilih dicatat sebagai path yang
+/// boleh dipakai perintah berkas.
+#[tauri::command]
+async fn app_pick_save_path(
+    app: tauri::AppHandle,
+    state: State<'_, Arc<AppState>>,
+    title: String,
+    default_name: String,
+) -> CmdResult<Option<String>> {
+    use tauri_plugin_dialog::DialogExt;
+    let chosen = app
+        .dialog()
+        .file()
+        .set_title(title)
+        .set_file_name(default_name)
+        .blocking_save_file();
+    match chosen {
+        Some(fp) => {
+            let path = fp.into_path().map_err(err)?;
+            state.paths.approve(&path).map(Some)
+        }
+        None => Ok(None),
+    }
+}
+
+/// Dialog buka dari sisi Rust, dengan pencatatan path yang sama.
+#[tauri::command]
+async fn app_pick_open_path(
+    app: tauri::AppHandle,
+    state: State<'_, Arc<AppState>>,
+    title: String,
+) -> CmdResult<Option<String>> {
+    use tauri_plugin_dialog::DialogExt;
+    let chosen = app.dialog().file().set_title(title).blocking_pick_file();
+    match chosen {
+        Some(fp) => {
+            let path = fp.into_path().map_err(err)?;
+            state.paths.approve(&path).map(Some)
+        }
+        None => Ok(None),
+    }
+}
+
 /// Apakah ada pekerjaan yang tidak boleh dipotong oleh pemasangan pembaruan.
 ///
 /// Kueri yang berjalan dicatat di sesi (`current_query_id`), jadi angka itu
@@ -403,7 +503,8 @@ async fn app_info(state: State<'_, Arc<AppState>>) -> CmdResult<AppInfo> {
 async fn app_busy(state: State<'_, Arc<AppState>>) -> CmdResult<bool> {
     let session = { state.session.lock().await.clone() };
     Ok(match session {
-        Some(s) => s.running_query_count() > 0,
+        // is_busy menghitung kueri tab DAN pekerjaan admin (dump, restore, impor CSV)
+        Some(s) => s.is_busy(),
         None => false,
     })
 }
@@ -668,6 +769,7 @@ async fn db_export(
     opts: export::ExportOptions,
     overwrite: bool,
 ) -> CmdResult<export::ExportStats> {
+    let path = state.paths.require(&path)?.display().to_string();
     state
         .with_session(move |s| async move {
             let s = s.as_ref();
@@ -735,15 +837,11 @@ async fn db_preview_alter_table(
     ddl::preview_alter(&current, &desired).map_err(err)
 }
 
-/// SQL CREATE USER yang disusun backend (dipakai dialog untuk pratinjau).
+/// SQL CREATE USER untuk pratinjau. Sandi tidak pernah dikirim ke webview:
+/// perintah ini tidak menerima sandi sama sekali dan hasilnya sudah tersamar.
 #[tauri::command]
-fn db_preview_create_user(
-    user: String,
-    host: String,
-    password: String,
-    database: Option<String>,
-) -> String {
-    admin::create_user_sql(&user, &host, &password, database.as_deref())
+fn db_preview_create_user(user: String, host: String, database: Option<String>) -> String {
+    admin::create_user_preview(&user, &host, database.as_deref())
 }
 
 #[tauri::command]
@@ -773,6 +871,7 @@ async fn db_dump(
     opts: dump::DumpOptions,
     overwrite: bool,
 ) -> CmdResult<dump::DumpStats> {
+    let path = state.paths.require(&path)?.display().to_string();
     state
         .with_session(move |s| async move {
             let s = s.as_ref();
@@ -792,6 +891,7 @@ async fn db_restore(
     path: String,
     confirmed: bool,
 ) -> CmdResult<dump::RestoreStats> {
+    let path = state.paths.require(&path)?.display().to_string();
     state
         .with_session(|s| async move {
             let s = s.as_ref();
@@ -812,6 +912,7 @@ async fn db_import_csv(
     table: String,
     has_header: bool,
 ) -> CmdResult<dump::ImportStats> {
+    let path = state.paths.require(&path)?.display().to_string();
     state
         .with_session(|s| async move {
             let s = s.as_ref();
@@ -1129,8 +1230,8 @@ async fn app_run_backup_job(state: State<'_, Arc<AppState>>, id: String) -> CmdR
 
 // ---------------------------------------------------------------- aplikasi
 
-pub fn run() {
-    let state = Arc::new(AppState::new());
+pub fn run(startup: Option<cli::StartupArgs>) {
+    let state = Arc::new(AppState::new(startup));
     let scheduler_state = state.clone();
     let result = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -1165,6 +1266,10 @@ pub fn run() {
             app_session_info,
             app_info,
             app_busy,
+            app_startup_request,
+            app_startup_connect,
+            app_pick_save_path,
+            app_pick_open_path,
             app_list_backup_jobs,
             app_save_backup_job,
             app_delete_backup_job,

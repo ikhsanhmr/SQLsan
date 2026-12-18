@@ -77,7 +77,27 @@ pub async fn create_user(
     for stmt in crate::sqltext::split_statements(&sql) {
         session.exec_admin(&stmt).await?;
     }
-    Ok(sql)
+    // Yang dikembalikan ke webview hanya pratinjau bersandi tersamar: SQL asli
+    // berisi sandi dan tidak perlu meninggalkan proses ini.
+    Ok(create_user_preview(user, host, database))
+}
+
+/// Pratinjau SQL untuk dialog. Sandi selalu disamarkan.
+pub fn create_user_preview(user: &str, host: &str, database: Option<&str>) -> String {
+    let mut s = format!(
+        "CREATE USER {}@{} IDENTIFIED BY '***';",
+        quote_string(user),
+        quote_string(host)
+    );
+    if let Some(db) = database {
+        s.push_str(&format!(
+            "\nGRANT SELECT, INSERT, UPDATE, DELETE ON {}.* TO {}@{};",
+            crate::sqltext::quote_ident(db),
+            quote_string(user),
+            quote_string(host)
+        ));
+    }
+    s
 }
 
 pub fn create_user_sql(user: &str, host: &str, password: &str, database: Option<&str>) -> String {
@@ -212,6 +232,14 @@ pub async fn run_admin_sql(session: &Session, sql: &str, confirmed: bool) -> DbR
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pratinjau_create_user_menyamarkan_sandi() {
+        let sql = create_user_preview("budi", "%", Some("toko"));
+        assert!(sql.contains("IDENTIFIED BY '***'"), "{sql}");
+        assert!(!sql.contains("rahasia"), "{sql}");
+        assert!(sql.contains("GRANT SELECT, INSERT, UPDATE, DELETE ON `toko`.*"));
+    }
 
     #[test]
     fn create_user_sql_escapes() {

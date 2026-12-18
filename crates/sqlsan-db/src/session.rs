@@ -1,5 +1,6 @@
 //! Sesi koneksi: pool, info server, batalkan query, mode read-only.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -41,6 +42,17 @@ impl ServerInfo {
     }
 }
 
+/// Penanda pekerjaan admin yang aktif; dilepas saat di-drop.
+pub struct AdminWorkGuard<'a> {
+    session: &'a Session,
+}
+
+impl Drop for AdminWorkGuard<'_> {
+    fn drop(&mut self) {
+        self.session.admin_busy.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 pub struct Session {
     pub cfg: ConnectionConfig,
     admin: MySqlPool,
@@ -48,6 +60,10 @@ pub struct Session {
     info: ServerInfo,
     secret: Arc<String>,
     current_query_id: Arc<Mutex<std::collections::HashMap<String, u64>>>,
+    /// Pekerjaan panjang di koneksi admin (dump, restore, impor CSV) yang tidak
+    /// punya id kueri. Dihitung di `is_busy` supaya pemasangan pembaruan menunggu
+    /// pekerjaan itu, bukan hanya kueri yang lewat query.rs.
+    admin_busy: Arc<AtomicUsize>,
     /// Database aktif (hasil USE terakhir) yang dipakai setiap koneksi baru.
     active_db: Arc<Mutex<String>>,
     tunnel: Option<TunnelHandle>,
@@ -90,6 +106,7 @@ impl Session {
             info,
             secret: Arc::new(password.to_string()),
             current_query_id: Arc::new(Mutex::new(std::collections::HashMap::new())),
+            admin_busy: Arc::new(AtomicUsize::new(0)),
             active_db,
             tunnel,
         })
@@ -180,6 +197,22 @@ impl Session {
             .lock()
             .map(|guard| guard.len())
             .unwrap_or(0)
+    }
+
+    /// Tandai pekerjaan admin sedang berjalan. Penanda dilepas oleh `Drop`,
+    /// jadi galat, pembatalan, atau future yang di-drop tetap membersihkannya.
+    pub fn begin_admin_work(&self) -> AdminWorkGuard<'_> {
+        self.admin_busy.fetch_add(1, Ordering::SeqCst);
+        AdminWorkGuard { session: self }
+    }
+
+    pub fn admin_busy_count(&self) -> usize {
+        self.admin_busy.load(Ordering::SeqCst)
+    }
+
+    /// Benar bila ada kueri tab ATAU pekerjaan admin yang sedang berjalan.
+    pub fn is_busy(&self) -> bool {
+        self.running_query_count() > 0 || self.admin_busy_count() > 0
     }
 
     pub fn current_query(&self) -> Option<u64> {

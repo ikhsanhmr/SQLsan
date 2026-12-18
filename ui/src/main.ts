@@ -17,12 +17,13 @@ const toolsMod = () => import("./features/tools");
 const prefsMod = () => import("./features/preferences");
 
 import { renderTree, showDdl } from "./features/browse";
-import { connectionDialog, renderConnectionList } from "./features/connections";
+import { connectionDialog, emptyConnection, renderConnectionList } from "./features/connections";
 import { formatSql, statementCount } from "./format";
 import { ResultGrid } from "./grid";
 import { addEntry, clearHistory, listEntries } from "./history";
 import { cellText, needsConfirmation } from "./lib";
 import { largeExportMessage, planColumns, shouldWarnLargeExport, type ColumnPlan } from "./rowplan";
+import { planStartup } from "./startup";
 import { applyReadOnlyCombo, editAllowedFromCombo } from "./readonly-combo";
 
 type State = {
@@ -91,9 +92,13 @@ const icons = {
   trash: icon('<path d="M3 4h10M6.5 4V2.5h3V4M4.5 4l.6 9h5.8l.6-9"/>'),
 };
 
-function tbBtn(path: string, title: string, fn: () => void | Promise<void>) {
+type IconName = keyof typeof icons;
+
+// Hanya nama ikon yang diterima, dan markup-nya selalu diambil dari konstanta di
+// atas: tidak ada teks dari luar yang bisa masuk ke innerHTML.
+function tbBtn(name: IconName, title: string, fn: () => void | Promise<void>) {
   const b = el("button", { type: "button", class: "tb-btn", title });
-  b.innerHTML = path;
+  b.innerHTML = icons[name];
   b.onclick = () => void fn();
   return b;
 }
@@ -152,10 +157,10 @@ dbCombo.onchange = () => {
 };
 
 const toolbar = el("div", { class: "toolbar" }, [
-  tbBtn(icons.connect, "New connection", () => connectionDialog(null, refreshConnections)),
+  tbBtn("connect", "New connection", () => connectionDialog(null, refreshConnections)),
   el("span", { class: "sep" }),
-  tbBtn(icons.run, "Execute query (F9)", () => runCurrent(true)),
-  tbBtn(icons.stop, "Cancel running query", async () => {
+  tbBtn("run", "Execute query (F9)", () => runCurrent(true)),
+  tbBtn("stop", "Cancel running query", async () => {
     try {
       await api.cancelQuery(editor.activeTab()?.id);
       setStatus("Cancel request sent.");
@@ -164,42 +169,42 @@ const toolbar = el("div", { class: "toolbar" }, [
     }
   }),
   el("span", { class: "sep" }),
-  tbBtn(icons.format, "Format SQL in the active tab", () => {
+  tbBtn("format", "Format SQL in the active tab", () => {
     const sql = editor.activeSql();
     if (!sql.trim()) return toast("Editor is empty.", "err");
     editor.setSql(formatSql(sql));
   }),
-  tbBtn(icons.history, "Query history", () => historyDialog()),
-  tbBtn(icons.export, "Export results", () => exportCurrent()),
+  tbBtn("history", "Query history", () => historyDialog()),
+  tbBtn("export", "Export results", () => exportCurrent()),
   el("span", { class: "sep" }),
-  tbBtn(icons.table, "Table designer", () => {
+  tbBtn("table", "Table designer", () => {
     if (!state.currentDb) return toast("Select a database first.", "err");
     void designerMod().then((m) => m.designTableDialog(state.currentDb, state.currentTable || null, () => refreshTree()));
   }),
-  tbBtn(icons.backup, "Backup (SQL dump)", () => void backupMod().then((m) => m.dumpDialog(state.databases))),
-  tbBtn(icons.restore, "Restore / execute script", () => void backupMod().then((m) => m.restoreDialog(() => refreshTree()))),
-  tbBtn(icons.import, "Import CSV", () => void backupMod().then((m) => m.importCsvDialog(state.databases, state.currentDb, state.currentTable))),
+  tbBtn("backup", "Backup (SQL dump)", () => void backupMod().then((m) => m.dumpDialog(state.databases))),
+  tbBtn("restore", "Restore / execute script", () => void backupMod().then((m) => m.restoreDialog(() => refreshTree()))),
+  tbBtn("import", "Import CSV", () => void backupMod().then((m) => m.importCsvDialog(state.databases, state.currentDb, state.currentTable))),
   el("span", { class: "sep" }),
-  tbBtn(icons.user, "Users & privileges", () => void adminMod().then((m) => m.usersDialog())),
-  tbBtn(icons.process, "Process list", () => void adminMod().then((m) => m.processListDialog())),
-  tbBtn(icons.variable, "Server variables", () => void adminMod().then((m) => m.variablesDialog())),
+  tbBtn("user", "Users & privileges", () => void adminMod().then((m) => m.usersDialog())),
+  tbBtn("process", "Process list", () => void adminMod().then((m) => m.processListDialog())),
+  tbBtn("variable", "Server variables", () => void adminMod().then((m) => m.variablesDialog())),
   el("span", { class: "sep" }),
-  tbBtn(icons.explain, "EXPLAIN & profiler", () => {
+  tbBtn("explain", "EXPLAIN & profiler", () => {
     const sql = editor.activeSql().trim();
     if (!sql) return toast("No SQL in the editor.", "err");
     void toolsMod().then((m) => m.explainDialog(sql));
   }),
-  tbBtn(icons.builder, "Query builder", () => void toolsMod().then((m) => m.builderDialog(state.databases, state.currentDb, (s) => editor.setSql(s)))),
-  tbBtn(icons.erd, "Diagram ER", () => {
+  tbBtn("builder", "Query builder", () => void toolsMod().then((m) => m.builderDialog(state.databases, state.currentDb, (s) => editor.setSql(s)))),
+  tbBtn("erd", "Diagram ER", () => {
     if (!state.currentDb) return toast("Select a database first.", "err");
     void toolsMod().then((m) => m.erdDialog(state.currentDb));
   }),
-  tbBtn(icons.sync, "Compare & sync schema/data", () => void toolsMod().then((m) => m.syncDialog(state.databases, state.connections, state.currentDb))),
-  tbBtn(icons.clock, "Scheduled backups", () => void toolsMod().then((m) => m.scheduleDialog(state.connections, state.currentDb))),
+  tbBtn("sync", "Compare & sync schema/data", () => void toolsMod().then((m) => m.syncDialog(state.databases, state.connections, state.currentDb))),
+  tbBtn("clock", "Scheduled backups", () => void toolsMod().then((m) => m.scheduleDialog(state.connections, state.currentDb))),
   el("span", { class: "sep" }),
   dbCombo,
-  tbBtn(icons.refresh, "Reload database list", () => void refreshDatabases()),
-  tbBtn(icons.about, "About SQLsan", () => about()),
+  tbBtn("refresh", "Reload database list", () => void refreshDatabases()),
+  tbBtn("about", "About SQLsan", () => about()),
 ]);
 
 const connTabs = el("div", { class: "conn-tabs" });
@@ -275,13 +280,13 @@ limitRowsToggle.onchange = () => {
   if (state.connected) void runCurrent(true);
 };
 
-const deleteButton = tbBtn(icons.trash, "Delete selected rows", () => grid.deleteSelected());
-const addRowButton = tbBtn(icons.table, "Add row", () => void addRowDialog());
+const deleteButton = tbBtn("trash", "Delete selected rows", () => grid.deleteSelected());
+const addRowButton = tbBtn("table", "Add row", () => void addRowDialog());
 deleteButton.disabled = true;
 
 const resultToolbar = el("div", { class: "result-toolbar" }, [
-  tbBtn(icons.refresh, "Re-run query", () => runCurrent(true)),
-  tbBtn(icons.export, "Export results", () => exportCurrent()),
+  tbBtn("refresh", "Re-run query", () => runCurrent(true)),
+  tbBtn("export", "Export results", () => exportCurrent()),
   addRowButton,
   deleteButton,
   el("span", { class: "sep" }),
@@ -290,8 +295,8 @@ const resultToolbar = el("div", { class: "result-toolbar" }, [
   el("label", {}, [el("span", { text: "First row" }), firstRow]),
   el("label", {}, [el("span", { text: "of rows" }), rowLimit]),
   el("span", { class: "sep" }),
-  tbBtn(icons.explain, "EXPLAIN & profiler", () => void toolsMod().then((m) => m.explainDialog(editor.activeSql()))),
-  tbBtn(icons.sync, "Sync data of this table", () =>
+  tbBtn("explain", "EXPLAIN & profiler", () => void toolsMod().then((m) => m.explainDialog(editor.activeSql()))),
+  tbBtn("sync", "Sync data of this table", () =>
     state.currentTable
       ? void toolsMod().then((m) => m.dataSyncDialog(state.currentTable as string, state.currentDb, state.connections))
       : toast("Select a table in the left panel first.", "err"),
@@ -583,31 +588,7 @@ async function connect(id: string): Promise<boolean> {
   setStatus("Connecting…");
   try {
     const res = await api.connect(id);
-    state.databases = res.databases;
-    state.server = res.server.version;
-    const cfg = state.connections.find((c) => c.id === id);
-    state.readOnly = cfg?.read_only ?? false;
-    state.editAllowed = true;
-    state.connectionId = id;
-    state.connectionName = cfg?.name ?? "connection";
-    state.connected = true;
-    dbCombo.innerHTML = "";
-    for (const d of res.databases) dbCombo.append(el("option", { value: d.name, text: d.name }) as HTMLOptionElement);
-    const firstUser = res.databases.find(
-      (d) => !["information_schema", "performance_schema", "mysql", "sys"].includes(d.name),
-    );
-    state.currentDb = firstUser?.name ?? res.databases[0]?.name ?? "";
-    state.currentTable = "";
-    dbCombo.value = state.currentDb;
-    refreshTree(filterInput.value);
-    renderConnTabs();
-    updateTitle();
-    setStatus(`Connected to ${res.server.version}`);
-    ensureEditorTab(editor);
-    syncReadOnlyCombo();
-    renderQueryTabs();
-    renderResultTabs();
-    syncRowButtons();
+    applyConnected(res, id, state.connections.find((c) => c.id === id) ?? null);
     return true;
   } catch (e) {
     // tampilan tidak boleh tetap terlihat "tersambung" padahal sesinya gagal
@@ -615,6 +596,74 @@ async function connect(id: string): Promise<boolean> {
     setStatus("Connection failed.");
     errorModal("Connection failed", describeError(e));
     return false;
+  }
+}
+
+/// Terapkan hasil sambungan ke seluruh tampilan. Dipakai `connect()` dan jalur
+/// koneksi dari argumen baris perintah.
+function applyConnected(
+  res: { server: { version: string }; databases: DatabaseInfo[] },
+  id: string,
+  cfg: ConnectionConfig | null,
+) {
+  state.databases = res.databases;
+  state.server = res.server.version;
+  state.readOnly = cfg?.read_only ?? false;
+  state.editAllowed = true;
+  state.connectionId = id;
+  state.connectionName = cfg?.name ?? "connection";
+  state.connected = true;
+  dbCombo.innerHTML = "";
+  for (const d of res.databases) dbCombo.append(el("option", { value: d.name, text: d.name }) as HTMLOptionElement);
+  const firstUser = res.databases.find(
+    (d) => !["information_schema", "performance_schema", "mysql", "sys"].includes(d.name),
+  );
+  state.currentDb = firstUser?.name ?? res.databases[0]?.name ?? "";
+  state.currentTable = "";
+  dbCombo.value = state.currentDb;
+  refreshTree(filterInput.value);
+  renderConnTabs();
+  updateTitle();
+  setStatus(`Connected to ${res.server.version}`);
+  ensureEditorTab(editor);
+  syncReadOnlyCombo();
+  renderQueryTabs();
+  renderResultTabs();
+  syncRowButtons();
+}
+
+/// Koneksi dari argumen baris perintah (dipakai tombol "Open in SQLsan" di Larasan).
+/// Tanpa --password-file, dialog koneksi dibuka dengan kolom yang sudah terisi,
+/// bukan gagal diam-diam.
+async function startupFromCommandLine() {
+  let req: Awaited<ReturnType<typeof api.startupRequest>> = null;
+  try {
+    req = await api.startupRequest();
+  } catch {
+    return; // mode pratinjau atau backend lama
+  }
+  const plan = planStartup(req);
+  if (plan.kind === "none") return;
+  if (plan.kind === "prefill") {
+    const cfg = {
+      ...emptyConnection(),
+      host: plan.host,
+      port: plan.port,
+      user: plan.user,
+      default_database: plan.database,
+    };
+    connectionDialog(cfg, refreshConnections);
+    setStatus("Connection details came from the command line. Enter the password to connect.");
+    return;
+  }
+  setStatus("Connecting…");
+  try {
+    const res = await api.startupConnect();
+    const info = await api.sessionInfo();
+    applyConnected(res, info?.connection.id ?? "cli", info?.connection ?? null);
+  } catch (e) {
+    setStatus("Connection failed.");
+    errorModal("Connection from the command line failed", describeError(e));
   }
 }
 
@@ -965,13 +1014,12 @@ async function exportCurrent() {
         label: "Choose file & export",
         primary: true,
         onClick: async () => {
-          const { save } = await import("@tauri-apps/plugin-dialog");
           const ext = fmt.value === "csv" ? "csv" : fmt.value === "json" ? "json" : "sql";
           if (fmt.value === "sql_insert" && !grid.currentTable()) {
             toast("SQL INSERT export needs a result from a single table. Run a table query first.", "err");
             return;
           }
-          const path = await save({ defaultPath: `result.${ext}` });
+          const path = await api.pickSavePath("Export results to", `result.${ext}`);
           if (!path) return;
           const opts = {
             format: fmt.value as "csv" | "json" | "sql_insert",
@@ -1136,3 +1184,5 @@ syncReadOnlyCombo();
 syncRowButtons();
 updateTitle();
 setStatus(inTauri() ? "Ready. Choose a connection to start." : "Preview mode without backend.");
+// Argumen baris perintah: sambung langsung, atau isi dialog koneksi.
+void startupFromCommandLine();

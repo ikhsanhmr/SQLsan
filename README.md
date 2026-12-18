@@ -186,6 +186,35 @@ npx --yes @tauri-apps/cli@^2 build
 # hasil: src-tauri\target\release\bundle\msi\*.msi dan ...\nsis\*.exe
 ```
 
+## Membuka koneksi dari aplikasi lain (argumen baris perintah)
+
+Aplikasi lain, misalnya panel Database di Larasan, bisa membuka SQLsan langsung
+pada satu server dengan argumen berikut:
+
+```
+sqlsan.exe --host 127.0.0.1 --port 3306 --user root --database toko --password-file C:\temp\pw.txt
+```
+
+| Argumen | Wajib | Arti |
+| --- | --- | --- |
+| `--host` | ya | alamat server, mis. `127.0.0.1` |
+| `--port` | ya | port server, mis. `3306` |
+| `--user` | ya | nama pengguna |
+| `--database` | tidak | database yang langsung dibuka |
+| `--password-file` | tidak | berkas berisi sandi (satu baris, boleh diakhiri newline) |
+| `--help` | tidak | tampilkan bantuan lalu keluar |
+
+Perilaku:
+
+- Semua argumen lengkap dan `--password-file` ada: SQLsan langsung tersambung.
+- Tanpa `--password-file`: SQLsan membuka dialog koneksi dengan kolom host, port,
+  user, dan database sudah terisi, lalu pengguna mengetik sandi di sana.
+- Sandi **tidak pernah** diterima sebagai argumen biasa (`--password` ditolak),
+  karena argumen terlihat oleh pengguna lain di daftar proses.
+- Argumen tidak dikenal, port bukan angka atau di luar 1-65535, atau kombinasi
+  yang tidak lengkap: SQLsan menulis pesan yang bisa dibaca ke stderr dan ke
+  `%TEMP%\sqlsan-cli-error.log`, lalu keluar dengan kode 2 tanpa membuka jendela.
+
 ## Mengetes
 
 Tes unit (tanpa server):

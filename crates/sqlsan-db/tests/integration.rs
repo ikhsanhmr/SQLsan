@@ -1748,3 +1748,76 @@ async fn edit_batch_memeriksa_key_seperti_apply() {
     let _ = c.s.exec_admin(&format!("DROP TABLE {}", tanpa)).await;
     let _ = c.s.exec_admin(&format!("DROP TABLE {}", ada)).await;
 }
+
+#[tokio::test]
+async fn pekerjaan_admin_dihitung_sibuk() {
+    let Some(c) = setup("SQLSAN_TEST_MYSQL", "busy").await else {
+        return;
+    };
+    let t = format!("`{}`.`busy_uji`", c.db);
+    c.s.exec_admin(&format!(
+        "CREATE TABLE {} (id INT PRIMARY KEY, nama VARCHAR(50))",
+        t
+    ))
+    .await
+    .unwrap();
+
+    // penanda dilepas oleh Drop, termasuk saat galat
+    assert!(!c.s.is_busy());
+    {
+        let _guard = c.s.begin_admin_work();
+        assert!(c.s.is_busy(), "pekerjaan admin harus membuat sesi sibuk");
+        assert_eq!(c.s.admin_busy_count(), 1);
+    }
+    assert!(!c.s.is_busy(), "penanda harus hilang setelah guard di-drop");
+    assert_eq!(c.s.admin_busy_count(), 0);
+
+    // impor CSV: di dalam progres, sesi harus terlihat sibuk
+    let csv = "id,nama\n1,andi\n2,budi\n";
+    let opts = dump::ImportOptions {
+        database: c.db.clone(),
+        table: "busy_uji".into(),
+        has_header: true,
+        batch_rows: 1,
+    };
+    let mut reader = std::io::Cursor::new(csv.as_bytes().to_vec());
+    let mut seen_import = false;
+    dump::import_csv(&c.s, &opts, &mut reader, &mut |_| {
+        seen_import = c.s.is_busy();
+    })
+    .await
+    .unwrap();
+    assert!(seen_import, "impor CSV harus terlihat sibuk saat berjalan");
+    assert!(
+        !c.s.is_busy(),
+        "setelah impor selesai, sesi tidak sibuk lagi"
+    );
+
+    // dump: progres dump juga harus melihat sesi sibuk
+    let dopts = dump::DumpOptions::new(&c.db);
+    let mut out: Vec<u8> = Vec::new();
+    let mut seen_dump = false;
+    dump::dump(&c.s, &dopts, &mut out, &mut |_, _, _| {
+        seen_dump = c.s.is_busy();
+    })
+    .await
+    .unwrap();
+    assert!(seen_dump, "dump harus terlihat sibuk saat berjalan");
+    assert!(!c.s.is_busy());
+
+    // restore: skrip kecil, progres per pernyataan
+    let script = format!("INSERT INTO {} VALUES (9, 'sembilan');\n", t);
+    let mut rdr = std::io::BufReader::new(std::io::Cursor::new(script.into_bytes()));
+    let mut seen_restore = false;
+    dump::restore(&c.s, &mut rdr, true, &mut |_, _| {
+        seen_restore = c.s.is_busy();
+    })
+    .await
+    .unwrap();
+    assert!(seen_restore, "restore harus terlihat sibuk saat berjalan");
+    assert!(!c.s.is_busy());
+
+    let n = scalar_i64(&c.s, &format!("SELECT COUNT(*) FROM {}", t)).await;
+    assert_eq!(n, 3);
+    let _ = c.s.exec_admin(&format!("DROP TABLE {}", t)).await;
+}

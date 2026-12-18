@@ -63,7 +63,7 @@ function input(value: string, type = "text", ariaLabel?: string): HTMLInputEleme
 
 export function connectionDialog(
   existing: ConnectionConfig | null,
-  onSaved: () => void,
+  onSaved: () => void | Promise<void>,
   opts: {
     wasConnectedId?: string;
     /** N23: sambung ulang lewat pembungkus di main.ts supaya seluruh state ikut disegarkan. */
@@ -225,7 +225,9 @@ export function connectionDialog(
             // padahal sesi sudah ditutup; kalau gagal, kembalikan UI ke keadaan
             // belum tersambung dan beri tahu pengguna.
             const id = await api.saveConnection(collect(), password.value || null);
-            onSaved();
+            // N23: daftar koneksi harus sudah diperbarui sebelum connect() membaca
+            // read_only dari daftar itu; kalau tidak, setelan lama yang terbaca.
+            await onSaved();
             if (wasConnectedId && wasConnectedId === id && reconnect) {
               // N23: jangan panggil api.connect() langsung. Pembungkus connect()
               // menyegarkan state.readOnly, state.editAllowed, daftar database,

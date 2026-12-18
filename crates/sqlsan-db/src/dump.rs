@@ -4,6 +4,7 @@ use std::io::{BufRead, Write};
 use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
+use sqlx::Acquire;
 
 use crate::error::{DbError, DbResult};
 use crate::introspect;
@@ -58,6 +59,9 @@ pub async fn dump<W: Write>(
     writer: &mut W,
     progress: &mut (dyn FnMut(&str, u64, u64) + Send),
 ) -> DbResult<DumpStats> {
+    // Pekerjaan admin ikut dihitung di app_busy: pemasangan pembaruan tidak boleh
+    // menutup aplikasi di tengah dump.
+    let _busy = session.begin_admin_work();
     let start = Instant::now();
     let mut stats = DumpStats::default();
     let objects = introspect::load_objects(session, &opts.database).await?;
@@ -356,6 +360,7 @@ pub async fn restore<R: BufRead>(
     confirmed: bool,
     progress: &mut (dyn FnMut(u64, u64) + Send),
 ) -> DbResult<RestoreStats> {
+    let _busy = session.begin_admin_work();
     let start = Instant::now();
     let mut stats = RestoreStats::default();
     let mut conn = session.admin_conn().await?;
@@ -465,11 +470,17 @@ pub struct ImportStats {
 ///
 /// Pembaca CSV streaming: satu catatan per pemanggilan, memori terbatas pada
 /// satu catatan (S12). Mendukung field multi-baris dan kutip ganda ("").
+/// Batas ukuran satu catatan CSV. Field berkutip yang tidak pernah ditutup akan
+/// terus menyerap berkas; batas ini menolaknya dengan pesan yang jelas.
+pub const MAX_CSV_RECORD_BYTES: usize = 64 * 1024 * 1024;
+
 pub struct CsvStream<R: std::io::BufRead> {
     reader: R,
     buf: Vec<char>,
     pos: usize,
     eof: bool,
+    bytes_read: u64,
+    max_record_bytes: usize,
 }
 
 impl<R: std::io::BufRead> CsvStream<R> {
@@ -479,6 +490,21 @@ impl<R: std::io::BufRead> CsvStream<R> {
             buf: Vec::new(),
             pos: 0,
             eof: false,
+            bytes_read: 0,
+            max_record_bytes: MAX_CSV_RECORD_BYTES,
+        }
+    }
+
+    /// Batas ukuran catatan yang bisa diubah; dipakai pengujian supaya tidak
+    /// perlu menyiapkan berkas 64 MB.
+    pub fn with_limit(reader: R, max_record_bytes: usize) -> Self {
+        CsvStream {
+            reader,
+            buf: Vec::new(),
+            pos: 0,
+            eof: false,
+            bytes_read: 0,
+            max_record_bytes,
         }
     }
 
@@ -494,7 +520,15 @@ impl<R: std::io::BufRead> CsvStream<R> {
             self.eof = true;
             return Ok(false);
         }
-        let text = String::from_utf8_lossy(&bytes);
+        self.bytes_read += n as u64;
+        // UTF-8 ketat: berkas dengan encoding lain ditolak dengan pesan yang
+        // menyebut posisinya, bukan diganti diam-diam menjadi karakter rusak.
+        let text = String::from_utf8(bytes).map_err(|_| {
+            DbError::Msg(format!(
+                "the CSV file is not valid UTF-8 (near byte {}). Save it as UTF-8 (for example from Excel: Save as > CSV UTF-8) and import again.",
+                self.bytes_read
+            ))
+        })?;
         self.buf.extend(text.chars());
         Ok(true)
     }
@@ -516,7 +550,14 @@ impl<R: std::io::BufRead> CsvStream<R> {
         let mut field = String::new();
         let mut in_quotes = false;
         let mut started = false;
+        let mut record_bytes = 0usize;
         loop {
+            if record_bytes > self.max_record_bytes {
+                return Err(DbError::Msg(format!(
+                    "one CSV record is larger than {} bytes (near byte {}). Check for a quote that is never closed.",
+                    self.max_record_bytes, self.bytes_read
+                )));
+            }
             let Some(c) = self.peek()? else {
                 if !started {
                     return Ok(None);
@@ -525,6 +566,7 @@ impl<R: std::io::BufRead> CsvStream<R> {
                 return Ok(Some(row));
             };
             self.bump();
+            record_bytes += c.len_utf8();
             started = true;
             if in_quotes {
                 if c == '"' {
@@ -606,6 +648,7 @@ pub async fn import_csv<R: BufRead>(
     progress: &mut (dyn FnMut(u64) + Send),
 ) -> DbResult<ImportStats> {
     crate::guard::enforce_read_only(&session.cfg, &format!("INSERT INTO {}", opts.table))?;
+    let _busy = session.begin_admin_work();
     let start = Instant::now();
     let mut stats = ImportStats::default();
     let mut stream = CsvStream::new(reader);
@@ -633,9 +676,10 @@ pub async fn import_csv<R: BufRead>(
         return Err(DbError::Msg("CSV file contains only a header".into()));
     }
     let mut conn = session.admin_conn().await?;
-    sqlx::raw_sql("START TRANSACTION")
-        .execute(&mut *conn)
-        .await?;
+    // Objek Transaction sqlx, bukan SQL mentah: kalau future ini dibatalkan atau
+    // di-drop di tengah, Drop mengirim ROLLBACK sehingga koneksi tidak kembali ke
+    // pool dengan transaksi terbuka.
+    let mut tx = conn.begin().await?;
     let mut run = ImportRun {
         session,
         opts,
@@ -643,16 +687,8 @@ pub async fn import_csv<R: BufRead>(
         stats: &mut stats,
         progress,
     };
-    let inserted = insert_all(&mut conn, &mut run, pending_first, &mut stream).await;
-    if let Err(e) = inserted {
-        // semua galat (termasuk galat baca CSV dan pembatalan) menutup transaksi
-        let _ = sqlx::raw_sql("ROLLBACK").execute(&mut *conn).await;
-        return Err(e);
-    }
-    if let Err(e) = sqlx::raw_sql("COMMIT").execute(&mut *conn).await {
-        let _ = sqlx::raw_sql("ROLLBACK").execute(&mut *conn).await;
-        return Err(e.into());
-    }
+    insert_all(&mut tx, &mut run, pending_first, &mut stream).await?;
+    tx.commit().await?;
     stats.elapsed_ms = start.elapsed().as_millis() as u64;
     Ok(stats)
 }
@@ -845,6 +881,33 @@ mod csv_stream_tests {
         let recs = collect("id,nama\r\n1,budi\r\n\r\n2,siti\r\n");
         assert_eq!(recs.len(), 3, "recs: {recs:?}");
         assert_eq!(recs[2][1], "siti");
+    }
+
+    #[test]
+    fn utf8_tidak_sah_ditolak_dengan_pesan_jelas() {
+        let bytes = vec![b'a', b',', b'b', b'\n', 0xff, 0xfe, b'x', b'\n'];
+        let mut st = CsvStream::new(Cursor::new(bytes));
+        assert!(st.next_record().unwrap().is_some(), "baris pertama sah");
+        let err = st.next_record().unwrap_err().to_string();
+        assert!(err.contains("not valid UTF-8"), "pesan: {err}");
+    }
+
+    #[test]
+    fn kutip_yang_tidak_ditutup_berhenti_di_batas_ukuran() {
+        // 200 byte tanpa penutup kutip, dengan batas 64 byte: harus berhenti dengan galat
+        let text = format!("1,\"{}\n", "x".repeat(200));
+        let mut st = CsvStream::with_limit(Cursor::new(text.into_bytes()), 64);
+        let err = st.next_record().unwrap_err().to_string();
+        assert!(err.contains("larger than 64 bytes"), "pesan: {err}");
+        assert!(err.contains("never closed"), "pesan: {err}");
+    }
+
+    #[test]
+    fn batas_ukuran_tidak_mengganggu_catatan_biasa() {
+        let mut st = CsvStream::with_limit(Cursor::new(b"id,nama\n1,budi\n".to_vec()), 64);
+        assert_eq!(st.next_record().unwrap().unwrap(), vec!["id", "nama"]);
+        assert_eq!(st.next_record().unwrap().unwrap(), vec!["1", "budi"]);
+        assert!(st.next_record().unwrap().is_none());
     }
 
     #[test]

@@ -1,5 +1,4 @@
 // Backup (SQL dump), restore, impor CSV — semuanya dengan pilihan file.
-import { open, save } from "@tauri-apps/plugin-dialog";
 import { api, type DatabaseInfo } from "../api";
 import { confirmDialog, el, errorModal, modal, toast } from "../dialogs";
 
@@ -40,10 +39,7 @@ export function dumpDialog(databases: DatabaseInfo[]) {
         label: "Choose file & start",
         primary: true,
         onClick: async () => {
-          const path = await save({
-            defaultPath: `${db.value}.sql`,
-            filters: [{ name: "SQL", extensions: ["sql"] }],
-          });
+          const path = await api.pickSavePath("Save the backup as", `${db.value}.sql`);
           if (!path) return;
           const opts = {
             database: db.value,
@@ -88,8 +84,8 @@ export function restoreDialog(onDone: () => void) {
         label: "Choose file & run",
         primary: true,
         onClick: async () => {
-          const path = await open({ multiple: false, filters: [{ name: "SQL", extensions: ["sql"] }] });
-          if (!path || Array.isArray(path)) return;
+          const path = await api.pickOpenPath("Choose the SQL script to run");
+          if (!path) return;
           // Restore menjalankan DDL/DML dari berkas: konfirmasi dulu, lalu teruskan
           // flag itu ke backend (guard tetap memeriksa per pernyataan).
           const ok = await confirmDialog(
@@ -139,8 +135,8 @@ export function importCsvDialog(databases: DatabaseInfo[], db?: string, table?: 
             toast("Table name is empty.", "err");
             return false;
           }
-          const path = await open({ multiple: false, filters: [{ name: "CSV", extensions: ["csv", "txt"] }] });
-          if (!path || Array.isArray(path)) return false;
+          const path = await api.pickOpenPath("Choose the CSV file to import");
+          if (!path) return false;
           try {
             const st = await api.importCsv(path, dbSel.value, tableInput.value.trim(), header.checked);
             toast(`Import finished: ${st.rows} rows.`);

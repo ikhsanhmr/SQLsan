@@ -1,6 +1,7 @@
 //! Edit baris dari grid: pratinjau SQL dan eksekusi.
 
 use serde::{Deserialize, Serialize};
+use sqlx::Acquire;
 
 use crate::error::{DbError, DbResult};
 use crate::guard;
@@ -151,19 +152,18 @@ pub async fn apply_batch(session: &Session, edits: &[RowEdit]) -> DbResult<Vec<S
         ensure_keys(session, e).await?;
     }
     let mut conn = session.admin_conn().await?;
-    sqlx::raw_sql("START TRANSACTION")
-        .execute(&mut *conn)
-        .await?;
+    // Objek Transaction sqlx: kalau future dibatalkan di tengah, Drop mengirim
+    // ROLLBACK, jadi koneksi tidak kembali ke pool dengan transaksi terbuka.
+    let mut tx = conn.begin().await?;
     for s in &scripts {
         if let Err(e) = sqlx::raw_sql(sqlx::AssertSqlSafe(s.as_str()))
-            .execute(&mut *conn)
+            .execute(&mut *tx)
             .await
         {
-            let _ = sqlx::raw_sql("ROLLBACK").execute(&mut *conn).await;
             return Err(DbError::Msg(format!("cancelled (rolled back): {}", e)));
         }
     }
-    sqlx::raw_sql("COMMIT").execute(&mut *conn).await?;
+    tx.commit().await?;
     Ok(scripts)
 }
 

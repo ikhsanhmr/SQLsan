@@ -37,7 +37,8 @@ export async function usersDialog() {
     // atau tanda kutip tidak boleh merusak pernyataan.
     let sql = "";
     try {
-      sql = await api.previewCreateUser(name, host, pw, null);
+      // pratinjau tidak memerlukan sandi: sandi hanya dikirim saat Confirm
+      sql = await api.previewCreateUser(name, host, null);
     } catch (e) {
       errorModal("Failed to prepare the statement", e);
       return;

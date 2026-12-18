@@ -13,6 +13,14 @@ export type SshConfig = {
   local_port: number;
 };
 
+export type StartupRequest = {
+  host: string;
+  port: number;
+  user: string;
+  database: string | null;
+  has_password: boolean;
+};
+
 export type ConnectionConfig = {
   id: string;
   name: string;
@@ -228,6 +236,14 @@ export const api = {
     call<{ server: ServerInfo; databases: DatabaseInfo[] }>("app_connect", { id }),
   disconnect: () => call<void>("app_disconnect"),
   sessionInfo: () => call<{ server: ServerInfo; connection: ConnectionConfig } | null>("app_session_info"),
+  // Koneksi dari argumen baris perintah (dipakai aplikasi lain, mis. Larasan).
+  startupRequest: () => call<StartupRequest | null>("app_startup_request"),
+  startupConnect: () => call<{ server: ServerInfo; databases: DatabaseInfo[] }>("app_startup_connect"),
+  // Dialog berkas dibuka dari sisi Rust: path hasilnya dicatat sebagai satu-satunya
+  // path yang boleh dipakai perintah ekspor/dump/restore/impor.
+  pickSavePath: (title: string, defaultName: string) =>
+    call<string | null>("app_pick_save_path", { title, defaultName }),
+  pickOpenPath: (title: string) => call<string | null>("app_pick_open_path", { title }),
 
   // metadata
   listDatabases: () => call<DatabaseInfo[]>("db_list_databases"),
@@ -272,8 +288,8 @@ export const api = {
     call<string[]>("db_alter_table", { current, desired }),
 
   // user & hak akses (SQL disusun backend)
-  previewCreateUser: (user: string, host: string, password: string, database: string | null) =>
-    call<string>("db_preview_create_user", { user, host, password, database }),
+  previewCreateUser: (user: string, host: string, database: string | null) =>
+    call<string>("db_preview_create_user", { user, host, database }),
   createUser: (user: string, host: string, password: string, database: string | null) =>
     call<string>("db_create_user", { user, host, password, database }),
 

@@ -47,8 +47,23 @@ impl OutputFile {
         let f = w.into_inner().map_err(|e| e.to_string())?;
         f.sync_all().map_err(|e| e.to_string())?;
         drop(f);
-        fs::rename(&self.part_path, &self.final_path)
-            .map_err(|e| format!("cannot finalize {}: {}", self.final_path.display(), e))
+        // Rename bisa gagal di Windows kalau berkas tujuan sedang dipakai program
+        // lain. Isinya sudah lengkap, jadi dicoba salin dulu; .part baru dibuang
+        // kalau berkas akhir benar-benar ada. Kalau dua-duanya gagal, .part
+        // dipertahankan supaya hasil dump tidak hilang, dan pesannya menyebut
+        // tempat berkas itu.
+        if fs::rename(&self.part_path, &self.final_path).is_ok() {
+            return Ok(());
+        }
+        if fs::copy(&self.part_path, &self.final_path).is_ok() {
+            let _ = fs::remove_file(&self.part_path);
+            return Ok(());
+        }
+        Err(format!(
+            "cannot finalize {}: the finished data is kept in {}",
+            self.final_path.display(),
+            self.part_path.display()
+        ))
     }
 }
 
@@ -107,6 +122,25 @@ mod tests {
         o.commit().unwrap();
         assert_eq!(fs::read(&f).unwrap(), b"a,b\n1,2\n");
         assert!(!d.join("out.csv.part").exists());
+    }
+
+    #[test]
+    fn rename_yang_gagal_tidak_menghilangkan_hasil() {
+        let d = dir("renamefail");
+        // tujuan sudah berupa direktori, jadi rename maupun salin ke sana gagal
+        let target = d.join("out.csv");
+        fs::create_dir_all(target.join("isi")).unwrap();
+        let mut o = OutputFile::create(target.to_str().unwrap(), true).unwrap();
+        o.writer().write_all(b"a,b\n1,2\n").unwrap();
+        let err = o.commit().unwrap_err();
+        assert!(
+            err.contains(".part"),
+            "pesan harus menyebut tempat hasil: {err}"
+        );
+        assert!(
+            d.join("out.csv.part").exists(),
+            "hasil yang sudah lengkap tidak boleh dihapus"
+        );
     }
 
     #[test]
