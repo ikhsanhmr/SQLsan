@@ -340,4 +340,6 @@ export const api = {
   runJobNow: (id: string) => call<string>("app_run_backup_job", { id }),
   appInfo: () =>
     call<{ version: string; os: string; data_dir: string; config_path: string }>("app_info"),
+  // Pemasangan pembaruan ditahan selama ada kueri yang sedang berjalan.
+  appBusy: () => call<boolean>("app_busy"),
 };

@@ -171,6 +171,17 @@ impl Session {
         }
     }
 
+    /// Jumlah kueri yang sedang berjalan di semua tab. Dipakai penjaga
+    /// pemasangan pembaruan: pemasangan ditahan selama angka ini bukan nol,
+    /// karena memasang aplikasi di tengah kueri berarti menutup jendela yang
+    /// sedang dipakai pengguna.
+    pub fn running_query_count(&self) -> usize {
+        self.current_query_id
+            .lock()
+            .map(|guard| guard.len())
+            .unwrap_or(0)
+    }
+
     pub fn current_query(&self) -> Option<u64> {
         self.current_query_for("")
     }

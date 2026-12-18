@@ -1,0 +1,243 @@
+// Unduhan pembaruan otomatis.
+//
+// Tahap unduh dan tahap pasang dipisah dengan sengaja:
+//
+// - Pemeriksaan dan unduhan berjalan sendiri di latar belakang, sekali setelah
+//   aplikasi dibuka lalu setiap beberapa jam, dan kegagalannya tidak
+//   memunculkan dialog apa pun.
+// - Pemasangan hanya terjadi saat pengguna menekan tombol, dan ditahan selama
+//   masih ada kueri berjalan (`isBusy`).
+//
+// Tanda tangan tidak pernah dilewati: plugin memverifikasi unduhan dengan
+// kunci publik di `tauri.conf.json` saat mengunduh, dan memverifikasinya lagi
+// saat memasang.
+import { check, type DownloadEvent, type Update } from "@tauri-apps/plugin-updater";
+
+export type AutoUpdatePhase = "idle" | "off" | "checking" | "downloading" | "ready" | "uptodate" | "failed";
+
+export type AutoUpdateSnapshot = {
+  phase: AutoUpdatePhase;
+  version: string | null;
+  downloaded: number;
+  total: number | null;
+  error: string | null;
+};
+
+export type InstallOutcome =
+  | { ok: true }
+  | { ok: false; reason: "not-ready" | "busy" | "failed"; message?: string };
+
+export type AutoUpdater = {
+  /** Mulai jadwal pemeriksaan. Aman dipanggil lebih dari sekali. */
+  start: () => void;
+  stop: () => void;
+  /** Periksa lalu unduh sekarang juga. */
+  download: () => Promise<AutoUpdateSnapshot>;
+  /** Pasang unduhan yang sudah siap. Tidak pernah berjalan sendiri. */
+  install: () => Promise<InstallOutcome>;
+  snapshot: () => AutoUpdateSnapshot;
+};
+
+/** Jeda sebelum pemeriksaan pertama: startup tidak boleh menunggu jaringan. */
+export const AUTO_UPDATE_STARTUP_DELAY_MS = 8000;
+/** Jarak antar pemeriksaan selama aplikasi berjalan. */
+export const AUTO_UPDATE_INTERVAL_MS = 6 * 60 * 60 * 1000;
+
+// Pilihan pengguna disimpan di tempat yang sama dengan tema: localStorage
+// milik jendela aplikasi.
+const STORAGE_KEY = "sqlsan.auto-update";
+
+const preferenceListeners = new Set<(enabled: boolean) => void>();
+
+/** Apakah unduhan otomatis dibiarkan hidup. Bawaannya hidup. */
+export function autoUpdateEnabled(): boolean {
+  try {
+    return localStorage.getItem(STORAGE_KEY) !== "0";
+  } catch {
+    // Penyimpanan tidak tersedia: fitur tetap hidup untuk sesi ini.
+    return true;
+  }
+}
+
+/** Simpan pilihan dan beri tahu pengontrol yang sedang berjalan. */
+export function setAutoUpdateEnabled(enabled: boolean): void {
+  try {
+    localStorage.setItem(STORAGE_KEY, enabled ? "1" : "0");
+  } catch {
+    // Penyimpanan tidak tersedia: pilihan hanya berlaku untuk sesi ini.
+  }
+  for (const listener of preferenceListeners) {
+    listener(enabled);
+  }
+}
+
+const EMPTY: AutoUpdateSnapshot = {
+  phase: "idle",
+  version: null,
+  downloaded: 0,
+  total: null,
+  error: null,
+};
+
+export function createAutoUpdater(options: {
+  /** Apakah ada pekerjaan yang tidak boleh dipotong oleh pemasangan. */
+  isBusy: () => Promise<boolean>;
+  onState: (snapshot: AutoUpdateSnapshot) => void;
+}): AutoUpdater {
+  let snapshot: AutoUpdateSnapshot = { ...EMPTY };
+  let pending: Update | null = null;
+  let working = false;
+  let startupTimer = 0;
+  let intervalTimer = 0;
+
+  const emit = (patch: Partial<AutoUpdateSnapshot>): AutoUpdateSnapshot => {
+    snapshot = { ...snapshot, ...patch };
+    options.onState(snapshot);
+    return snapshot;
+  };
+
+  // Sumber daya `Update` di sisi Rust harus dilepas kalau unduhannya tidak
+  // dipakai, supaya pemeriksaan berikutnya tidak menumpuk sumber daya.
+  const releasePending = async (): Promise<void> => {
+    const current = pending;
+    pending = null;
+    if (current !== null) {
+      try {
+        await current.close();
+      } catch {
+        // Sudah dilepas, atau backend belum pernah membuatnya.
+      }
+    }
+  };
+
+  const download = async (): Promise<AutoUpdateSnapshot> => {
+    if (working || pending !== null) {
+      return snapshot;
+    }
+    if (!autoUpdateEnabled()) {
+      return emit({ phase: "off", version: null, downloaded: 0, total: null, error: null });
+    }
+    working = true;
+    emit({ phase: "checking", error: null, downloaded: 0, total: null });
+    try {
+      const found = await check();
+      if (found === null) {
+        return emit({ phase: "uptodate", version: null, downloaded: 0, total: null });
+      }
+      pending = found;
+      emit({ phase: "downloading", version: found.version, downloaded: 0, total: null });
+      let total: number | null = null;
+      let downloaded = 0;
+      await found.download((event: DownloadEvent) => {
+        if (event.event === "Started") {
+          total = event.data.contentLength ?? null;
+          emit({ downloaded: 0, total });
+          return;
+        }
+        if (event.event === "Progress") {
+          downloaded += event.data.chunkLength;
+          emit({ downloaded, total });
+          return;
+        }
+        emit({ downloaded: total ?? downloaded, total });
+      });
+      return emit({ phase: "ready", downloaded: total ?? downloaded, total, error: null });
+    } catch (error) {
+      // Tanpa dialog: kegagalan hanya dicatat, lalu dicoba lagi pada jadwal
+      // berikutnya.
+      await releasePending();
+      const message = String(error).slice(0, 200);
+      console.warn(`SQLsan: the update download failed: ${message}`);
+      return emit({ phase: "failed", error: message });
+    } finally {
+      working = false;
+    }
+  };
+
+  const install = async (): Promise<InstallOutcome> => {
+    const ready = pending;
+    if (ready === null || snapshot.phase !== "ready") {
+      return { ok: false, reason: "not-ready" };
+    }
+    let busy = true;
+    try {
+      busy = await options.isBusy();
+    } catch {
+      // Tidak bisa dipastikan: pemasangan ditahan, bukan ditebak.
+      busy = true;
+    }
+    if (busy) {
+      return { ok: false, reason: "busy" };
+    }
+    try {
+      await ready.install();
+      return { ok: true };
+    } catch (error) {
+      const message = String(error).slice(0, 200);
+      console.warn(`SQLsan: the update install failed: ${message}`);
+      emit({ phase: "failed", error: message });
+      return { ok: false, reason: "failed", message };
+    }
+  };
+
+  const runCycle = (): void => {
+    void download();
+  };
+
+  // Pilihan pengguna yang berubah saat aplikasi berjalan: mematikan langsung
+  // terlihat di popover, menyalakan lagi langsung memeriksa.
+  const applyPreference = (enabled: boolean): void => {
+    if (!enabled) {
+      emit({ phase: "off", error: null });
+      return;
+    }
+    if (snapshot.phase === "off") {
+      emit({ phase: "idle" });
+      runCycle();
+    }
+  };
+
+  let unlisten: (() => void) | null = null;
+
+  const start = (): void => {
+    if (unlisten === null) {
+      preferenceListeners.add(applyPreference);
+      unlisten = () => preferenceListeners.delete(applyPreference);
+    }
+    if (startupTimer !== 0 || intervalTimer !== 0) {
+      return;
+    }
+    startupTimer = window.setTimeout(() => {
+      startupTimer = 0;
+      runCycle();
+    }, AUTO_UPDATE_STARTUP_DELAY_MS);
+    intervalTimer = window.setInterval(runCycle, AUTO_UPDATE_INTERVAL_MS);
+  };
+
+  const stop = (): void => {
+    if (startupTimer !== 0) {
+      window.clearTimeout(startupTimer);
+      startupTimer = 0;
+    }
+    if (intervalTimer !== 0) {
+      window.clearInterval(intervalTimer);
+      intervalTimer = 0;
+    }
+    if (unlisten !== null) {
+      unlisten();
+      unlisten = null;
+    }
+  };
+
+  if (!autoUpdateEnabled()) {
+    snapshot = { ...EMPTY, phase: "off" };
+  }
+
+  return {
+    start,
+    stop,
+    download,
+    install,
+    snapshot: () => snapshot,
+  };
+}

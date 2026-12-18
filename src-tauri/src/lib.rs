@@ -395,6 +395,19 @@ async fn app_info(state: State<'_, Arc<AppState>>) -> CmdResult<AppInfo> {
     })
 }
 
+/// Apakah ada pekerjaan yang tidak boleh dipotong oleh pemasangan pembaruan.
+///
+/// Kueri yang berjalan dicatat di sesi (`current_query_id`), jadi angka itu
+/// yang dipakai, bukan penanda di UI: kueri di tab lain tetap terhitung.
+#[tauri::command]
+async fn app_busy(state: State<'_, Arc<AppState>>) -> CmdResult<bool> {
+    let session = { state.session.lock().await.clone() };
+    Ok(match session {
+        Some(s) => s.running_query_count() > 0,
+        None => false,
+    })
+}
+
 // ---------------------------------------------------------------- metadata
 
 #[tauri::command]
@@ -1151,6 +1164,7 @@ pub fn run() {
             app_disconnect,
             app_session_info,
             app_info,
+            app_busy,
             app_list_backup_jobs,
             app_save_backup_job,
             app_delete_backup_job,

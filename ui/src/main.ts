@@ -6,6 +6,7 @@ import { api, inTauri, type ColumnInfo, type ConnectionConfig, type DatabaseInfo
 import { initTheme } from "./theme";
 import { confirmDialog, describeError, el, errorModal, modal, toast } from "./dialogs";
 import { SqlEditor, ensureEditorTab } from "./editor";
+import { createAutoUpdater } from "./features/auto-update";
 import { createUpdaterControl } from "./features/updater";
 
 // Modul dialog dimuat saat dipakai: startup hanya memuat shell + editor.
@@ -98,9 +99,34 @@ function tbBtn(path: string, title: string, fn: () => void | Promise<void>) {
 }
 
 const titleText = el("span", { text: "SQLsan" });
+
+// Unduhan pembaruan berjalan sendiri di latar belakang; pemasangan menunggu
+// tombol Install now dan ditahan selama ada kueri berjalan.
+let updaterControl: ReturnType<typeof createUpdaterControl> | null = null;
+let announcedUpdate: string | null = null;
+const autoUpdater = createAutoUpdater({
+  isBusy: async () => {
+    if (!inTauri()) return false;
+    try {
+      return await api.appBusy();
+    } catch {
+      // Tidak bisa dipastikan: pemasangan ditahan.
+      return true;
+    }
+  },
+  onState: (snapshot) => {
+    updaterControl?.render(snapshot);
+    if (snapshot.phase === "ready" && snapshot.version !== null && announcedUpdate !== snapshot.version) {
+      announcedUpdate = snapshot.version;
+      toast(`SQLsan ${snapshot.version} is downloaded and ready to install. Open the update button in the title bar.`);
+    }
+  },
+});
+updaterControl = createUpdaterControl(autoUpdater);
+
 const titlebar = el("div", { class: "titlebar" }, [
   titleText,
-  el("div", { class: "titlebar-right" }, [createUpdaterControl()]),
+  el("div", { class: "titlebar-right" }, [updaterControl.element]),
 ]);
 
 // UI-28: menu Favorites tidak pernah berisi apa pun, jadi dihapus.
@@ -1085,6 +1111,9 @@ window.addEventListener("keydown", (ev) => {
 editor.setCompletions(completions);
 
 void refreshConnections();
+
+// Pemeriksaan pembaruan pertama menyusul beberapa detik setelah jendela siap.
+autoUpdater.start();
 
 // Versi aplikasi diambil sekali saat start supaya judul jendela benar sejak awal.
 if (inTauri()) {
