@@ -51,8 +51,15 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Siapkan user tes MySQL
         run: mysql -h127.0.0.1 -P3306 -uroot -prootpw -e "CREATE USER 'sqlsan'@'%' IDENTIFIED BY 'sqlsan_pw'; GRANT ALL PRIVILEGES ON *.* TO 'sqlsan'@'%'; FLUSH PRIVILEGES;"
-      - name: Siapkan user tes MariaDB
-        run: mariadb -h127.0.0.1 -P3307 -uroot -prootpw -e "CREATE USER 'sqlsan'@'%' IDENTIFIED BY 'sqlsan_pw'; GRANT ALL PRIVILEGES ON *.* TO 'sqlsan'@'%'; FLUSH PRIVILEGES;"
+      # Runner tidak punya biner `mariadb`; MariaDB menerima klien MySQL, jadi pakai klien yang sama.
+      - name: Siapkan user tes MariaDB (klien mysql ke port 3307)
+        run: |
+          for i in $(seq 1 30); do
+            mysql -h127.0.0.1 -P3307 -uroot -prootpw -e "SELECT 1" >/dev/null 2>&1 && break
+            echo "menunggu MariaDB siap ($i/30)"; sleep 2
+          done
+          mysql -h127.0.0.1 -P3307 -uroot -prootpw -e "CREATE USER IF NOT EXISTS 'sqlsan'@'%' IDENTIFIED BY 'sqlsan_pw'; GRANT ALL PRIVILEGES ON *.* TO 'sqlsan'@'%'; FLUSH PRIVILEGES;"
+          mysql -h127.0.0.1 -P3307 -usqlsan -psqlsan_pw -e "SELECT VERSION();"
       - name: Unit test
         run: cargo test -p sqlsan-db --lib
       - name: Tes integrasi ke server sungguhan
@@ -80,8 +87,10 @@ jobs:
         working-directory: ui
       - run: npm run build
         working-directory: ui
-      - name: Build installer
-        run: npx --yes @tauri-apps/cli@^2 build
+      # Build CI tidak menandatangani apa pun: kunci signing hanya ada di release.yml.
+      # tauri.ci.conf.json mematikan bundle.createUpdaterArtifacts untuk build ini.
+      - name: Build installer (tanpa artefak updater)
+        run: npx --yes @tauri-apps/cli@^2 build --config tauri.ci.conf.json
         working-directory: src-tauri
       - name: Catat ukuran installer
         shell: pwsh
