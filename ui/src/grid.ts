@@ -9,6 +9,7 @@ import { confirmDialog, describeError, el, errorModal, modal, toast } from "./di
 import { ROW_HEIGHT, cellText, filterRows, isNull, resultTable, sortRows, visibleRange, type Cell, type SortSpec } from "./lib";
 import { copyText, rowsToText, type CopyFormat } from "./copy";
 import { buildWhere } from "./where";
+import { aliasedColumns } from "./sqlfilter";
 
 export { ROW_HEIGHT };
 
@@ -63,6 +64,8 @@ export class ResultGrid {
   private colWidths: Record<string, number> = {};
   private loadMoreBtn!: HTMLButtonElement;
   private clickTimer: number | null = null;
+  /** Nama kolom yang merupakan alias di SQL hasil: tidak aman untuk WHERE. */
+  private aliased = new Set<string>();
 
   constructor(private handlers: GridHandlers) {
     this.root = el("div", { class: "grid", role: "grid" });
@@ -183,6 +186,7 @@ export class ResultGrid {
     this.rowIds.clear();
     rs.rows.forEach((row, i) => this.rowIds.set(row, i));
     this.editTarget = resultTable(rs.columns, rs.database);
+    this.aliased = new Set(aliasedColumns(rs.sql));
     this.keys = [];
     this.buildHead();
     this.renderRows();
@@ -358,6 +362,12 @@ export class ResultGrid {
         title: `Filter ${c.name}: type text, or a comparison such as >10`,
       }) as HTMLInputElement;
       input.value = this.colFilters[i] ?? "";
+      if (this.aliased.has(c.name.toLowerCase())) {
+        // Alias kolom tidak bisa dipakai di WHERE tanpa nama aslinya (1054).
+        input.disabled = true;
+        input.placeholder = "alias";
+        input.title = `${c.name} is an alias in this query, so it cannot be filtered here. Add the condition in SQL.`;
+      }
       input.oninput = () => {
         this.colFilters[i] = input.value;
         this.scroll.scrollTop = 0;
@@ -623,7 +633,9 @@ export class ResultGrid {
     if (format === "insert" && !table) {
       return toast("SQL INSERT needs a result from a single table.", "err");
     }
-    const text = rowsToText(format, `${this.currentDatabase()}.${table}`, columns, rows);
+    const db = this.currentDatabase();
+    const target = db ? `${db}.${table}` : table;
+    const text = rowsToText(format, target, columns, rows);
     const ok = await copyText(text);
     toast(
       ok ? `${rows.length} row(s) copied as ${format === "insert" ? "SQL INSERT" : format.toUpperCase()}.` : "Could not copy the rows.",
@@ -636,7 +648,8 @@ export class ResultGrid {
     if (!this.rs) return "";
     return buildWhere({
       columns: this.rs.columns.map((c) => ({ name: c.name, type_name: c.type_name })),
-      filters: this.colFilters,
+      // Kolom alias dilewati: WHERE dengan nama alias ditolak MySQL (1054).
+      filters: this.colFilters.map((v, i) => (this.aliased.has(this.rs!.columns[i]?.name.toLowerCase() ?? "") ? "" : v)),
       global: this.filter,
       sort: this.sort,
     });

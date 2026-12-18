@@ -2,7 +2,7 @@
 // lalu masukkan. Semua baris masuk dalam satu transaksi (batal semua kalau
 // satu gagal) kecuali pengguna memilih untuk melanjutkan baris yang berhasil.
 import { api, type ColumnInfo, type DatabaseInfo } from "../api";
-import { decodeCsvBytes, detectDelimiter, normalizeRows, parseCsv } from "../csv";
+import { decodeCsvBytes, detectDelimiter, normalizeRows, parseCsv, summarizeImport, type ImportFailure } from "../csv";
 import { el, errorModal, modal, toast } from "../dialogs";
 import { rawErrorText } from "../errors";
 import type { Cell } from "../lib";
@@ -255,20 +255,18 @@ export function importCsvDialog(databases: DatabaseInfo[], db?: string, table?: 
               toast(`${edits.length} row(s) imported in one transaction.`);
             } else {
               let done = 0;
-              const failed: string[] = [];
-              for (const edit of edits) {
+              const failures: ImportFailure[] = [];
+              for (let i = 0; i < edits.length; i++) {
                 try {
-                  await api.applyEdit(edit);
+                  await api.applyEdit(edits[i]);
                   done++;
                 } catch (e) {
-                  failed.push(`${done + 1}: ${String((e as { message?: string })?.message ?? e)}`);
+                  // Nomor baris mengikuti posisi di berkas, bukan jumlah baris
+                  // yang sudah berhasil, supaya dua kegagalan tidak tertukar.
+                  failures.push({ row: i + 1, message: rawErrorText(e) });
                 }
               }
-              if (failed.length) {
-                toast(`${done} row(s) imported, ${failed.length} failed. First failure at row ${failed[0]}.`, "err");
-              } else {
-                toast(`${done} row(s) imported.`);
-              }
+              toast(summarizeImport(done, failures), failures.length ? "err" : "ok");
             }
             close();
           } catch (e) {

@@ -109,8 +109,19 @@ export function parseCsv(text: string, delimiter = ",", maxRecordBytes = MAX_CSV
     started = true;
   }
   if (started || field !== "" || row.length) endRow();
-  // baris kosong di akhir berkas bukan data
-  return rows.filter((r) => !(r.length === 1 && r[0].trim() === ""));
+  // Hanya baris kosong di AKHIR berkas yang dibuang. Pada CSV satu kolom, baris
+  // kosong di tengah adalah data (nilai kosong), bukan baris yang bisa diabaikan.
+  while (rows.length && rows[rows.length - 1].length === 1 && rows[rows.length - 1][0].trim() === "") rows.pop();
+  return rows;
+}
+
+export type ImportFailure = { row: number; message: string };
+
+/** Ringkasan hasil impor yang bisa dibaca, dengan nomor baris asli. */
+export function summarizeImport(imported: number, failures: ImportFailure[]): string {
+  if (!failures.length) return `${imported} row(s) imported.`;
+  const first = failures[0];
+  return `${imported} row(s) imported, ${failures.length} failed (first at row ${first.row}: ${first.message}).`;
 }
 
 /** Lebar kolom seragam: baris pendek diisi string kosong. */

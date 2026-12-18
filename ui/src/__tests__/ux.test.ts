@@ -2,8 +2,9 @@
 // susunan kerja yang diingat, klasifikasi galat, dan kueri tersimpan.
 import { beforeEach, describe, expect, it } from "vitest";
 
-import { decodeCsvBytes, detectDelimiter, normalizeRows, parseCsv } from "../csv";
-import { rowsToText, quoteSqlValue } from "../copy";
+import { decodeCsvBytes, detectDelimiter, normalizeRows, parseCsv, summarizeImport } from "../csv";
+import { rowsToText, quoteSqlValue, toInsert, toJson } from "../copy";
+import { aliasedColumns, mergeFilter } from "../sqlfilter";
 import { explainError, isConnectionLost } from "../errors";
 import { emptyLayout, loadLayout, saveLayout } from "../layout";
 import { loadPrefs, savePrefs } from "../prefs";
@@ -282,5 +283,70 @@ describe("grid tanpa SQL", () => {
     expect(btn.textContent).toBe("Load 200 more");
     grid.setLoadMore(false);
     expect(btn.style.display).toBe("none");
+  });
+});
+
+describe("filter masuk ke tempat yang benar", () => {
+  const clause = "WHERE `nama` LIKE '%kopi%'\nORDER BY `id` DESC";
+
+  it("tanpa WHERE: WHERE disisipkan sebelum LIMIT", () => {
+    const r = mergeFilter("SELECT * FROM `toko`.`produk` LIMIT 200", clause);
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.sql).toContain("WHERE `nama` LIKE '%kopi%'");
+    expect(r.sql.indexOf("WHERE")).toBeLessThan(r.sql.indexOf("LIMIT"));
+    expect(r.sql.indexOf("ORDER BY")).toBeLessThan(r.sql.indexOf("LIMIT"));
+  });
+
+  it("dengan WHERE: digabung AND, bukan WHERE kedua", () => {
+    const r = mergeFilter("SELECT * FROM produk WHERE aktif = 1", clause);
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.sql.match(/\bWHERE\b/g)).toHaveLength(1);
+    expect(r.sql).toContain("aktif = 1 AND (`nama` LIKE '%kopi%')");
+  });
+
+  it("dengan WHERE + LIMIT + ORDER BY: semua tetap sah", () => {
+    const r = mergeFilter("SELECT * FROM produk WHERE aktif = 1 ORDER BY id LIMIT 50", clause);
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.sql.match(/\bWHERE\b/g)).toHaveLength(1);
+    expect(r.sql.match(/\bORDER BY\b/g)).toHaveLength(1);
+    expect(r.sql.indexOf("AND (`nama`")).toBeLessThan(r.sql.indexOf("ORDER BY id"));
+    expect(r.droppedOrderBy).toBe(true);
+  });
+
+  it("menolak bentuk yang tidak aman, bukan menebak", () => {
+    expect(mergeFilter("SELECT 1; SELECT 2", clause).ok).toBe(false);
+    expect(mergeFilter("UPDATE produk SET nama = 'x'", clause).ok).toBe(false);
+    expect(mergeFilter("SELECT a FROM t UNION SELECT b FROM u", clause).ok).toBe(false);
+  });
+
+  it("mengenali kolom alias di daftar SELECT", () => {
+    expect(aliasedColumns("SELECT id AS kode, nama FROM produk")).toEqual(["kode"]);
+  });
+});
+
+describe("cacat kecil yang ditemukan penguji", () => {
+  it("JSON tidak membuang kolom dengan nama kembar", () => {
+    const columns = ["id", "id", "nama"];
+    const rows: Cell[][] = [[{ t: "int", v: 1 }, { t: "int", v: 2 }, { t: "text", v: "kopi" }]];
+    expect(JSON.parse(toJson(columns, rows))).toEqual([{ id: 1, id_2: 2, nama: "kopi" }]);
+  });
+
+  it("INSERT tanpa nama database tidak menulis identifier kosong", () => {
+    expect(toInsert("produk", ["id"], [[{ t: "int", v: 1 }]])).toBe("INSERT INTO `produk` (`id`) VALUES (1);");
+  });
+
+  it("baris kosong pada CSV satu kolom tetap data, hanya baris akhir yang dibuang", () => {
+    expect(parseCsv("nama\nkopi\n\nteh\n\n")).toEqual([["nama"], ["kopi"], [""], ["teh"]]);
+  });
+
+  it("kegagalan impor dinomori per baris asli, bukan per jumlah yang berhasil", () => {
+    const text = summarizeImport(1, [
+      { row: 2, message: "duplicate entry" },
+      { row: 5, message: "duplicate entry" },
+    ]);
+    expect(text).toBe("1 row(s) imported, 2 failed (first at row 2: duplicate entry).");
   });
 });

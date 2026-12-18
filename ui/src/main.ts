@@ -8,6 +8,7 @@ import { confirmDialog, describeError, el, errorModal, modal, promptDialog, toas
 import { createDebugBar } from "./debugbar";
 import { isConnectionLost, setConnectionSettingsHandler } from "./errors";
 import { loadLayout, saveLayout, type Layout } from "./layout";
+import { mergeFilter } from "./sqlfilter";
 import { loadPrefs } from "./prefs";
 import { lastQuery, listSaved, deleteSaved, saveQuery, setLastQuery } from "./saved-queries";
 import { SqlEditor, ensureEditorTab } from "./editor";
@@ -1211,12 +1212,30 @@ function historyDialog() {
 /// Tulis klausa filter ke editor: menambah ke SQL yang ada, atau menjadi isi
 /// editor kalau masih kosong.
 function applyWhereToEditor(clause: string) {
-  const current = editor.activeSql().trim();
-  const next = current ? `${current.replace(/;\s*$/, "")}\n${clause};\n` : `${clause};\n`;
-  editor.setSql(next);
+  const current = editor.activeSql();
+  if (!current.trim()) {
+    editor.setSql(`${clause};\n`);
+    renderQueryTabs();
+    persistTabs();
+    toast("Filter written into the editor. Run it with F9.");
+    return;
+  }
+  // Sisipkan di tempat yang benar (sebelum GROUP BY/HAVING/ORDER BY/LIMIT, dan
+  // gabung dengan AND kalau WHERE sudah ada). Bentuk yang tidak dikenali ditolak
+  // dengan pesan, bukan ditebak.
+  const merged = mergeFilter(current, clause);
+  if (!merged.ok) {
+    toast(merged.reason, "err");
+    return;
+  }
+  editor.setSql(`${merged.sql}\n`);
   renderQueryTabs();
   persistTabs();
-  toast("Filter written into the editor. Run it with F9.");
+  toast(
+    merged.droppedOrderBy
+      ? "Filter written into the editor. The query already has ORDER BY, so the grid sort was left out."
+      : "Filter written into the editor. Run it with F9.",
+  );
 }
 
 /// Menu salin: CSV, JSON, atau INSERT untuk baris yang dipilih.
