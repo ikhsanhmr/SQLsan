@@ -75,6 +75,11 @@ jobs:
         working-directory: ui
         run: npm run build
 
+      # Build rilis batal kalau tes UI merah.
+      - name: Tes UI
+        working-directory: ui
+        run: npm test
+
       # Versi CLI dipin persis karena biner ini berjalan sambil memegang kunci
       # penandatangan updater. Perbarui lewat commit yang ditinjau.
       - name: Build installer + artefak updater (NSIS + MSI, x86_64-pc-windows-msvc)
