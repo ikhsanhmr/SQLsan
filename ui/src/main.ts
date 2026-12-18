@@ -535,6 +535,9 @@ function newQueryTab() {
 // UI-11: semua tab editor tampil (dari tabsList), masing-masing bisa ditutup.
 function renderQueryTabs() {
   queryTabs.innerHTML = "";
+  // Tab digulir di wadahnya sendiri; tombol tambah dan tombol alat tab berada
+  // di luar wadah itu supaya tidak pernah ikut tergulir keluar jendela.
+  const strip = el("div", { class: "qtabs-scroll" });
   const tabs = editor.tabsList();
   const activeId = editor.activeTab()?.id ?? "";
   for (const t of tabs) {
@@ -557,8 +560,9 @@ function renderQueryTabs() {
       editor.activate(t.id);
       renderQueryTabs();
     };
-    queryTabs.append(tab);
+    strip.append(tab);
   }
+  queryTabs.append(strip);
   const add = el("button", { type: "button", class: "qtab-add", text: "＋", title: "New query tab" });
   add.onclick = newQueryTab;
   queryTabs.append(add);
@@ -568,6 +572,8 @@ function renderQueryTabs() {
   designerBtn.onclick = () =>
     void designerMod().then((m) => m.designTableDialog(state.currentDb, state.currentTable || null, () => refreshTree()));
   queryTabs.append(builder, designerBtn);
+  // Tab aktif selalu terlihat, juga saat bilahnya digulir.
+  strip.querySelector(".qtab.active")?.scrollIntoView({ block: "nearest", inline: "nearest" });
   editor.root.classList.toggle("is-empty", tabs.length === 0);
 }
 
@@ -1599,7 +1605,9 @@ async function about() {
 
 /// Satu sumber anggaran tinggi panel: dipakai fitPanes dan splitter, bukan
 /// angka-angka tersebar. CSS tidak punya lantai tinggi sendiri.
-const TOP_MIN = 100;
+// Lantai panel editor: di jendela 560 px editor tetap dapat sekitar tujuh baris
+// SQL, bukan lima. Panel hasil punya lantai sendiri (bottomMin di bawah).
+const TOP_MIN = 140;
 // Lantai panel hasil dihitung, bukan ditebak: tinggi tetap panel (strip tab, bilah
 // alat, kepala kolom + baris filter, bilah status) ditambah tiga baris data.
 const RESULT_CHROME_FALLBACK = 184; // hasil ukur saat panel hasil belum ada di DOM
@@ -1634,7 +1642,7 @@ const SPLITTER_H = 6;
 
 function paneBudget(total: number, preferredBottom: number): { top: number; bottom: number } {
   const usable = Math.max(0, total - SPLITTER_H);
-  const maxBottom = Math.max(0, usable - TOP_MIN); // panel atas tidak pernah di bawah 120
+  const maxBottom = Math.max(0, usable - TOP_MIN); // panel atas tidak pernah di bawah TOP_MIN
   // Tanpa pilihan pengguna: beri panel hasil porsi yang cukup untuk delapan
   // baris data di jendela besar, dan 260 px di jendela pendek.
   const fallback = window.innerHeight <= 720 ? 260 : Math.round(usable * 0.68);
