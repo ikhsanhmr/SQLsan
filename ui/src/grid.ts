@@ -869,6 +869,9 @@ export class ResultGrid {
     this.loadMoreBtn.textContent = label;
     // Tooltip mengikuti page size, bukan angka tetap.
     this.loadMoreBtn.title = `Fetch the next ${this.pageSize} rows and add them below the current ones`;
+    // Permintaan "boleh tampil" disimpan: updateStatus() menyembunyikannya saat
+    // hasil kosong, lalu memulihkannya dari sini ketika ada baris lagi.
+    this.loadMoreBtn.dataset.wanted = visible && !this.queryLimit ? "1" : "0";
     this.loadMoreBtn.style.display = visible && !this.queryLimit ? "" : "none";
   }
 
@@ -1110,8 +1113,20 @@ export class ResultGrid {
       const seconds = (this.rs.elapsed_ms / 1000).toFixed(2);
       this.statusText.textContent = `0 rows · ${seconds} s`;
       this.root.classList.remove("filtering");
+      // Tidak ada halaman lain: kontrol paginasi dan "Load more" disembunyikan,
+      // bukan dibiarkan tampak bisa dipakai.
+      this.prevBtn.style.display = "none";
+      this.nextBtn.style.display = "none";
+      this.sizeSelect.style.display = "none";
+      this.sizeLabel.style.display = "none";
+      this.loadMoreBtn.style.display = "none";
       return;
     }
+    this.prevBtn.style.display = "";
+    this.nextBtn.style.display = "";
+    this.sizeSelect.style.display = "";
+    this.sizeLabel.style.display = "";
+    this.loadMoreBtn.style.display = this.loadMoreBtn.dataset.wanted === "1" ? "" : "none";
     const target = this.editTarget ? `${this.editTarget.database}.${this.editTarget.table}` : "not a single table (edit off)";
     // Di bilah sempit ruang pager sempit: keterangan truncation sudah ada di toolbar
     // hasil dan target edit dipakai di tempat lain, jadi keduanya tidak ditulis di
@@ -1189,6 +1204,12 @@ export class ResultGrid {
     this.emptyState.style.display = "flex";
     this.noticeStatus = notice.status;
     this.statusText.textContent = notice.status;
+    // Keadaan notice tidak punya halaman: kontrol paginasi disembunyikan.
+    this.prevBtn.style.display = "none";
+    this.nextBtn.style.display = "none";
+    this.sizeSelect.style.display = "none";
+    this.sizeLabel.style.display = "none";
+    this.loadMoreBtn.style.display = "none";
   }
 
   markStale(reason: string) {

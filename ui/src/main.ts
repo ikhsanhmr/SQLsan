@@ -309,6 +309,31 @@ function setConnecting(active: boolean) {
   exportBtn.disabled = active;
 }
 
+/// Keadaan 1 katalog: tanpa koneksi tidak ada yang bisa dijalankan, dibatalkan,
+/// atau diekspor. Tanpa ini Run dan Export tampak siap dipakai padahal tidak.
+function setDisconnected(active: boolean) {
+  if (!active) return;
+  runBtn.disabled = true;
+  stopBtn.disabled = true;
+  exportBtn.disabled = true;
+}
+
+/// Keadaan 1 katalog dipasang di satu tempat: grid menyebut "Not connected",
+/// bilah status "No connection.", dan tombol yang tidak ada gunanya nonaktif.
+/// Dipanggil setelah percobaan sambung otomatis selesai, bukan saat modul dimuat,
+/// supaya sesi yang tersambung tidak tertimpa.
+function showNotConnectedState() {
+  grid.showNotice({
+    title: "Not connected",
+    body: "Choose a connection on the left, or create one. Rows appear here after you run a query.",
+    status: "No connection.",
+    actionLabel: "New connection…",
+    onAction: () => connectionDialog(null, refreshConnections),
+  });
+  setDisconnected(true);
+  setStatus("No connection.");
+}
+
 function setQueryRunning(running: boolean) {
   queryRunning = running;
   stopBtn.disabled = !running;
@@ -1072,15 +1097,8 @@ async function disconnect() {
     errorModal("Disconnect failed", e);
   }
   clearConnectionView();
-  grid.showNotice({
-    title: "Not connected",
-    body: "Choose a connection on the left, or create one. Rows appear here after you run a query.",
-    status: "No connection.",
-    actionLabel: "New connection…",
-    onAction: () => connectionDialog(null, refreshConnections),
-  });
   await refreshConnections();
-  setStatus("No connection.");
+  showNotConnectedState();
 }
 
 async function refreshDatabases() {
@@ -1282,6 +1300,7 @@ async function runSql(sql: string, db?: string, table?: string) {
     // S6: hasil lama tidak boleh tampak seperti hasil query yang baru gagal.
     // Katalog keadaan 4: blok grid menyebut sebabnya, dan dialog galat yang
     // sudah muncul memuat tindakannya, jadi blok ini tanpa tombol.
+    exportBtn.disabled = true;
     grid.showNotice({
       title: "Query failed. No rows are shown.",
       body: "The rows you saw before came from an earlier query and were cleared.",
@@ -1976,20 +1995,25 @@ async function bootstrap() {
   await refreshConnections();
   // Argumen baris perintah (mis. "Open in SQLsan" dari Larasan) didahulukan:
   // sambung otomatis ke koneksi terakhir tidak boleh menimpanya.
-  if (await startupFromCommandLine()) return;
-  const layout = loadLayout();
-  const prefs = loadPrefs();
-  if (prefs.autoConnect && layout.connectionId && state.connections.some((c) => c.id === layout.connectionId)) {
-    setStatus(`Connecting to ${state.connections.find((c) => c.id === layout.connectionId)?.name ?? "the last connection"}…`);
-    const ok = await connect(layout.connectionId, { quiet: true });
-    if (ok) {
-      restoreLayout(layout);
-      setStatus("Connected to the last connection. Esc or Window ▸ Disconnect to close it.");
-    } else {
-      setStatus("Could not reconnect to the last connection. Pick a connection on the left.");
+  const fromCommandLine = await startupFromCommandLine();
+  if (!fromCommandLine) {
+    const layout = loadLayout();
+    const prefs = loadPrefs();
+    if (prefs.autoConnect && layout.connectionId && state.connections.some((c) => c.id === layout.connectionId)) {
+      setStatus(`Connecting to ${state.connections.find((c) => c.id === layout.connectionId)?.name ?? "the last connection"}…`);
+      const ok = await connect(layout.connectionId, { quiet: true });
+      if (ok) {
+        restoreLayout(layout);
+        setStatus("Connected to the last connection. Esc or Window ▸ Disconnect to close it.");
+      } else {
+        setStatus("Could not reconnect to the last connection. Pick a connection on the left.");
+      }
     }
+    void restoreWindowSize(layout);
   }
-  void restoreWindowSize(layout);
+  // Keadaan 1 katalog dipasang setelah semua percobaan sambung selesai, supaya
+  // sesi yang berhasil tidak tertimpa "Not connected".
+  if (!state.connected) showNotConnectedState();
 }
 
 /// Kembalikan susunan kerja: database, tab, tinggi panel hasil, lebar kolom.
@@ -2169,4 +2193,4 @@ editor.onCloseDirtyTab = (title) =>
 guardWindowClose();
 // Zoom aplikasi: batas jelas dan Ctrl+0 selalu kembali ke 100%.
 initZoom();
-setStatus(inTauri() ? "Ready. Choose a connection to start." : "Preview mode without backend.");
+setStatus(inTauri() ? "No connection. Choose one on the left to start." : "Preview mode without backend.");
