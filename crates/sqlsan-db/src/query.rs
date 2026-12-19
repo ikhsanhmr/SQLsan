@@ -339,6 +339,11 @@ pub async fn run(
 ) -> DbResult<ResultSet> {
     guard::enforce_read_only(&session.cfg, sql)?;
     guard::enforce_confirmation(sql, confirmed)?;
+    // P2-10: operator yang hanya ada di server lain ditolak dengan penjelasan,
+    // bukan dibiarkan menjadi 1064 yang membingungkan.
+    if let Some(pesan) = guard::flavor_mismatch(session.info().flavor, sql) {
+        return Err(DbError::Unsupported(pesan));
+    }
     if opts.max_rows > MAX_SAFE_ROWS {
         return Err(DbError::Msg(row_limit_refusal(opts.max_rows)));
     }
@@ -390,6 +395,9 @@ pub async fn run_all(
 ) -> DbResult<Vec<ResultSet>> {
     guard::enforce_read_only(&session.cfg, script)?;
     guard::enforce_confirmation(script, confirmed)?;
+    if let Some(pesan) = guard::flavor_mismatch(session.info().flavor, script) {
+        return Err(DbError::Unsupported(pesan));
+    }
     let mut out = Vec::new();
     let mut conn = session.work_conn().await?;
     let id = connection_id(&mut conn).await.ok();

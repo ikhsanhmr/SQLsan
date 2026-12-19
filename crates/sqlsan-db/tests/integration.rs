@@ -1589,6 +1589,86 @@ async fn max_rows_menghentikan_stream() {
     );
 }
 
+/// P2-10: RETURNING hanya ada di MariaDB. Di MySQL pengguna harus menerima
+/// penjelasan itu, bukan 1064 "syntax error" yang menyalahkan SQL-nya.
+#[tokio::test]
+async fn mysql_menolak_returning_dengan_penjelasan() {
+    let Some(c) = setup("SQLSAN_TEST_MYSQL", "ret_my").await else {
+        return;
+    };
+    let opts = query::QueryOptions {
+        key: String::new(),
+        page: 1,
+        page_size: 10,
+        max_rows: 1000,
+    };
+    let err = query::run(
+        &c.s,
+        &format!("DELETE FROM `{}`.`barang` WHERE id = 1 RETURNING id", c.db),
+        &opts,
+        true,
+    )
+    .await
+    .expect_err("RETURNING di MySQL harus ditolak sebelum dikirim");
+    let msg = err.to_string();
+    assert!(msg.contains("MariaDB-only"), "pesan: {msg}");
+    assert!(
+        !msg.contains("1064"),
+        "tidak boleh berupa galat sintaks server: {msg}"
+    );
+    c.s.close().await;
+}
+
+/// P2-10: `->>` dan CAST(... AS REAL) hanya ada di MySQL. Di MariaDB pengguna
+/// harus diberi jalan keluarnya, bukan 1064.
+#[tokio::test]
+async fn mariadb_menolak_operator_mysql_dengan_penjelasan() {
+    let Some(c) = setup("SQLSAN_TEST_MARIADB", "op_ma").await else {
+        return;
+    };
+    let opts = query::QueryOptions {
+        key: String::new(),
+        page: 1,
+        page_size: 10,
+        max_rows: 1000,
+    };
+    let err = query::run(
+        &c.s,
+        &format!("SELECT `nama`->>'$.a' FROM `{}`.`barang`", c.db),
+        &opts,
+        true,
+    )
+    .await
+    .expect_err("->> di MariaDB harus ditolak sebelum dikirim");
+    let msg = err.to_string();
+    assert!(msg.contains("JSON_EXTRACT"), "pesan: {msg}");
+    assert!(
+        !msg.contains("1064"),
+        "tidak boleh berupa galat sintaks server: {msg}"
+    );
+
+    let err = query::run(
+        &c.s,
+        &format!("SELECT CAST(`harga` AS REAL) FROM `{}`.`barang`", c.db),
+        &opts,
+        true,
+    )
+    .await
+    .expect_err("CAST AS REAL di MariaDB harus ditolak sebelum dikirim");
+    let msg = err.to_string();
+    assert!(msg.contains("DOUBLE"), "pesan: {msg}");
+    assert!(
+        !msg.contains("1064"),
+        "tidak boleh berupa galat sintaks server: {msg}"
+    );
+
+    // Kueri biasa tetap jalan di MariaDB.
+    query::run(&c.s, "SELECT 1", &opts, true)
+        .await
+        .expect("kueri biasa harus tetap jalan");
+    c.s.close().await;
+}
+
 #[tokio::test]
 async fn impor_csv_multibaris_dan_kutip() {
     let Some(c) = setup("SQLSAN_TEST_MYSQL", "csvml").await else {
