@@ -29,6 +29,14 @@ describe("zoom antarmuka", () => {
     expect(loadZoom()).toBe(1);
   });
 
+  it("nilai numerik di luar batas dijepit saat dibaca", () => {
+    // Nilai seperti ini bisa masuk dari berkas lama atau suntingan tangan.
+    localStorage.setItem("sqlsan.zoom", "3");
+    expect(loadZoom()).toBe(1.4);
+    localStorage.setItem("sqlsan.zoom", "0.1");
+    expect(loadZoom()).toBe(0.8);
+  });
+
   it("nilai tersimpan yang rusak jatuh ke 100%", () => {
     localStorage.setItem("sqlsan.zoom", "bukan angka");
     expect(loadZoom()).toBe(1);

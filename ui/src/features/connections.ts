@@ -273,7 +273,7 @@ export function renderConnectionList(
       title: `Connect to ${c.name} (${c.user}@${c.host}:${c.port})`,
     });
     main.append(
-      el("strong", { class: "name", text: c.name }),
+      el("strong", { class: "name", text: c.name, title: c.name }),
       el("span", {
         class: "host",
         text: `${c.user}@${c.host}:${c.port}${c.read_only ? " · read-only" : ""}${c.ssh ? " · SSH" : ""}`,

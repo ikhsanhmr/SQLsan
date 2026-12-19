@@ -187,6 +187,9 @@ body {
 .conn-main { flex: 1; display: flex; flex-direction: column; min-width: 0; cursor: pointer; padding: 3px 5px; border-radius: 7px; }
 .conn-main:hover { background: var(--accent-soft); }
 .conn-main strong, .conn-main .name { font-weight: 600; }
+/* Nama koneksi panjang: satu baris dengan elipsis, nama penuh di tooltip barisnya.
+   Tanpa ini nama membungkus menjadi beberapa baris dan mendorong daftar turun. */
+.conn-main .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .conn-main .hint, .conn-main .host { color: var(--muted); font-size: var(--fs-110); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .filter-row { display: flex; align-items: center; gap: var(--sp-3); padding: 8px 10px; border-bottom: 1px solid var(--border-soft); }
 .filter-row input {
