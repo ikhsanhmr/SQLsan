@@ -41,6 +41,13 @@ export type ErdNode = {
   height: number;
 };
 
+/// Daftar nama kolom yang ringkas untuk label "+N more": paling banyak tiga nama,
+/// dan sisanya diringkas dengan "…".
+export function ringkas(names: string[], maks = 3): string {
+  if (names.length <= maks) return names.join(", ");
+  return `${names.slice(0, maks).join(", ")}…`;
+}
+
 export type ErdEdge = {
   from: string;
   to: string;
@@ -381,7 +388,9 @@ export function renderErdSvg(nodes: ErdNode[], edges: ErdEdge[]): SVGSVGElement 
       more.setAttribute("x", String(n.x + 10));
       more.setAttribute("y", String(n.y + ERD_HEADER + 8 + n.columns.length * ERD_ROW));
       more.setAttribute("class", "erd-col");
-      more.textContent = `+${n.hidden} more`;
+      // P7: "+2 more" menyebut kolomnya, bukan hanya jumlahnya. Nama yang
+      // panjang dipotong supaya label tetap di dalam kotak selebar 200 px.
+      more.textContent = `+${n.hidden} more: ${ringkas(n.hiddenNames)}`;
       // Nama kolom yang disembunyikan ikut disimpan sebagai tooltip: "+2 more"
       // tanpa daftar memaksa pembaca membuka tabelnya untuk tahu apa yang hilang.
       const tip = document.createElementNS(SVG_NS, "title");

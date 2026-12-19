@@ -355,3 +355,15 @@ describe("renderErdSvg", () => {
     expect(size.width).toBeGreaterThanOrEqual(nodes[0].x + ERD_NODE_WIDTH);
   });
 });
+
+describe("label kolom yang disembunyikan (P7)", () => {
+  it("menyebut nama kolomnya, bukan hanya jumlahnya", async () => {
+    const { ringkas } = await import("../erd");
+    expect(ringkas(["status", "catatan"])).toBe("status, catatan");
+  });
+
+  it("meringkas daftar yang panjang", async () => {
+    const { ringkas } = await import("../erd");
+    expect(ringkas(["a", "b", "c", "d"])).toBe("a, b, c…");
+  });
+});
