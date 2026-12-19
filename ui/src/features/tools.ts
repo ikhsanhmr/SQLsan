@@ -249,14 +249,28 @@ export async function erdDialog(db: string) {
       // tidak ada di kanvas; menyembunyikannya membuat diagram tampak lengkap
       // padahal tidak. Kalimatnya jujur: menyebut nama tabelnya, dan tidak
       // mengaku ada daftar di layar.
-      body.prepend(el("p", { class: "hint", text: externalRelationNote(external) }));
+      body.prepend(el("p", { class: "erd-note", text: externalRelationNote(external) }));
     }
+    // Legenda: kanvas tanpa keterangan membuat panah dan garis harus ditebak.
+    const legend = el("div", { class: "erd-legend" }, [
+      el("span", { class: "erd-legend-item" }, [
+        el("span", { class: "erd-legend-line" }),
+        el("span", { text: "relation (column on the left table → column it references)" }),
+      ]),
+      el("span", { class: "erd-legend-item" }, [
+        el("span", { class: "erd-legend-arrow", text: "→" }),
+        el("span", { text: "the arrow points at the referenced table" }),
+      ]),
+    ]);
+    body.append(legend);
     modal({
       title:
         `ER diagram · ${db} (${nodes.length} tables, ${edges.length} relations` +
         (external.length ? `, ${external.length} outside)` : ")"),
       body,
       wide: true,
+      // Diagram bukan formulir: fokus tidak ditarik ke tombol Save SVG.
+      noAutofocus: true,
       buttons: [
         { label: "Close" },
         {
