@@ -207,6 +207,21 @@ describe("klasifikasi galat", () => {
     expect(isConnectionLost("Lost connection to MySQL server during query (2013)")).toBe(true);
     expect(isConnectionLost("You have an error in your SQL syntax (1064)")).toBe(false);
   });
+
+  it("socket yang diputus server (EOF tanpa kode MySQL) juga koneksi putus", () => {
+    // Pesan asli yang keluar saat koneksi dibunuh di tengah kueri, diukur
+    // lewat crates/sqlsan-db/tests/runtime_truth.rs pada MySQL 8 dan MariaDB.
+    const kasus = [
+      "connection failed: peer closed connection without sending TLS close_notify: https://docs.rs/rustls/latest/rustls/manual/_03_howto/index.html#unexpected-eof",
+      "connection failed: expected to read 4 bytes, got 0 bytes at EOF",
+    ];
+    for (const pesan of kasus) {
+      expect(isConnectionLost(pesan), pesan).toBe(true);
+      const info = explainError(new Error(pesan));
+      expect(info.kind, pesan).toBe("connection-lost");
+      expect(info.suggestion.length, pesan).toBeGreaterThan(10);
+    }
+  });
 });
 
 describe("kueri tersimpan", () => {
