@@ -222,6 +222,95 @@ pub fn classify(sql: &str) -> SafetyVerdict {
 }
 
 /// Tolak eksekusi bila koneksi read-only dan pernyataan menulis.
+/// P2-10: operator dan fungsi yang hanya ada di satu server.
+///
+/// Dikirim apa adanya, server lain menjawab 1064 "You have an error in your SQL
+/// syntax" yang tidak memberi tahu pengguna bahwa masalahnya bukan SQL-nya,
+/// melainkan servernya. Deteksi di sini murni tekstual: literal, identifier
+/// ber-backtick, dan komentar disamarkan lebih dulu, jadi teks di dalam string
+/// tidak ikut tertangkap.
+pub fn flavor_mismatch(flavor: crate::session::Flavor, sql: &str) -> Option<String> {
+    use crate::session::Flavor;
+    let masked = crate::sqltext::scan(sql).masked;
+    match flavor {
+        Flavor::MariaDb => {
+            if masked.contains("->>") {
+                return Some(
+                    "`->>` is a MySQL-only operator. On MariaDB use \
+                     JSON_UNQUOTE(JSON_EXTRACT(column, '$.path')) instead."
+                        .to_string(),
+                );
+            }
+            if cast_as_real(&masked) {
+                return Some(
+                    "CAST(... AS REAL) is MySQL-only. On MariaDB use CAST(... AS DOUBLE) instead."
+                        .to_string(),
+                );
+            }
+            None
+        }
+        Flavor::MySql => {
+            let pertama = crate::sqltext::first_keyword(sql).to_uppercase();
+            let menulis = matches!(pertama.as_str(), "DELETE" | "INSERT" | "REPLACE" | "UPDATE");
+            if menulis && crate::sqltext::has_top_level_keyword(&masked, "RETURNING") {
+                return Some(
+                    "RETURNING is MariaDB-only. MySQL does not return rows from DELETE/INSERT; \
+                     run the statement, then SELECT the rows you need."
+                        .to_string(),
+                );
+            }
+            None
+        }
+    }
+}
+
+/// Apakah teks memuat CAST(... AS REAL)? Alias kolom seperti "SELECT harga AS real"
+/// tidak boleh ikut tertangkap, jadi yang diperiksa hanya isi kurung setelah CAST.
+fn cast_as_real(masked: &str) -> bool {
+    let up = masked.to_uppercase();
+    let bytes = up.as_bytes();
+    let mut from = 0usize;
+    while let Some(pos) = up[from..].find("CAST") {
+        let start = from + pos;
+        from = start + 4;
+        // Harus diikuti tanda kurung buka (boleh berspasi).
+        let mut i = start + 4;
+        while i < bytes.len() && (bytes[i] as char).is_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() || bytes[i] != b'(' {
+            continue;
+        }
+        let mut depth = 0i32;
+        let mut j = i;
+        while j < bytes.len() {
+            match bytes[j] {
+                b'(' => depth += 1,
+                b')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        break;
+                    }
+                }
+                _ => {}
+            }
+            j += 1;
+        }
+        if depth == 0 {
+            let isi = &up[i + 1..j];
+            if isi
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .contains("AS REAL")
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 pub fn enforce_read_only(cfg: &ConnectionConfig, sql: &str) -> DbResult<()> {
     if !cfg.read_only {
         return Ok(());
@@ -692,5 +781,36 @@ mod destructive_flag {
     fn pernyataan_aman_tidak_merusak() {
         assert!(!classify("SELECT 1").destructive);
         assert!(!classify("INSERT INTO t (a) VALUES (1)").destructive);
+    }
+
+    #[test]
+    fn operator_khusus_satu_server_dikenali() {
+        use crate::session::Flavor;
+        // MariaDB: ->> dan CAST(... AS REAL) hanya ada di MySQL.
+        let m = flavor_mismatch(Flavor::MariaDb, "SELECT j->>'$.a' FROM t").unwrap();
+        assert!(m.contains("JSON_EXTRACT"), "pesan: {m}");
+        let m = flavor_mismatch(Flavor::MariaDb, "SELECT CAST(harga AS REAL) FROM t").unwrap();
+        assert!(m.contains("DOUBLE"), "pesan: {m}");
+
+        // Alias kolom bernama real bukan CAST, jadi tidak boleh ditolak.
+        assert!(flavor_mismatch(Flavor::MariaDb, "SELECT harga AS real FROM t").is_none());
+        // Teks di dalam string bukan operator.
+        assert!(flavor_mismatch(Flavor::MariaDb, "SELECT 'a->>b' AS t").is_none());
+        // Kueri biasa tetap lolos di kedua server.
+        assert!(flavor_mismatch(Flavor::MariaDb, "SELECT * FROM t").is_none());
+        assert!(flavor_mismatch(Flavor::MySql, "SELECT * FROM t").is_none());
+
+        // MySQL: RETURNING hanya ada di MariaDB.
+        let m = flavor_mismatch(Flavor::MySql, "DELETE FROM t WHERE id = 1 RETURNING id").unwrap();
+        assert!(m.contains("MariaDB"), "pesan: {m}");
+        let m =
+            flavor_mismatch(Flavor::MySql, "INSERT INTO t (a) VALUES (1) RETURNING id").unwrap();
+        assert!(m.contains("MariaDB"), "pesan: {m}");
+        // Kolom bernama returning di SELECT bukan klausa RETURNING.
+        assert!(flavor_mismatch(Flavor::MySql, "SELECT returning FROM t").is_none());
+        // MariaDB menerima RETURNING, jadi tidak ditolak di sana.
+        assert!(
+            flavor_mismatch(Flavor::MariaDb, "DELETE FROM t WHERE id = 1 RETURNING id").is_none()
+        );
     }
 }
