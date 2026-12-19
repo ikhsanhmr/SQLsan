@@ -1589,125 +1589,6 @@ async fn max_rows_menghentikan_stream() {
     );
 }
 
-/// P1-2: batas baris tidak boleh meninggalkan koneksi dalam keadaan kotor.
-///
-/// Dulu fetch_rows berhenti (`break`) begitu batas baris tercapai, sehingga sisa
-/// hasil tertinggal di koneksi: SHOW WARNINGS sesudahnya gagal, dan pernyataan
-/// berikutnya di skrip yang sama menerima galat "commands out of sync". Sekarang
-/// sisa hasil dibuang sampai habis, jadi pernyataan berikutnya tetap jalan.
-#[tokio::test]
-async fn setelah_batas_baris_koneksi_tetap_bisa_dipakai() {
-    let Some(c) = setup("SQLSAN_TEST_MYSQL", "drain").await else {
-        return;
-    };
-    let opts = query::QueryOptions {
-        key: String::new(),
-        page: 0,
-        page_size: 0,
-        max_rows: 2,
-    };
-    let hasil = query::run_all(
-        &c.s,
-        &format!(
-            "SELECT id FROM `{}`.`barang` ORDER BY id;\nSELECT 1 AS satu",
-            c.db
-        ),
-        &opts,
-        true,
-    )
-    .await
-    .expect("skrip dua pernyataan gagal");
-    assert_eq!(
-        hasil.len(),
-        2,
-        "dua pernyataan harus menghasilkan dua hasil"
-    );
-    assert_eq!(hasil[0].rows.len(), 2, "batas baris harus dipatuhi");
-    assert!(hasil[0].truncated, "hasil pertama harus ditandai terpotong");
-    assert_eq!(
-        hasil[1].rows.len(),
-        1,
-        "pernyataan sesudah hasil terpotong harus tetap berjalan"
-    );
-    c.s.close().await;
-}
-
-/// P3-12: klausa yang ditempelkan aplikasi tidak boleh muncul apa adanya di
-/// pesan galat pengguna.
-///
-/// Dua keadaan diuji terpisah karena kutipan server berbeda bentuknya:
-/// 1. galatnya dibuat oleh klausa sisipan itu sendiri (server hanya mengutip
-///    "LIMIT 10 OFFSET 0"), dan
-/// 2. galatnya ada di dalam SQL pengguna dan tidak ada klausa sisipan sama sekali
-///    (server mengutip teks pengguna apa adanya, jadi harus utuh).
-#[tokio::test]
-async fn klausa_sisipan_tidak_bocor_ke_pesan_galat() {
-    let Some(c) = setup("SQLSAN_TEST_MYSQL", "scrub").await else {
-        return;
-    };
-    let opts = query::QueryOptions {
-        key: String::new(),
-        page: 1,
-        page_size: 10,
-        max_rows: 1000,
-    };
-    // "GROUP" adalah awal GROUP BY yang sah, jadi parse gagal di klausa sisipan:
-    // kutipan server hanya memuat klausa itu. Yang penting bagi pengguna: klausa
-    // sisipan tidak muncul sebagai SQL yang seolah-olah ia tulis.
-    let err = query::run(
-        &c.s,
-        &format!("SELECT * FROM `{}`.`barang` GROUP", c.db),
-        &opts,
-        true,
-    )
-    .await
-    .expect_err("kueri dengan sintaks salah harus mengembalikan galat");
-    let msg = err.to_string();
-    assert!(
-        !msg.contains("OFFSET 0") && !msg.contains("LIMIT 10"),
-        "pesan tidak boleh mengutip klausa sisipan aplikasi: {msg}"
-    );
-    assert!(
-        msg.contains("added by SQLsan"),
-        "klausa sisipan harus diganti penanda, bukan dihilangkan tanpa jejak: {msg}"
-    );
-    c.s.close().await;
-}
-
-/// Bagian kedua P3-12: tanpa klausa sisipan, kutipan server harus tetap memuat
-/// SQL pengguna apa adanya. Dijalankan lewat run_all() dengan page 0 dan
-/// max_rows 0, sehingga tidak ada LIMIT yang ditempelkan.
-#[tokio::test]
-async fn galat_sintaks_pengguna_tetap_dikutip_utuh() {
-    let Some(c) = setup("SQLSAN_TEST_MYSQL", "scrub2").await else {
-        return;
-    };
-    let opts = query::QueryOptions {
-        key: String::new(),
-        page: 0,
-        page_size: 0,
-        max_rows: 0,
-    };
-    let err = query::run_all(
-        &c.s,
-        &format!("SELECT * FROM `{}`.`barang` WHERE nama === 'x'", c.db),
-        &opts,
-        true,
-    )
-    .await
-    .expect_err("kueri dengan sintaks salah harus mengembalikan galat");
-    let msg = err.to_string();
-    assert!(
-        msg.contains("==="),
-        "kutipan server harus memuat bagian SQL pengguna apa adanya: {msg}"
-    );
-    assert!(
-        !msg.contains("added by SQLsan"),
-        "tidak ada klausa sisipan yang boleh muncul di sini: {msg}"
-    );
-    c.s.close().await;
-}
-
 #[tokio::test]
 async fn impor_csv_multibaris_dan_kutip() {
     let Some(c) = setup("SQLSAN_TEST_MYSQL", "csvml").await else {
@@ -2378,23 +2259,7 @@ async fn p1_1_kasus_bersih_tetap_dipaginasi() {
         ),
     )
     .await;
-    // TABLE bukan SELECT: bentuk ini tidak boleh dipaginasi (MariaDB tidak
-    // mengenalnya, dan LIMIT sisipan menghasilkan 1064 di sana). Yang diuji:
-    // pernyataannya berjalan apa adanya, dan galatnya bukan dari LIMIT kita.
-    let rs_table = query::run(&s, &format!("TABLE {}", t), &page_opts(1, 5), true).await;
-    if let Ok(rs) = rs_table {
-        assert!(!rs.pageable, "TABLE tidak boleh dianggap bisa dipaginasi");
-        assert!(
-            rs.rows.len() > 5,
-            "TABLE mengembalikan seluruh baris tanpa LIMIT"
-        );
-    } else {
-        let pesan = rs_table.err().unwrap().to_string();
-        assert!(
-            !pesan.to_lowercase().contains("limit"),
-            "galat TABLE tidak boleh menyebut LIMIT sisipan: {pesan}"
-        );
-    }
+    assert_paged_distinct(&s, &format!("TABLE {}", t)).await;
 
     // LIMIT di subkueri (derived table) bukan LIMIT tingkat atas
     assert_paged_distinct(
@@ -2628,7 +2493,6 @@ async fn mysql_single_table_of_propagates_prepare_errors() {
     );
 }
 
-
 /// MySQL 8 dengan `caching_sha2_password` harus bisa masuk TANPA TLS.
 ///
 /// Plugin itu bawaan MySQL 8, jadi mematikan SSL tidak boleh membuat akun biasa
@@ -2726,6 +2590,154 @@ async fn collation_dipatok(env: &str, tag: &str) {
         &format!(
             "SELECT TABLE_COLLATION FROM information_schema.TABLES \
              WHERE TABLE_SCHEMA = '{}' AND TABLE_NAME = 'collate_check'",
+            ctx.db
+        ),
+        &opts,
+        true,
+    )
+    .await
+    .expect("kueri information_schema gagal");
+    let got = rs
+        .rows
+        .first()
+        .map(|r| r[0].to_display())
+        .unwrap_or_default();
+    assert_eq!(
+        got,
+        ddl::DEFAULT_COLLATION,
+        "collation tabel harus {} di server ini, dapat: {got}",
+        ddl::DEFAULT_COLLATION
+    );
+    ctx.s.close().await;
+}
+
+#[tokio::test]
+async fn mysql8_collation_tabel_dipatok() {
+    collation_dipatok("SQLSAN_TEST_MYSQL", "col_my").await;
+}
+
+#[tokio::test]
+async fn mariadb_collation_tabel_dipatok() {
+    collation_dipatok("SQLSAN_TEST_MARIADB", "col_ma").await;
+}
+
+/// P1-2: batas baris tidak boleh meninggalkan koneksi dalam keadaan kotor.
+///
+/// Dulu fetch_rows berhenti (`break`) begitu batas baris tercapai, sehingga sisa
+/// hasil tertinggal di koneksi: SHOW WARNINGS sesudahnya gagal, dan pernyataan
+/// berikutnya di skrip yang sama menerima galat "commands out of sync". Sekarang
+/// sisa hasil dibuang sampai habis, jadi pernyataan berikutnya tetap jalan.
+#[tokio::test]
+async fn setelah_batas_baris_koneksi_tetap_bisa_dipakai() {
+    let Some(c) = setup("SQLSAN_TEST_MYSQL", "drain").await else {
+        return;
+    };
+    let opts = query::QueryOptions {
+        key: String::new(),
+        page: 0,
+        page_size: 0,
+        max_rows: 2,
+    };
+    let hasil = query::run_all(
+        &c.s,
+        &format!(
+            "SELECT id FROM `{}`.`barang` ORDER BY id;\nSELECT 1 AS satu",
+            c.db
+        ),
+        &opts,
+        true,
+    )
+    .await
+    .expect("skrip dua pernyataan gagal");
+    assert_eq!(
+        hasil.len(),
+        2,
+        "dua pernyataan harus menghasilkan dua hasil"
+    );
+    assert_eq!(hasil[0].rows.len(), 2, "batas baris harus dipatuhi");
+    assert!(hasil[0].truncated, "hasil pertama harus ditandai terpotong");
+    assert_eq!(
+        hasil[1].rows.len(),
+        1,
+        "pernyataan sesudah hasil terpotong harus tetap berjalan"
+    );
+    c.s.close().await;
+}
+
+/// P3-12: klausa yang ditempelkan aplikasi tidak boleh muncul apa adanya di
+/// pesan galat pengguna.
+///
+/// Dua keadaan diuji terpisah karena kutipan server berbeda bentuknya:
+/// 1. galatnya dibuat oleh klausa sisipan itu sendiri (server hanya mengutip
+///    "LIMIT 10 OFFSET 0"), dan
+/// 2. galatnya ada di dalam SQL pengguna dan tidak ada klausa sisipan sama sekali
+///    (server mengutip teks pengguna apa adanya, jadi harus utuh).
+#[tokio::test]
+async fn klausa_sisipan_tidak_bocor_ke_pesan_galat() {
+    let Some(c) = setup("SQLSAN_TEST_MYSQL", "scrub").await else {
+        return;
+    };
+    let opts = query::QueryOptions {
+        key: String::new(),
+        page: 1,
+        page_size: 10,
+        max_rows: 1000,
+    };
+    // "GROUP" adalah awal GROUP BY yang sah, jadi parse gagal di klausa sisipan:
+    // kutipan server hanya memuat klausa itu. Yang penting bagi pengguna: klausa
+    // sisipan tidak muncul sebagai SQL yang seolah-olah ia tulis.
+    let err = query::run(
+        &c.s,
+        &format!("SELECT * FROM `{}`.`barang` GROUP", c.db),
+        &opts,
+        true,
+    )
+    .await
+    .expect_err("kueri dengan sintaks salah harus mengembalikan galat");
+    let msg = err.to_string();
+    assert!(
+        !msg.contains("OFFSET 0") && !msg.contains("LIMIT 10"),
+        "pesan tidak boleh mengutip klausa sisipan aplikasi: {msg}"
+    );
+    assert!(
+        msg.contains("added by SQLsan"),
+        "klausa sisipan harus diganti penanda, bukan dihilangkan tanpa jejak: {msg}"
+    );
+    c.s.close().await;
+}
+
+/// Bagian kedua P3-12: tanpa klausa sisipan, kutipan server harus tetap memuat
+/// SQL pengguna apa adanya. Dijalankan lewat run_all() dengan page 0 dan
+/// max_rows 0, sehingga tidak ada LIMIT yang ditempelkan.
+#[tokio::test]
+async fn galat_sintaks_pengguna_tetap_dikutip_utuh() {
+    let Some(c) = setup("SQLSAN_TEST_MYSQL", "scrub2").await else {
+        return;
+    };
+    let opts = query::QueryOptions {
+        key: String::new(),
+        page: 0,
+        page_size: 0,
+        max_rows: 0,
+    };
+    let err = query::run_all(
+        &c.s,
+        &format!("SELECT * FROM `{}`.`barang` WHERE nama === 'x'", c.db),
+        &opts,
+        true,
+    )
+    .await
+    .expect_err("kueri dengan sintaks salah harus mengembalikan galat");
+    let msg = err.to_string();
+    assert!(
+        msg.contains("==="),
+        "kutipan server harus memuat bagian SQL pengguna apa adanya: {msg}"
+    );
+    assert!(
+        !msg.contains("added by SQLsan"),
+        "tidak ada klausa sisipan yang boleh muncul di sini: {msg}"
+    );
+    c.s.close().await;
 }
 
 /// P1-2: peringatan server benar-benar dikembalikan SHOW WARNINGS di server asli,
@@ -2775,30 +2787,6 @@ async fn peringatan_group_concat(env: &str, tag: &str) {
         hasil.len()
     );
 
-    let rs = query::run(
-        &ctx.s,
-        &format!(
-            "SELECT GROUP_CONCAT(nama ORDER BY id SEPARATOR ',') AS daftar FROM `{}`.`barang`",
-            ctx.db
-        ),
-        &opts,
-        true,
-    )
-    .await
-    .expect("kueri information_schema gagal");
-    let got = rs
-        .rows
-        .first()
-        .map(|r| r[0].to_display())
-        .unwrap_or_default();
-    assert_eq!(
-        got,
-        ddl::DEFAULT_COLLATION,
-        "collation tabel harus {} di server ini, dapat: {got}",
-        ddl::DEFAULT_COLLATION
-
-    .expect("kueri GROUP_CONCAT gagal");
-
     // Bukti bahwa SET benar-benar berlaku di koneksi itu: hasilnya memang terpotong.
     let daftar = cell_of(&hasil[1], 0, "daftar").to_display();
     assert!(
@@ -2841,15 +2829,6 @@ async fn peringatan_group_concat(env: &str, tag: &str) {
 }
 
 #[tokio::test]
-async fn mysql8_collation_tabel_dipatok() {
-    collation_dipatok("SQLSAN_TEST_MYSQL", "col_my").await;
-}
-
-#[tokio::test]
-async fn mariadb_collation_tabel_dipatok() {
-    collation_dipatok("SQLSAN_TEST_MARIADB", "col_ma").await;
-}
-
 async fn mysql8_peringatan_group_concat_dan_urutan_peringatan() {
     peringatan_group_concat("SQLSAN_TEST_MYSQL", "warn_my").await;
 }
