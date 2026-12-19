@@ -70,6 +70,13 @@ jobs:
       - name: Format
         run: cargo fmt --all -- --check
 
+      # Versi hidup di sembilan tempat, termasuk dua lockfile. Pemeriksaan lama
+      # hanya membandingkan tiga berkas, dan rilis 0.1.15 terbit dengan
+      # Cargo.lock serta ui/package-lock.json masih 0.1.14. Langkah ini GAGAL
+      # kalau ada satu tempat yang berbeda, dan tidak punya syarat jalan.
+      - name: Versi konsisten di semua tempat
+        run: node scripts/check-versions.mjs
+
       - name: Clippy seluruh workspace
         run: cargo clippy --workspace --all-targets -- -D warnings
 
