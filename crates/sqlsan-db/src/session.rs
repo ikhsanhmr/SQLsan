@@ -565,6 +565,7 @@ mod worker_tests {
             remote_host: "127.0.0.1".into(),
             remote_port: 3306,
             local_port: 0,
+            auth: crate::config::SshAuth::Key,
         });
         let fut = Session::connect(&cfg, "x");
         tokio::pin!(fut);
