@@ -288,6 +288,21 @@ dengan pesan jelas, bukan gagal diam-diam.
   konfigurasi. Berkas `%APPDATA%\SQLsan\connections.json` hanya berisi host, user,
   dan pengaturan lain tanpa password.
 
+### Saat uninstall
+
+Uninstaller SQLsan **tidak** menghapus dua hal ini, dan itu disengaja: kalau
+SQLsan dipasang lagi, keduanya masih dipakai.
+
+| Yang ditinggalkan | Isinya |
+| --- | --- |
+| `%APPDATA%\SQLsan\connections.json` | daftar koneksi: host, port, user, nama database, path kunci SSH (teks biasa, tanpa password) |
+| Entri bernama `SQLsan` di Windows Credential Manager | password tiap koneksi |
+
+Uninstaller menanyakan keduanya sebelum selesai: ia menawarkan membuka Windows
+Credential Manager dan folder `%APPDATA%\SQLsan` supaya Anda bisa menghapusnya
+sendiri. Kotak centang "Delete display cache only" pada uninstaller hanya
+menghapus profil WebView2 (cache tampilan), bukan data di tabel ini.
+
 ## Struktur repo
 
 ```
