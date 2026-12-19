@@ -599,3 +599,57 @@ mod uji_prune {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+/// Bentuk folder untuk dibandingkan: garis miring di akhir dibuang, garis miring
+/// terbalik disamakan, dan huruf dikecilkan karena SQLsan berjalan di Windows
+/// yang tidak membedakan huruf besar-kecil pada path.
+fn folder_baku(p: &str) -> String {
+    p.trim()
+        .trim_end_matches(['/', '\\'])
+        .replace('\\', "/")
+        .to_lowercase()
+}
+
+/// Apakah folder tujuan sebuah job benar-benar berubah?
+///
+/// Salah di sini bukan sekadar catatan palsu. Catatan yang muncul padahal folder
+/// tidak berubah membuat pengguna mengira ada berkas yatim; catatan yang TIDAK
+/// muncul padahal folder berubah menyembunyikan berkas yang tidak akan pernah
+/// dipangkas job itu lagi. Job baru (belum punya folder lama) tidak dihitung
+/// berubah.
+pub fn folder_berubah(lama: Option<&str>, baru: &str) -> bool {
+    match lama {
+        None => false,
+        Some(lama) => folder_baku(lama) != folder_baku(baru),
+    }
+}
+
+#[cfg(test)]
+mod uji_folder_berubah {
+    use super::*;
+
+    #[test]
+    fn folder_sama_persis_tidak_berubah() {
+        assert!(!folder_berubah(Some("D:\\Backup"), "D:\\Backup"));
+    }
+
+    #[test]
+    fn folder_berbeda_sungguhan_dihitung_berubah() {
+        assert!(folder_berubah(Some("D:\\Backup"), "E:\\Backup"));
+        assert!(folder_berubah(Some("D:\\Backup"), "D:\\Backup\\malam"));
+    }
+
+    #[test]
+    fn job_baru_tanpa_folder_lama_tidak_berubah() {
+        assert!(!folder_berubah(None, "D:\\Backup"));
+    }
+
+    #[test]
+    fn garis_miring_di_akhir_dan_huruf_besar_kecil_bukan_perubahan() {
+        assert!(!folder_berubah(Some("D:\\Backup\\"), "D:\\Backup"));
+        assert!(!folder_berubah(Some("D:\\Backup"), "D:\\Backup\\"));
+        assert!(!folder_berubah(Some("D:\\Backup"), "d:\\backup"));
+        assert!(!folder_berubah(Some("D:/Backup/"), "d:\\backup"));
+        assert!(!folder_berubah(Some("  D:\\Backup  "), "D:\\Backup"));
+    }
+}

@@ -1485,7 +1485,7 @@ async fn app_save_backup_job(state: State<'_, Arc<AppState>>, job: JobInput) -> 
         // (folder lama bisa jadi satu-satunya salinan, mis. setelah pindah ke
         // drive eksternal). Pengguna diberi tahu lewat catatan pemuatan, bukan
         // dibiarkan menebak.
-        if old.output_dir != new_job.output_dir {
+        if schedule::folder_berubah(Some(&old.output_dir), &new_job.output_dir) {
             let pesan = format!(
                 "Backup job \"{}\" now saves to {}. Files in the old folder {} were NOT deleted; they are still there and will not be pruned by this job.",
                 new_job.name, new_job.output_dir, old.output_dir
