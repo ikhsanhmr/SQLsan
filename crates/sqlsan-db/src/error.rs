@@ -66,7 +66,21 @@ fn describe_sqlx(e: &sqlx::Error) -> String {
         sqlx::Error::RowNotFound => "row not found".to_string(),
         sqlx::Error::PoolTimedOut => "connection timed out (pool timeout)".to_string(),
         sqlx::Error::Io(io) => format!("connection failed: {}", io),
-        sqlx::Error::Tls(t) => format!("TLS failed: {}", t),
+
+        sqlx::Error::Tls(t) => {
+            // Pesan rustls memuat URL dokumentasi pustaka dan istilah protokol.
+            // Pengguna tidak bisa berbuat apa pun dengan itu; yang berguna:
+            // apa yang gagal dan di mana jalan keluarnya.
+            let teks = t.to_string();
+            let tanpa_url = teks
+                .split_whitespace()
+                .filter(|k| !k.starts_with("http"))
+                .collect::<Vec<_>>()
+                .join(" ");
+            format!(
+                "The secure connection could not be set up: {tanpa_url}. Check the SSL mode and the certificate files in the connection settings, then reconnect."
+            )
+        }
         other => {
             let text = other.to_string();
             // Pesan internal crate: "RSA auth backend disabled; enable feature
@@ -115,5 +129,19 @@ mod tests {
             DbError::Sqlx(e).to_string(),
             "error with configuration: invalid port"
         );
+    }
+
+    #[test]
+    fn galat_tls_kehilangan_url_dokumentasi_dan_menyebut_jalan_keluar() {
+        let e = sqlx::Error::Tls(
+            "invalid peer certificate: UnknownIssuer: https://docs.rs/rustls/latest/x.html"
+                .to_string()
+                .into(),
+        );
+        let pesan = DbError::Sqlx(e).to_string();
+        assert!(!pesan.contains("http"), "pesan: {pesan}");
+        assert!(pesan.contains("secure connection"), "pesan: {pesan}");
+        assert!(pesan.contains("SSL"), "pesan: {pesan}");
+        assert!(pesan.contains("reconnect"), "pesan: {pesan}");
     }
 }
