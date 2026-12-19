@@ -65,6 +65,8 @@ export class ResultGrid {
   private pending = new Map<number, RowEdit>();
   private editableOverride: boolean | null = null;
   private checkedIds = new Set<number>();
+  /// Benar saat renderRows() memulihkan fokus sendiri (bukan aksi pengguna).
+  private restoringFocus = false;
   private rowIds = new Map<Cell[], number>();
   private editTarget: { database: string; table: string } | null = null;
   private keys: string[] = [];
@@ -563,7 +565,18 @@ export class ResultGrid {
       this.updateStatus();
       return;
     }
+    // Fokus harus bertahan saat baris dibangun ulang (gulir, seleksi, navigasi
+    // panah). Tanpa ini baris yang difokus hilang dari DOM, fokus jatuh ke body,
+    // dan cincin fokus tidak pernah tergambar.
+    const focusedIndex = this.body.contains(document.activeElement)
+      ? (document.activeElement as HTMLElement).getAttribute("aria-rowindex")
+      : null;
     this.spacer.style.height = `${rows.length * rowH}px`;
+    // Kolom nomor baris tidak pernah dipotong: lebarnya mengikuti jumlah digit
+    // nomor terbesar yang ada di hasil, bukan angka tetap 38 px yang membuat
+    // "19994" menjadi "1..". Angka kecil tetap lega karena minimum 3 digit.
+    const digits = String(Math.max(1, rows.length)).length;
+    this.root.style.setProperty("--rownum-digits", String(Math.max(3, digits)));
     const { start, end } = visibleRange(this.scroll.scrollTop, this.scroll.clientHeight, rowH, rows.length);
     this.body.innerHTML = "";
     this.body.style.transform = `translateY(${start * rowH}px)`;
@@ -625,11 +638,22 @@ export class ResultGrid {
       });
       rowEl.onclick = () => this.select(id, null);
       rowEl.onfocus = () => {
+        if (this.restoringFocus) return;
         if (this.selectedId !== id) this.select(id, null);
       };
       this.body.append(rowEl);
     }
     this.body.setAttribute("aria-rowcount", String(rows.length));
+    if (focusedIndex !== null) {
+      const again = this.body.querySelector<HTMLElement>(`.grid-row[aria-rowindex="${focusedIndex}"]`);
+      if (again && document.activeElement !== again) {
+        // Pemulihan fokus bukan aksi pengguna: onfocus tidak boleh memilih ulang
+        // baris, karena renderRows() juga dipakai untuk mereset pilihan.
+        this.restoringFocus = true;
+        again.focus({ preventScroll: true });
+        this.restoringFocus = false;
+      }
+    }
     this.applyWidths();
     this.updateStatus();
   }

@@ -239,6 +239,10 @@ export function createAutoUpdater(options: {
       await ready!.install();
       return { ok: true };
     } catch (error) {
+      // Pemasangan gagal: unduhan tersimpan harus dilepas. Tanpa ini `pending`
+      // tetap terisi dan setiap pemeriksaan berikutnya langsung kembali, jadi
+      // tombol Check now tidak melakukan apa pun sampai aplikasi dibuka ulang.
+      await releasePending();
       const message = String(error).slice(0, 200);
       logFailure(`update install failed: ${message}`);
       emit({ phase: "failed", error: message });

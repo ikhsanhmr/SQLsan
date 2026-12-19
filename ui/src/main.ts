@@ -11,6 +11,7 @@ import { initZoom } from "./zoom";
 import { confirmDialog, describeError, el, errorModal, menuKeyboard, modal, placeMenu, promptDialog, toast } from "./dialogs";
 import { applyDebugBarPref, createDebugBar, setDebugBarMounter } from "./debugbar";
 import { isConnectionLost, setConnectionSettingsHandler, setSessionLogHandler } from "./errors";
+import { withReconnectOnce } from "./reconnect";
 import { loadLayout, saveLayout, type Layout } from "./layout";
 import { buildFilteredQuery, duplicateColumns } from "./sqlfilter";
 import { loadPrefs } from "./prefs";
@@ -18,6 +19,18 @@ import { lastQuery, listSaved, deleteSaved, saveQuery, setLastQuery } from "./sa
 import { SqlEditor, ensureEditorTab } from "./editor";
 import { createAutoUpdater } from "./features/auto-update";
 import { createUpdaterControl } from "./features/updater";
+
+/// Tab yang pembatalannya diminta pengguna. Server MySQL 8 tidak mengembalikan
+/// galat saat kueri dibatalkan (hasilnya kosong tanpa pesan), jadi pembatalan
+/// dicatat di sini dan hasilnya disebut "Query cancelled", bukan "finished".
+const cancelRequested = new Set<string>();
+
+function takeCancel(key: string | undefined): boolean {
+  const k = key ?? "";
+  if (!cancelRequested.has(k)) return false;
+  cancelRequested.delete(k);
+  return true;
+}
 
 // Modul dialog dimuat saat dipakai: startup hanya memuat shell + editor.
 const adminMod = () => import("./features/admin");
@@ -257,12 +270,15 @@ const stopBtn = tbBtn(
   "stop",
   "Stop the running query",
   async () => {
+    const key = editor.activeTab()?.id ?? "";
+    cancelRequested.add(key);
     try {
       await api.cancelQuery(editor.activeTab()?.id);
       // Permintaan pembatalan bukan hasil: server bisa butuh waktu menghentikan
       // kueri, jadi jangan mengaku sudah berhenti.
       setStatus("Cancelling… asked the server to stop the query; it may take a moment.");
     } catch (e) {
+      cancelRequested.delete(key);
       errorModal("Cannot cancel", e);
     }
   },
@@ -1132,7 +1148,11 @@ async function runSql(sql: string, db?: string, table?: string) {
     setLastQuery(state.connectionId || "no-connection", sql);
     addEntry(state.connectionId || "no-connection", { sql, at: Date.now(), ok: true, ms: rs.elapsed_ms });
     const total = performance.now() - started;
-    setStatus(`Query finished in ${(total / 1000).toFixed(2)} s.`);
+    if (takeCancel(editor.activeTab()?.id)) {
+      setStatus("Query cancelled. Nothing is left running on the server.");
+    } else {
+      setStatus(`Query finished in ${(total / 1000).toFixed(2)} s.`);
+    }
     showTruncation(rs);
     // Panel hasil baru saja mendapat kepala kolom, bilah filter, dan chip
     // peringatan; tinggi tetapnya berubah, jadi anggaran panel dihitung ulang
@@ -1142,6 +1162,14 @@ async function runSql(sql: string, db?: string, table?: string) {
     editor.markClean();
     renderResultTabs();
   } catch (e) {
+    // Pembatalan bukan kegagalan: MariaDB mengembalikan galat 1317, MySQL 8
+    // tidak mengembalikan apa pun. Keduanya harus berbunyi sama bagi pengguna.
+    if (takeCancel(editor.activeTab()?.id)) {
+      grid.markStale("query cancelled");
+      hideTruncation();
+      setStatus("Query cancelled. Nothing is left running on the server.");
+      return;
+    }
     // S6: hasil lama tidak boleh tampak seperti hasil query yang baru gagal.
     grid.markStale("last query failed");
     hideTruncation();
@@ -1625,18 +1653,17 @@ function persistTabs() {
 }
 
 /// Jalankan aksi; kalau koneksi putus, sambung ulang sekali lalu ulangi.
+/// Perilakunya ada di ./reconnect supaya bisa diuji tanpa memuat aplikasi.
 async function withReconnect<T>(fn: () => Promise<T>): Promise<T> {
-  try {
-    return await fn();
-  } catch (e) {
-    if (!inTauri() || !state.connectionId || !isConnectionLost(e)) throw e;
-    setStatus("Connection lost. Reconnecting…");
-    const ok = await connect(state.connectionId, { quiet: true });
-    if (!ok) throw e;
-    setStatus("Reconnected. Retrying the query…");
-    return await fn();
-  }
+  return withReconnectOnce({
+    run: fn,
+    isLost: isConnectionLost,
+    canReconnect: () => inTauri() && Boolean(state.connectionId),
+    reconnect: () => connect(state.connectionId, { quiet: true }),
+    onStatus: setStatus,
+  });
 }
+
 
 /// Dialog pengaturan untuk koneksi yang sedang dipakai (target tombol
 /// "Open connection settings" di dialog galat).

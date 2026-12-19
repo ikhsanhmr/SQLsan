@@ -13,7 +13,7 @@ import {
 } from "../csv";
 import { rowsToText, quoteSqlValue, toInsert, toJson } from "../copy";
 import { buildFilteredQuery, duplicateColumns } from "../sqlfilter";
-import { explainError, isConnectionLost } from "../errors";
+import { explainError, isConnectionLost, rawErrorText } from "../errors";
 import { emptyLayout, loadLayout, saveLayout } from "../layout";
 import { loadPrefs, savePrefs } from "../prefs";
 import { deleteSaved, lastQuery, listSaved, saveQuery, setLastQuery } from "../saved-queries";
@@ -201,6 +201,17 @@ describe("klasifikasi galat", () => {
   it("hanya galat koneksi yang memunculkan tombol pengaturan koneksi", () => {
     expect(explainError("Access denied for user 'x' (1045)").settings).toBe(true);
     expect(explainError("syntax error near SELECT (1064)").settings).toBe(false);
+  });
+
+  it("pesan galat yang ditampilkan bebas URL pustaka dan awalan teknis", () => {
+    const mentah =
+      "connection failed: peer closed connection without sending TLS close_notify: https://docs.rs/rustls/latest/rustls/manual/_03_howto/index.html#unexpected-eof";
+    const info = explainError(new Error(mentah));
+    expect(info.message).toBe("peer closed connection without sending TLS close_notify");
+    expect(info.message).not.toContain("http");
+    expect(info.message).not.toContain("connection failed:");
+    // Pesan mentah tetap utuh untuk log.
+    expect(rawErrorText(new Error(mentah))).toBe(mentah);
   });
 
   it("koneksi putus dikenali untuk sambung ulang otomatis", () => {

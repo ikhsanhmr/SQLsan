@@ -395,6 +395,18 @@ body {
 /* S17: kolom yang disortir sementara paging hidup — penandanya di kepala kolom */
 .grid-cell.sorted-paged { text-decoration: underline dotted; text-underline-offset: 2px; }
 .grid-row:focus-visible, .grid-cell:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+/* Cincin baris digambar sebagai bayangan dalam, bukan outline: sel-sel di dalam
+   baris berposisi relative dan latar baris terpilih menutupi outline ber-offset
+   negatif, sehingga cincin tidak pernah terlihat. Bayangan dalam digambar pada
+   lapisan latar baris itu sendiri, jadi tidak tertutup sel dan tidak terpotong
+   kontainer yang overflow. */
+.grid-row:focus-visible {
+  box-shadow: inset 0 0 0 2px var(--focus-ring); outline-offset: -2px;
+  /* Baris berikutnya digambar sesudah baris ini dan latarnya menutupi pita
+     bawah cincin; z-index menaikkan baris terfokus di atas tetangganya. */
+  position: relative; z-index: 1;
+}
+.grid-row.selected:focus-visible { box-shadow: inset 0 0 0 2px var(--focus-ring); }
 .grid-cell {
   flex: 0 0 150px; padding: 0 8px; border-bottom: 1px solid var(--grid-line-soft);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-120);
@@ -405,7 +417,14 @@ body {
   letter-spacing: .04em; cursor: pointer; user-select: none;
 }
 .grid-row.head-row .grid-cell.sorted { color: var(--accent); }
-.grid-cell.rownum, .grid-cell.check { flex: 0 0 38px; text-align: center; color: var(--muted); }
+.grid-cell.rownum {
+  /* Nomor baris tidak boleh terpotong: lebarnya dari jumlah digit (--rownum-digits,
+     diatur grid.ts), rata kanan supaya digit sejajar, dan tanpa elipsis. */
+  flex: 0 0 auto; width: calc(var(--rownum-digits, 3) * 1ch + 18px);
+  text-align: right; overflow: visible; text-overflow: clip;
+  padding: 0 8px 0 4px; font-variant-numeric: tabular-nums; color: var(--muted);
+}
+.grid-cell.check { flex: 0 0 24px; text-align: center; color: var(--muted); }
 .grid-cell.check { flex: 0 0 24px; display: flex; align-items: center; justify-content: center; padding: 0; }
 .grid-cell.null { color: var(--null-cell); font-style: italic; }
 .grid-cell.editable { cursor: text; }

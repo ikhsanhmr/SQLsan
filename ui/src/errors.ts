@@ -68,10 +68,23 @@ export function rawErrorText(err: unknown): string {
   return String(err);
 }
 
+/// Pesan yang layak dibaca pengguna: tanpa URL dokumentasi pustaka dan tanpa
+/// awalan teknis "connection failed:". Pesan mentah tetap dipakai untuk log
+/// (rawErrorText), jadi tidak ada informasi yang hilang untuk penelusuran.
+export function cleanMessage(raw: string): string {
+  let out = raw.replace(/https?:\/\/\S+/gi, "");
+  out = out.replace(/^connection failed:\s*/i, "");
+  out = out.replace(/\s+([:,;.])/g, "$1");
+  out = out.replace(/\s{2,}/g, " ");
+  out = out.replace(/[\s:,-]+$/, "");
+  return out.trim() === "" ? raw.trim() : out.trim();
+}
+
 export function explainError(err: unknown): ErrorExplanation {
-  const message = rawErrorText(err);
+  const raw = rawErrorText(err);
+  const message = cleanMessage(raw);
   for (const rule of RULES) {
-    if (rule.re.test(message)) {
+    if (rule.re.test(raw)) {
       return { message, suggestion: rule.suggestion, kind: rule.kind, settings: rule.settings === true };
     }
   }

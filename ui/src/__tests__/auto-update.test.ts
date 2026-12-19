@@ -135,6 +135,29 @@ describe("unduhan pembaruan otomatis", () => {
     expect(update.install).toHaveBeenCalledTimes(1);
   });
 
+  it("percobaan kedua mengunduh lagi setelah pemasangan pertama gagal", async () => {
+    const pertama = fakeUpdate("0.1.4");
+    pertama.install.mockRejectedValue(new Error("installer refused to start"));
+    const kedua = fakeUpdate("0.1.4");
+    checkMock.mockResolvedValueOnce(pertama as never).mockResolvedValueOnce(kedua as never);
+    const { updater } = makeUpdater();
+
+    updater.start();
+    await vi.advanceTimersByTimeAsync(AUTO_UPDATE_STARTUP_DELAY_MS);
+    expect(updater.snapshot().phase).toBe("ready");
+
+    const outcome = await updater.install();
+    expect(outcome).toMatchObject({ ok: false, reason: "failed" });
+    // Unduhan tersimpan dilepas: tanpa ini pemeriksaan berikutnya langsung
+    // kembali dan tombol Check now tidak melakukan apa pun.
+    expect(pertama.close).toHaveBeenCalledTimes(1);
+
+    await updater.download();
+    expect(checkMock).toHaveBeenCalledTimes(2);
+    expect(kedua.download).toHaveBeenCalledTimes(1);
+    expect(updater.snapshot()).toMatchObject({ phase: "ready", version: "0.1.4" });
+  });
+
   it("menolak memasang kalau belum ada unduhan yang siap", async () => {
     const { updater } = makeUpdater();
 
