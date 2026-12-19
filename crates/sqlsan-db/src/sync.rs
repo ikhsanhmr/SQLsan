@@ -317,10 +317,10 @@ pub async fn apply_script(session: &Session, script: &str) -> DbResult<u64> {
         if stmt.trim().is_empty() {
             continue;
         }
-        sqlx::raw_sql(sqlx::AssertSqlSafe(stmt.as_str()))
+        let res = sqlx::raw_sql(sqlx::AssertSqlSafe(stmt.as_str()))
             .execute(&mut *conn)
             .await?;
-        n += 1;
+        n += res.rows_affected();
     }
     Ok(n)
 }
@@ -371,6 +371,44 @@ fn row_hash(row: &[Cell]) -> String {
         h.update([0x1f]);
     }
     hex::encode(&h.finalize()[..16])
+}
+
+/// Susun script akhir dari pernyataan yang sudah dikelompokkan.
+///
+/// Bacaan yang terpotong membatalkan kesimpulan "baris ini tidak ada di sisi
+/// lain": baris di luar batas baca tampak hanya ada di target, lalu script akan
+/// MENGHAPUS baris yang sebenarnya masih ada di sumber. Karena itu DELETE
+/// dilewati bila bacaan sumber terpotong, dan INSERT dilewati bila bacaan
+/// target terpotong. Keduanya ditulis sebagai komentar di script, bukan
+/// dibuang diam-diam.
+fn susun_script(
+    table: &str,
+    inserts: Vec<String>,
+    updates: Vec<String>,
+    deletes: Vec<String>,
+    src_incomplete: bool,
+    dst_incomplete: bool,
+) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    lines.push(format!("-- Data sync for table {}", table));
+    if src_incomplete && !deletes.is_empty() {
+        lines.push(format!(
+            "-- {} DELETE skipped: the source read was truncated, so a row missing here may still exist there",
+            deletes.len()
+        ));
+    } else {
+        lines.extend(deletes);
+    }
+    if dst_incomplete && !inserts.is_empty() {
+        lines.push(format!(
+            "-- {} INSERT skipped: the target read was truncated, so a row missing here may still exist there",
+            inserts.len()
+        ));
+    } else {
+        lines.extend(inserts);
+    }
+    lines.extend(updates);
+    lines.join("\n")
 }
 
 pub async fn compare_data(
@@ -472,8 +510,9 @@ pub async fn compare_data(
                 .map(|i| (k.clone(), i))
         })
         .collect();
-    let mut script = Vec::new();
-    script.push(format!("-- Data sync for table {}", table));
+    let mut inserts: Vec<String> = Vec::new();
+    let mut updates: Vec<String> = Vec::new();
+    let mut deletes: Vec<String> = Vec::new();
     for k in &only_src {
         if let Some((row, _)) = src_map.get(k) {
             let vals = row
@@ -481,7 +520,7 @@ pub async fn compare_data(
                 .map(|c| c.to_sql_literal())
                 .collect::<Vec<_>>()
                 .join(", ");
-            script.push(format!(
+            inserts.push(format!(
                 "INSERT INTO {} ({}) VALUES ({});",
                 qualify(dst_db, table),
                 col_list,
@@ -498,7 +537,7 @@ pub async fn compare_data(
                 .collect::<Vec<_>>()
                 .join(" AND ");
             if !sets.is_empty() {
-                script.push(format!(
+                updates.push(format!(
                     "UPDATE {} SET {} WHERE {};",
                     qualify(dst_db, table),
                     sets,
@@ -515,13 +554,14 @@ pub async fn compare_data(
                 .map(|(name, i)| format!("{} = {}", quote_ident(name), row[*i].to_sql_literal()))
                 .collect::<Vec<_>>()
                 .join(" AND ");
-            script.push(format!(
+            deletes.push(format!(
                 "DELETE FROM {} WHERE {};",
                 qualify(dst_db, table),
                 wh
             ));
         }
     }
+    let script = susun_script(table, inserts, updates, deletes, a.truncated, b.truncated);
     Ok(DataDiff {
         table: table.to_string(),
         key_columns: keys,
@@ -530,13 +570,58 @@ pub async fn compare_data(
         different,
         rows_compared: src_map.len() as u64 + dst_map.len() as u64,
         truncated,
-        script: script.join("\n"),
+        script,
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn data_script_drops_deletes_when_source_read_was_truncated() {
+        let script = susun_script(
+            "pesanan",
+            Vec::new(),
+            Vec::new(),
+            vec!["DELETE FROM `tujuan`.`pesanan` WHERE `id` = 1;".to_string()],
+            true,
+            false,
+        );
+        // Baris di luar batas baca tampak "hanya ada di target"; menghapusnya
+        // berarti membuang data yang masih ada di sumber.
+        assert!(!script.contains("DELETE FROM"), "{script}");
+        assert!(script.contains("1 DELETE skipped"), "{script}");
+    }
+
+    #[test]
+    fn data_script_keeps_deletes_when_both_reads_are_complete() {
+        let script = susun_script(
+            "pesanan",
+            vec!["INSERT INTO `tujuan`.`pesanan` (`id`) VALUES (1);".to_string()],
+            vec!["UPDATE `tujuan`.`pesanan` SET `x` = 1 WHERE `id` = 2;".to_string()],
+            vec!["DELETE FROM `tujuan`.`pesanan` WHERE `id` = 3;".to_string()],
+            false,
+            false,
+        );
+        assert!(script.contains("DELETE FROM"), "{script}");
+        assert!(script.contains("INSERT INTO"), "{script}");
+        assert!(script.contains("UPDATE"), "{script}");
+    }
+
+    #[test]
+    fn data_script_drops_inserts_when_target_read_was_truncated() {
+        let script = susun_script(
+            "pesanan",
+            vec!["INSERT INTO `tujuan`.`pesanan` (`id`) VALUES (1);".to_string()],
+            Vec::new(),
+            Vec::new(),
+            false,
+            true,
+        );
+        assert!(!script.contains("INSERT INTO"), "{script}");
+        assert!(script.contains("1 INSERT skipped"), "{script}");
+    }
 
     #[test]
     fn row_key_and_hash_stable() {
