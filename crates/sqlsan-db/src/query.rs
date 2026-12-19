@@ -1087,19 +1087,17 @@ mod paging_rules {
     }
 
     #[test]
-    #[test]
     fn label_tipe_hasil_ekspresi_dinetralkan() {
-    // P3-14: COUNT(*) = BIGINT di MySQL 8 dan INT di MariaDB; keduanya
-    // dilaporkan sebagai "number" supaya pengguna tidak mengira hasilnya beda.
-    assert_eq!(neutral_type("BIGINT"), Some("number"));
-    assert_eq!(neutral_type("INT"), Some("number"));
-    assert_eq!(neutral_type("DECIMAL(12,2)"), Some("number"));
-    assert_eq!(neutral_type("json"), Some("json"));
-    assert_eq!(neutral_type("LONGTEXT"), Some("text"));
-    assert_eq!(neutral_type("DATETIME"), Some("date/time"));
-    assert_eq!(neutral_type("GEOMETRY"), Some("binary"));
-    // Tipe yang tidak dikenal tidak ditebak.
-    assert_eq!(neutral_type("SOMETHING_NEW"), None);
+        // P3-14: COUNT(*) = BIGINT di MySQL 8 dan INT di MariaDB; keduanya
+        // dilaporkan sebagai "number" supaya pengguna tidak mengira hasilnya beda.
+        assert_eq!(neutral_type("BIGINT"), Some("number"));
+        assert_eq!(neutral_type("INT"), Some("number"));
+        assert_eq!(neutral_type("DECIMAL(12,2)"), Some("number"));
+        assert_eq!(neutral_type("json"), Some("json"));
+        assert_eq!(neutral_type("LONGTEXT"), Some("text"));
+        assert_eq!(neutral_type("DATETIME"), Some("date/time"));
+        assert_eq!(neutral_type("GEOMETRY"), Some("binary"));
+        // Tipe yang tidak dikenal tidak ditebak.
+        assert_eq!(neutral_type("SOMETHING_NEW"), None);
     }
-
 }
