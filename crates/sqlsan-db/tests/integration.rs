@@ -1672,6 +1672,29 @@ async fn transaksi_menempel_di_tab_yang_sama() {
         &c.s,
         &format!(
             "INSERT INTO `{}`.`barang` (`nama`,`harga`) VALUES ('uji transaksi', 1)",
+}
+
+/// P1-2: batas baris tidak boleh meninggalkan koneksi dalam keadaan kotor.
+///
+/// Dulu fetch_rows berhenti (`break`) begitu batas baris tercapai, sehingga sisa
+/// hasil tertinggal di koneksi: SHOW WARNINGS sesudahnya gagal, dan pernyataan
+/// berikutnya di skrip yang sama menerima galat "commands out of sync". Sekarang
+/// sisa hasil dibuang sampai habis, jadi pernyataan berikutnya tetap jalan.
+#[tokio::test]
+async fn setelah_batas_baris_koneksi_tetap_bisa_dipakai() {
+    let Some(c) = setup("SQLSAN_TEST_MYSQL", "drain").await else {
+        return;
+    };
+    let opts = query::QueryOptions {
+        key: String::new(),
+        page: 0,
+        page_size: 0,
+        max_rows: 2,
+    };
+    let hasil = query::run_all(
+        &c.s,
+        &format!(
+            "SELECT id FROM `{}`.`barang` ORDER BY id;\nSELECT 1 AS satu",
             c.db
         ),
         &opts,
@@ -1684,6 +1707,49 @@ async fn transaksi_menempel_di_tab_yang_sama() {
         .expect("ROLLBACK gagal");
 
     let hitung = query::run(
+
+    .expect("skrip dua pernyataan gagal");
+    assert_eq!(
+        hasil.len(),
+        2,
+        "dua pernyataan harus menghasilkan dua hasil"
+    );
+    assert_eq!(hasil[0].rows.len(), 2, "batas baris harus dipatuhi");
+    assert!(hasil[0].truncated, "hasil pertama harus ditandai terpotong");
+    assert_eq!(
+        hasil[1].rows.len(),
+        1,
+        "pernyataan sesudah hasil terpotong harus tetap berjalan"
+    );
+    c.s.close().await;
+}
+
+/// P3-14: hasil ekspresi memakai label keluarga yang sama di kedua server.
+///
+/// Uji yang sama dijalankan di job MySQL 8 dan job MariaDB 10.11: labelnya harus
+/// "number" di keduanya, sedangkan tipe persis server (server_type) boleh
+/// berbeda dan dicatat ke log supaya perbedaannya terlihat.
+#[tokio::test]
+async fn mysql8_label_tipe_ekspresi_dinetralkan() {
+    label_ekspresi("SQLSAN_TEST_MYSQL", "lbl_my").await;
+}
+
+#[tokio::test]
+async fn mariadb_label_tipe_ekspresi_dinetralkan() {
+    label_ekspresi("SQLSAN_TEST_MARIADB", "lbl_ma").await;
+}
+
+async fn label_ekspresi(env: &str, tag: &str) {
+    let Some(c) = setup(env, tag).await else {
+        return;
+    };
+    let opts = query::QueryOptions {
+        key: String::new(),
+        page: 1,
+        page_size: 10,
+        max_rows: 100,
+    };
+    let rs = query::run(
         &c.s,
         &format!("SELECT COUNT(*) AS n FROM `{}`.`barang`", c.db),
         &opts,
@@ -1695,6 +1761,40 @@ async fn transaksi_menempel_di_tab_yang_sama() {
         cell_of(&hitung, 0, "n").to_display(),
         "3",
         "ROLLBACK harus membatalkan INSERT: transaksi harus berjalan di satu koneksi"
+
+    .expect("COUNT(*) gagal");
+    let kolom = &rs.columns[0];
+    assert_eq!(
+        kolom.type_name, "number",
+        "label hasil ekspresi harus keluarga tipe, bukan tipe internal server"
+    );
+    assert!(
+        !kolom.server_type.is_empty(),
+        "tipe persis server harus tetap dikirim untuk tooltip"
+    );
+    eprintln!(
+        "DEBUG label: server_type={} label={}",
+        kolom.server_type, kolom.type_name
+    );
+
+    // JSON: MySQL 8 melaporkan tipe JSON, MariaDB melaporkan tipe penyimpanannya
+    // (LONGTEXT/BLOB) karena JSON di sana adalah alias. Metadata hasil tidak
+    // membawa "kolom ini dideklarasikan JSON", jadi labelnya tidak bisa dipaksa
+    // "json" di MariaDB tanpa mengarang. Yang diuji: labelnya keluarga yang
+    // masuk akal, dan tipe persis server tetap tercatat untuk perbandingan.
+    let rs = query::run(&c.s, "SELECT JSON_OBJECT('a', 1) AS j", &opts, true)
+        .await
+        .expect("JSON_OBJECT gagal");
+    let kolom = &rs.columns[0];
+    assert!(
+        matches!(kolom.type_name.as_str(), "json" | "text" | "binary"),
+        "label hasil JSON harus keluarga yang dikenal, dapat {} (server_type {})",
+        kolom.type_name,
+        kolom.server_type
+    );
+    eprintln!(
+        "DEBUG label json: server_type={} label={}",
+        kolom.server_type, kolom.type_name
     );
     c.s.close().await;
 }
