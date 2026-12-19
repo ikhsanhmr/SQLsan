@@ -122,6 +122,17 @@ fn check_ident(name: &str, what: &str) -> DbResult<()> {
             what
         )));
     }
+    // Titik ditolak di sini, bukan diteruskan: builder sudah mengutip dan
+    // mengkualifikasi nama sendiri, jadi `kurir.nama` yang diketik pengguna akan
+    // menjadi satu nama kolom `kurir.nama` dan gagal di server dengan galat
+    // kolom tidak dikenal. Backtick TIDAK ditolak: quote_ident menggandakannya,
+    // jadi nama seperti itu identifier sah dan aman (ada ujinya sendiri).
+    if name.contains('.') {
+        return Err(DbError::Msg(format!(
+            "{} \"{}\" must be a plain name without dots: the builder quotes and qualifies names itself",
+            what, name
+        )));
+    }
     Ok(())
 }
 
@@ -153,8 +164,19 @@ pub fn build(spec: &QuerySpec) -> DbResult<String> {
         cols,
         qualify(&spec.database, &spec.table)
     );
+    let mut tabel_gabung: Vec<&str> = Vec::new();
     for j in &spec.joins {
         check_ident(&j.table, "Join table name")?;
+        // Dua join ke tabel yang sama tanpa alias menghasilkan "Not unique
+        // table/alias" di server. Builder ini tidak memakai alias, jadi tabel
+        // yang sama tidak boleh muncul dua kali.
+        if j.table == spec.table || tabel_gabung.contains(&j.table.as_str()) {
+            return Err(DbError::Msg(format!(
+                "table \"{}\" is joined more than once; the builder does not use aliases, so each joined table may appear only once",
+                j.table
+            )));
+        }
+        tabel_gabung.push(&j.table);
         check_ident(&j.left_column, "Left column")?;
         check_ident(&j.right_column, "Right column")?;
         sql.push_str(&format!(
@@ -236,8 +258,15 @@ pub fn build(spec: &QuerySpec) -> DbResult<String> {
         }
         sql.push_str(&format!(" ORDER BY {}", parts.join(", ")));
     }
-    if let Some(l) = spec.limit {
-        sql.push_str(&format!(" LIMIT {}", l));
+    // MySQL dan MariaDB tidak menerima OFFSET tanpa LIMIT: `SELECT ... OFFSET 10`
+    // adalah galat sintaks. Kalau pengguna mengisi OFFSET dan mengosongkan
+    // LIMIT, batasnya ditulis dengan angka terbesar yang dikenali kedua server,
+    // yang artinya "tanpa batas". Tanpa ini, query yang tampak benar di dialog
+    // gagal di server dengan galat yang membingungkan.
+    match (spec.limit, spec.offset) {
+        (Some(l), _) => sql.push_str(&format!(" LIMIT {}", l)),
+        (None, Some(_)) => sql.push_str(" LIMIT 18446744073709551615"),
+        (None, None) => {}
     }
     if let Some(o) = spec.offset {
         sql.push_str(&format!(" OFFSET {}", o));
@@ -421,5 +450,81 @@ mod tests {
             "sql: {sql}"
         );
         assert!(sql.ends_with("LIMIT 50 OFFSET 100;"), "sql: {sql}");
+    }
+
+    #[test]
+    fn offset_tanpa_limit_memakai_batas_maksimum() {
+        let mut s = spec();
+        s.columns = vec!["id".into()];
+        s.limit = None;
+        s.offset = Some(10);
+        let sql = build(&s).unwrap();
+        assert!(
+            sql.contains("LIMIT 18446744073709551615 OFFSET 10"),
+            "OFFSET tanpa LIMIT adalah galat sintaks di MySQL/MariaDB: {sql}"
+        );
+    }
+
+    #[test]
+    fn offset_dengan_limit_tetap_memakai_limit_pengguna() {
+        let mut s = spec();
+        s.columns = vec!["id".into()];
+        s.limit = Some(25);
+        s.offset = Some(10);
+        let sql = build(&s).unwrap();
+        assert!(sql.contains("LIMIT 25 OFFSET 10"), "{sql}");
+        assert!(!sql.contains("18446744073709551615"), "{sql}");
+    }
+
+    #[test]
+    fn tanpa_offset_dan_tanpa_limit_tidak_ada_limit() {
+        let mut s = spec();
+        s.columns = vec!["id".into()];
+        s.limit = None;
+        s.offset = None;
+        let sql = build(&s).unwrap();
+        assert!(!sql.contains("LIMIT"), "{sql}");
+    }
+
+    #[test]
+    fn nama_berkualifikasi_ditolak_dengan_pesan_jelas() {
+        let mut s = spec();
+        s.columns = vec!["kurir.nama".into()];
+        let e = build(&s).unwrap_err().to_string();
+        assert!(e.contains("plain name"), "{e}");
+    }
+
+    #[test]
+    fn join_ke_tabel_yang_sama_dua_kali_ditolak() {
+        let mut s = spec();
+        s.joins = vec![
+            JoinSpec {
+                table: "kurir".into(),
+                left_column: "kurir_id".into(),
+                right_column: "id".into(),
+                kind: JoinKind::Inner,
+            },
+            JoinSpec {
+                table: "kurir".into(),
+                left_column: "kurir_id".into(),
+                right_column: "id".into(),
+                kind: JoinKind::Left,
+            },
+        ];
+        let e = build(&s).unwrap_err().to_string();
+        assert!(e.contains("joined more than once"), "{e}");
+    }
+
+    #[test]
+    fn join_ke_tabel_dasar_ditolak() {
+        let mut s = spec();
+        s.joins = vec![JoinSpec {
+            table: "barang".into(),
+            left_column: "id".into(),
+            right_column: "id".into(),
+            kind: JoinKind::Inner,
+        }];
+        let e = build(&s).unwrap_err().to_string();
+        assert!(e.contains("joined more than once"), "{e}");
     }
 }
