@@ -113,6 +113,31 @@ export function erdSize(nodes: ErdNode[]): { width: number; height: number } {
   return { width: w + ERD_MARGIN, height: h + ERD_MARGIN };
 }
 
+/** Apakah kotak label beririsan dengan salah satu segmen rute? */
+export function kotakBeririsan(
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  segs: [number, number, number, number][],
+): boolean {
+  return segs.some(([ax, ay, bx, by]) => {
+    const lo = Math.min(ax, bx);
+    const hi = Math.max(ax, bx);
+    const top = Math.min(ay, by);
+    const bottom = Math.max(ay, by);
+    return lo < x + w && hi > x && top < y + h && bottom > y;
+  });
+}
+
+/** Lebar perkiraan satu karakter label, dalam px (font mono 10,5 px). */
+export const ERD_CHAR_W = 6.3;
+
+/** Lebar kotak label untuk teks tertentu; dipakai untuk latar dan untuk uji. */
+export function labelWidth(text: string): number {
+  return Math.ceil(text.length * ERD_CHAR_W);
+}
+
 /** Lebar label maksimum dalam karakter: kolom antar-tabel harus cukup. */
 const LABEL_MAX_CHARS = 28;
 
@@ -200,8 +225,13 @@ export function renderErdSvg(nodes: ErdNode[], edges: ErdEdge[]): SVGSVGElement 
   svg.append(defs);
 
   const pos = new Map(nodes.map((n) => [n.name, n]));
-  const labelSlots = new Map<string, number>();
   const topLane = Math.min(...nodes.map((n) => n.y)) - ERD_LANE_TOP;
+
+  // Dua lintasan: pertama hitung dan gambar semua rute, lalu tempatkan label
+  // pada ruang yang tidak dilewati segmen mana pun. Kalau label diletakkan
+  // sambil menggambar, label satu rute bisa tertimpa segmen tegak rute lain.
+  type Rute = { edge: ErdEdge; segs: [number, number, number, number][]; laneY: number | null; x1: number; x2: number; y1: number };
+  const rute: Rute[] = [];
   let lane = 0;
   for (const e of edges) {
     const a = pos.get(e.from);
@@ -221,41 +251,76 @@ export function renderErdSvg(nodes: ErdNode[], edges: ErdEdge[]): SVGSVGElement 
     path.setAttribute("fill", "none");
     path.setAttribute("class", "erd-edge");
     path.setAttribute("marker-end", "url(#erd-arrow)");
-    let labelX: number;
-    let labelY: number;
-    let anchor: "start" | "middle" | "end";
+    let segs: [number, number, number, number][];
+    let laneY: number | null = null;
     if (lurus) {
       path.setAttribute("d", `M ${x1} ${y1} H ${x2}`);
-      labelX = fromRight ? x1 + 6 : x1 - 6;
-      labelY = y1 - 6;
-      anchor = fromRight ? "start" : "end";
+      segs = [[x1, y1, x2, y1]];
     } else {
       // Jalur belok: keluar dari sisi kotak sumber, naik ke jalurnya sendiri di
       // atas kotak teratas, menyusur di jalur itu, lalu turun ke sisi kotak
       // tujuan. Tiap relasi memakai jalur berbeda, jadi garisnya tidak saling
-      // menimpa dan labelnya bisa ditempelkan ke jalur masing-masing.
+      // menimpa.
       lane += 1;
-      const laneY = topLane - lane * ERD_LANE_GAP;
+      laneY = topLane - lane * ERD_LANE_GAP;
       const chX = fromRight ? x1 + 14 + lane * 6 : x1 - 14 - lane * 6;
       const tX = fromRight ? x2 - 14 - lane * 6 : x2 + 14 + lane * 6;
       path.setAttribute("d", `M ${x1} ${y1} H ${chX} V ${laneY} H ${tX} V ${y2} H ${x2}`);
-      labelX = (chX + tX) / 2;
-      labelY = laneY - 5;
-      anchor = "middle";
+      segs = [
+        [x1, y1, chX, y1],
+        [chX, y1, chX, laneY],
+        [chX, laneY, tX, laneY],
+        [tX, laneY, tX, y2],
+        [tX, y2, x2, y2],
+      ];
     }
     svg.append(path);
+    rute.push({ edge: e, segs, laneY, x1, x2, y1 });
+  }
 
-    const slot = labelSlots.get(e.from) ?? 0;
-    labelSlots.set(e.from, slot + 1);
+  const semuaSegs = rute.flatMap((r) => r.segs);
+  for (const r of rute) {
+    const teks = fitLabel(`${r.edge.to}.${r.edge.label}`);
+    const lebar = labelWidth(teks);
+    const tinggi = 13;
+    // Label rute lurus duduk DI ATAS garisnya; label jalur belok duduk di atas
+    // jalurnya. Sisanya: cari posisi mendatar terdekat yang tidak dilewati
+    // segmen mana pun.
+    const yLabel = (r.laneY ?? r.y1) - 7;
+    const kotakY = yLabel - 10;
+    const lo = Math.min(r.x1, r.x2) + 2;
+    const hi = Math.max(r.x1, r.x2) - lebar - 2;
+    const tengah = r.laneY === null ? lo : (r.x1 + r.x2) / 2 - lebar / 2;
+    let xLabel = Math.max(lo, Math.min(tengah, Math.max(lo, hi)));
+    if (kotakBeririsan(xLabel, kotakY, lebar, tinggi, semuaSegs)) {
+      for (let geser = 12; geser <= Math.max(12, hi - lo); geser += 12) {
+        const kanan = Math.min(hi, xLabel + geser);
+        if (!kotakBeririsan(kanan, kotakY, lebar, tinggi, semuaSegs)) {
+          xLabel = kanan;
+          break;
+        }
+        const kiri = Math.max(lo, xLabel - geser);
+        if (!kotakBeririsan(kiri, kotakY, lebar, tinggi, semuaSegs)) {
+          xLabel = kiri;
+          break;
+        }
+      }
+    }
+    const rect = document.createElementNS(SVG_NS, "rect");
+    rect.setAttribute("x", String(xLabel - 2));
+    rect.setAttribute("y", String(kotakY));
+    rect.setAttribute("width", String(lebar + 4));
+    rect.setAttribute("height", String(tinggi));
+    rect.setAttribute("class", "erd-label-bg");
     const label = document.createElementNS(SVG_NS, "text");
-    label.setAttribute("x", String(labelX));
-    label.setAttribute("y", String(lurus ? labelY + slot * 12 : labelY));
-    label.setAttribute("text-anchor", anchor);
+    label.setAttribute("x", String(xLabel));
+    label.setAttribute("y", String(yLabel));
+    label.setAttribute("text-anchor", "start");
     label.setAttribute("class", "erd-edge-label");
     // Nama tabel tujuan ikut ditulis: label tanpa nama tujuan tidak bisa
     // dipastikan milik garis yang mana.
-    label.textContent = fitLabel(`${e.to}.${e.label}`);
-    svg.append(label);
+    label.textContent = teks;
+    svg.append(rect, label);
   }
 
   for (const n of nodes) {

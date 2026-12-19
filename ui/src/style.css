@@ -739,6 +739,8 @@ table.preview td.num { color: var(--muted); text-align: right; }
 .erd-col { font: var(--fs-110) var(--mono); fill: var(--titlebar-text); }
 .erd-edge { stroke: var(--erd-stroke); stroke-width: 1.4; }
 .erd-arrow { fill: var(--erd-stroke); }
+/* Latar label: garis relasi tidak boleh menembus huruf label. */
+.erd-label-bg { fill: var(--surface); }
 .erd-edge-label {
   font: var(--fs-105) var(--mono); fill: var(--muted);
   /* Halo sewarna latar: label tetap terbaca kalau garis relasi lewat di bawahnya. */

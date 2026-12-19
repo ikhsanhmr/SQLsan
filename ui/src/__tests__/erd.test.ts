@@ -3,7 +3,7 @@
 // panah serta nama kolom penghubung.
 import { describe, expect, it } from "vitest";
 
-import { blocked, erdNodeHeight, erdSize, erdSvgText, externalRelationNote, layoutErd, renderErdSvg, ERD_MAX_COLUMNS, ERD_NODE_WIDTH } from "../erd";
+import { blocked, erdNodeHeight, erdSize, erdSvgText, externalRelationNote, labelWidth, layoutErd, renderErdSvg, ERD_MAX_COLUMNS, ERD_NODE_WIDTH } from "../erd";
 
 const manyColumns = (n: number) => Array.from({ length: n }, (_, i) => `c${i}`);
 
@@ -97,6 +97,18 @@ function segments(d: string): [number, number, number, number][] {
   return out;
 }
 
+function segmenMemotongKotak(
+  seg: [number, number, number, number],
+  box: { x: number; y: number; w: number; h: number },
+): boolean {
+  const [ax, ay, bx, by] = seg;
+  const lo = Math.min(ax, bx);
+  const hi = Math.max(ax, bx);
+  const top = Math.min(ay, by);
+  const bottom = Math.max(ay, by);
+  return lo < box.x + box.w && hi > box.x && top < box.y + box.h && bottom > box.y;
+}
+
 function hitsBox(
   seg: [number, number, number, number],
   box: { x: number; y: number; height: number },
@@ -172,6 +184,54 @@ describe("rute relasi tidak melewati kotak tabel", () => {
     ];
     expect(blocked(nodes, "a", "b", 20, ERD_NODE_WIDTH, 520)).toBe(true);
     expect(blocked(nodes, "a", "tengah", 20, ERD_NODE_WIDTH, 260)).toBe(false);
+  });
+});
+
+describe("label tidak boleh dicoret garis", () => {
+  it("kotak label tidak beririsan dengan segmen rute mana pun", () => {
+    const { nodes, edges } = layoutErd(
+      [
+        { name: "pesanan", columns: ["id", "kategori_id", "kurir_id"] },
+        { name: "kategori", columns: ["id"] },
+        { name: "kurir", columns: ["id"] },
+      ],
+      [
+        { table: "pesanan", ref_table: "kategori", columns: ["kategori_id"] },
+        { table: "pesanan", ref_table: "kurir", columns: ["kurir_id"] },
+      ],
+      { columns: 3 },
+    );
+    const svg = renderErdSvg(nodes, edges);
+    const semuaSegmen = [...svg.querySelectorAll("path.erd-edge")].flatMap((p) => segments(p.getAttribute("d") ?? ""));
+    const kotakLabel = [...svg.querySelectorAll("rect.erd-label-bg")].map((r) => ({
+      x: Number(r.getAttribute("x")),
+      y: Number(r.getAttribute("y")),
+      w: Number(r.getAttribute("width")),
+      h: Number(r.getAttribute("height")),
+    }));
+    expect(kotakLabel.length).toBe(2);
+    for (const kotak of kotakLabel) {
+      for (const seg of semuaSegmen) {
+        expect(
+          segmenMemotongKotak(seg, kotak),
+          `segmen ${seg.join(",")} memotong label ${JSON.stringify(kotak)}`,
+        ).toBe(false);
+      }
+    }
+  });
+
+  it("label punya latar sewarna kanvas seluas teksnya", () => {
+    const { nodes, edges } = layoutErd(
+      [
+        { name: "a", columns: ["id", "b_id"] },
+        { name: "b", columns: ["id"] },
+      ],
+      [{ table: "a", ref_table: "b", columns: ["b_id"] }],
+    );
+    const svg = renderErdSvg(nodes, edges);
+    const rect = svg.querySelector("rect.erd-label-bg");
+    const teks = svg.querySelector("text.erd-edge-label")?.textContent ?? "";
+    expect(Number(rect?.getAttribute("width"))).toBeGreaterThanOrEqual(labelWidth(teks));
   });
 });
 
