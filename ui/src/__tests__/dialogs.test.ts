@@ -94,10 +94,19 @@ describe("modal aksesibilitas", () => {
   });
 
   it("describeError merapikan Error, string, dan galat IPC", () => {
-    expect(describeError(new Error("boom"))).toBe("boom");
-    expect(describeError("Error: bad")).toBe("bad");
-    expect(describeError({ message: "ipc failed" })).toBe("ipc failed");
-    expect(describeError(null)).toBe("Unknown error.");
+    // Galat yang tidak cocok pola mana pun tetap menyebut langkah berikutnya,
+    // jadi bentuknya "<langkah>\n\nDetails: <pesan server>".
+    expect(describeError(new Error("boom"))).toMatch(/^That did not finish\.[\s\S]*Details: boom$/);
+    expect(describeError("Error: bad")).toMatch(/Details: bad$/);
+    expect(describeError({ message: "ipc failed" })).toMatch(/Details: ipc failed$/);
+    expect(describeError(null)).toMatch(/Details: Unknown error\.$/);
+  });
+
+  it("galat yang cocok pola tetap memakai saran pola itu, bukan saran cadangan", () => {
+    const teks = describeError(new Error("Access denied for user 'x' (1045)"));
+    expect(teks).toMatch(/^Access denied/);
+    expect(teks).toMatch(/Details: Access denied for user/);
+    expect(teks).not.toContain("That did not finish");
   });
 
   it("confirmDialog mengembalikan true hanya kalau dikonfirmasi", async () => {

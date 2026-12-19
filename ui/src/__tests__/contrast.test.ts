@@ -57,6 +57,30 @@ function ratio(fg: string, bg: string): number {
   return (hi + 0.05) / (lo + 0.05);
 }
 
+describe("baris terpilih di grid", () => {
+  // Regresi yang dijaga: latar terpilih harus terlihat terhadap halaman, cincinnya
+  // harus tetap di atas 3:1 (dan tidak turun dari angka yang sudah dilaporkan
+  // penguji), dan teks di dalamnya tetap 7:1. Kalau salah satu nilai token
+  // dikembalikan ke versi lama, uji ini gagal.
+  for (const [name, vars] of Object.entries(themes)) {
+    it(`${name}: latar, cincin, dan teks baris terpilih`, () => {
+      const fill = expand(vars, "grid-selected");
+      const ring = expand(vars, "grid-selected-ring");
+      const page = expand(vars, "surface");
+      const chrome = expand(vars, "chrome");
+      const text = expand(vars, "text");
+      // 1. Terlihat terhadap halaman tempat grid berdiri (--chrome): 1,23:1
+      //    (nilai lama) tidak lagi cukup, dan terhadap permukaan putih 1,65:1.
+      expect(ratio(fill, chrome)).toBeGreaterThanOrEqual(1.45);
+      expect(ratio(fill, page)).toBeGreaterThanOrEqual(1.6);
+      // 2. Cincin tidak boleh turun dari 4,08:1 yang sudah dilaporkan penguji.
+      expect(ratio(ring, fill)).toBeGreaterThanOrEqual(4.08);
+      // 3. Teks di dalam baris terpilih tetap 7:1.
+      expect(ratio(text, fill)).toBeGreaterThanOrEqual(7);
+    });
+  }
+});
+
 // pasangan [teks, latar] yang benar-benar dipakai di UI
 const PAIRS: [string, string][] = [
   ["text", "chrome"],

@@ -48,13 +48,18 @@
   --tab-text-disabled: #4b5563;
   --grid-head-a: #f7f8fa;
   --grid-head-b: #f7f8fa;
-  /* Baris terpilih: latar dinaikkan sampai batas teks baris masih 7:1, dan
-     penandanya dilengkapi garis tepi aksen 2 px supaya tidak bergantung warna. */
-  /* --terpilih-grid rujukan revisi 2 (isian ungu muda di terang, biru keabu-abuan
-     di gelap). Latarnya sengaja tidak dinaikkan sampai 3:1; pemisahannya dipikul
-     garis aksen 2 px di tepi kiri. */
-  --grid-selected: #d6dbf9;
+  /* Baris terpilih: latar dinaikkan sampai batas teks baris masih di atas 7:1,
+     dan penandanya dilengkapi garis tepi aksen 2 px supaya tidak bergantung warna.
+     Terhadap halaman (--chrome #f4f5f7) isian ini 1,51:1, naik dari 1,23:1.
+     Batas atas: isian tidak boleh lebih pekat dari ini, karena cincin fokus di
+     atasnya harus tetap >= 4:1 dan teks baris >= 7:1. */
+  --grid-selected: #bfc8ee;
   --grid-selected-edge: #4f5ad6;
+  /* Cincin baris terpilih memakai turunan aksen yang lebih pekat. Latar terpilih
+     dinaikkan supaya terlihat terhadap halaman (1,65:1), dan cincin aksen biasa
+     di atas latar itu tinggal 3,38:1. Versi pekat ini 4,54:1 di atas latar
+     terpilih dan 7,50:1 di atas putih. */
+  --grid-selected-ring: #3b45c0;
   --grid-line: #e6e9ee;
   --grid-line-soft: #f0f2f5;
   --gutter-bg: #fafbfc;
@@ -467,13 +472,13 @@ body {
    terhadap baris biasa selama teks baris wajib tetap 7:1: pada 3:1 latar, teks
    terang di tema gelap hanya mencapai 4,18:1. Garis tepi inilah yang memikul
    pemisahan itu: 6,38:1 terhadap baris gelap dan 3,37:1 terhadap isian terpilih
-   di tema gelap, 5,58:1 terhadap putih dan 4,08:1 terhadap isian terang. */
+   di tema gelap, 5,58:1 terhadap putih dan 3,38:1 terhadap isian terang. */
 .grid-row.selected {
   /* Cincin yang sama dengan cincin fokus, dipakai untuk SEMUA baris terpilih:
      dengan tetikus :focus-visible bernilai false, jadi tanpa ini pengguna mouse
-     hanya melihat latar 1,13:1 dan tidak tahu baris mana yang akan dihapus atau
+     hanya melihat latar 1,51:1 dan tidak tahu baris mana yang akan dihapus atau
      disalin. Cincin fokus (keyboard) menambah ketebalan, bukan menjadi syarat. */
-  box-shadow: inset 2px 0 0 0 var(--grid-selected-edge), inset 0 0 0 2px var(--focus-ring);
+  box-shadow: inset 2px 0 0 0 var(--grid-selected-edge), inset 0 0 0 2px var(--grid-selected-ring);
 }
 /* Rujukan revisi 2: di dalam baris terpilih teks redup naik ke --text, sebab
    --teks-redup di atas isian terpilih hanya 3,42:1 di tema gelap dan 4,00:1 di
@@ -497,7 +502,7 @@ body {
 .grid-row.selected:focus-visible {
   /* Keyboard: cincinnya lebih tebal, jadi pengguna keyboard tetap bisa
      membedakan "terpilih" dari "terpilih dan sedang difokus". */
-  box-shadow: inset 2px 0 0 0 var(--grid-selected-edge), inset 0 0 0 3px var(--focus-ring);
+  box-shadow: inset 2px 0 0 0 var(--grid-selected-edge), inset 0 0 0 3px var(--grid-selected-ring);
 }
 .grid-cell {
   flex: 0 0 150px; padding: 0 8px; border-bottom: 1px solid var(--grid-line-soft);
@@ -809,6 +814,7 @@ table.preview td.num { color: var(--muted); text-align: right; }
   --grid-head-b: #20242a;
   --grid-selected: #404970;
   --grid-selected-edge: #929af0;
+  --grid-selected-ring: #a5b4fc;
   --grid-line: #2c3138;
   --grid-line-soft: #23272d;
   --gutter-bg: #191c20;
@@ -898,8 +904,9 @@ table.preview td.num { color: var(--muted); text-align: right; }
   --tab-text-disabled: #3d5370;
   --grid-head-a: #eef4fb;
   --grid-head-b: #eef4fb;
-  --grid-selected: #d6dbf9;
+  --grid-selected: #b0bbe9;
   --grid-selected-edge: #312e81;
+  --grid-selected-ring: #312e81;
   --grid-line: #cddaea;
   --grid-line-soft: #e3ecf6;
   --gutter-bg: #eef4fb;

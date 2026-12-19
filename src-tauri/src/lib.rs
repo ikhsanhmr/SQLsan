@@ -1457,6 +1457,21 @@ struct CachedUpdate {
     bytes: u64,
 }
 
+/// Versi pembaruan yang ditawarkan server, tanpa mengunduh apa pun.
+///
+/// Dipakai UI untuk memutuskan apakah paket tersimpan masih bisa dipakai ulang
+/// pada siklus pemeriksaan berikutnya. Tanpa ini setiap siklus mengunduh ulang
+/// paket 3-8 MB yang sudah ada di folder data.
+#[tauri::command]
+async fn app_update_check(app: tauri::AppHandle) -> CmdResult<Option<String>> {
+    use tauri_plugin_updater::UpdaterExt;
+    let updater = app.updater().map_err(err)?;
+    let Some(update) = updater.check().await.map_err(err)? else {
+        return Ok(None);
+    };
+    Ok(Some(update.version.clone()))
+}
+
 /// Unduh pembaruan lalu simpan paketnya ke folder data.
 #[tauri::command]
 async fn app_update_fetch(
@@ -1771,6 +1786,7 @@ pub fn run(startup: Option<cli::StartupArgs>) {
             app_disconnect,
             app_session_info,
             app_info,
+            app_update_check,
             app_update_fetch,
             app_update_cached,
             app_update_install_cached,

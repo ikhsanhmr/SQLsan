@@ -108,7 +108,17 @@ export function explainError(err: unknown): ErrorExplanation {
       };
     }
   }
-  return { message, raw, suggestion: "", kind: "other", settings: false };
+  // Galat yang tidak cocok pola mana pun tetap mendapat satu langkah berikutnya.
+  // Kalimat ini sengaja tidak menyebut sebab: sebabnya belum diketahui, dan
+  // menebak sebab (mis. "jaringan putus") mengarahkan pengguna ke tempat yang
+  // salah. Pesan server tetap ada di bagian detail.
+  return {
+    message,
+    raw,
+    suggestion: "That did not finish. Read the details below, fix what they name, then try again.",
+    kind: "other",
+    settings: false,
+  };
 }
 
 /** Koneksi putus di tengah kueri: satu kali sambung ulang lalu ulangi kueri. */
