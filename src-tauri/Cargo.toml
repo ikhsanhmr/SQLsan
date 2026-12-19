@@ -1,6 +1,6 @@
 [package]
 name = "sqlsan"
-version = "0.1.10"
+version = "0.1.11"
 description = "SQLsan - klien MySQL/MariaDB untuk Windows"
 edition = "2021"
 license = "MIT"
