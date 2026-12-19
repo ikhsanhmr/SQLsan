@@ -7,6 +7,7 @@ import { api, inTauri, type ColumnInfo, type ConnectionConfig, type DatabaseInfo
 import appIcon from "./assets/app-icon.png";
 import { renderQueryTabStrip } from "./query-tabs";
 import { initTheme } from "./theme";
+import { initZoom } from "./zoom";
 import { confirmDialog, describeError, el, errorModal, menuKeyboard, modal, placeMenu, promptDialog, toast } from "./dialogs";
 import { applyDebugBarPref, createDebugBar, setDebugBarMounter } from "./debugbar";
 import { isConnectionLost, setConnectionSettingsHandler, setSessionLogHandler } from "./errors";
@@ -152,6 +153,8 @@ const titleText = el("span", { class: "title", text: "SQLsan" });
 let updaterControl: ReturnType<typeof createUpdaterControl> | null = null;
 let announcedUpdate: string | null = null;
 const autoUpdater = createAutoUpdater({
+  // Pemasangan menutup proses tanpa beforeunload; simpan susunan tab dulu.
+  beforeInstall: () => persistTabs(),
   // Kegagalan pembaruan juga ditulis ke <data_dir>/logs/update.log lewat backend,
   // supaya laporan "pembaruan tidak pernah jalan" meninggalkan jejak yang bisa
   // diperiksa, bukan hanya baris console yang hilang saat jendela ditutup.
@@ -176,7 +179,7 @@ const autoUpdater = createAutoUpdater({
     }
   },
 });
-updaterControl = createUpdaterControl(autoUpdater);
+updaterControl = createUpdaterControl(autoUpdater, { beforeRelaunch: () => persistTabs() });
 
 const titlebar = el("div", { class: "titlebar" }, [
   brandMark,
@@ -1823,7 +1826,13 @@ async function restoreWindowSize(layout: Layout) {
   if (!inTauri() || !layout.window) return;
   try {
     const { getCurrentWindow, LogicalSize } = await import("@tauri-apps/api/window");
-    await getCurrentWindow().setSize(new LogicalSize(layout.window.width, layout.window.height));
+    // Ukuran tersimpan bisa berasal dari monitor yang lebih besar: tanpa batas
+    // ini jendela terbuka melewati tepi layar dan tombolnya tidak terjangkau.
+    const availW = window.screen?.availWidth ?? 1280;
+    const availH = window.screen?.availHeight ?? 800;
+    const width = Math.max(900, Math.min(layout.window.width, availW - 40));
+    const height = Math.max(560, Math.min(layout.window.height, availH - 60));
+    await getCurrentWindow().setSize(new LogicalSize(width, height));
   } catch {
     /* tanpa izin jendela: biarkan ukuran apa adanya */
   }
@@ -1935,5 +1944,37 @@ else fitPanes();
 // Kalimatnya harus muat di jendela minimum 900 px: petunjuk yang terpotong
 // elipsis lebih buruk daripada tidak ada.
 editor.onFocusHint = () => setStatus("Tab indents. Escape then Tab leaves the editor.");
+// Tab kotor tidak ditutup diam-diam: tiga pilihan yang sama dengan dialog tutup
+// jendela, supaya satu kebiasaan berlaku di kedua tempat.
+editor.onCloseDirtyTab = (title) =>
+  new Promise<boolean>((resolve) => {
+    let answered = false;
+    const answer = (ok: boolean) => {
+      if (answered) return;
+      answered = true;
+      resolve(ok);
+    };
+    modal({
+      title: `Close "${title}"?`,
+      body: el("p", {
+        class: "hint",
+        text: "This tab has changes that are not saved yet. Saving keeps its SQL so the tab opens again next time.",
+      }),
+      buttons: [
+        { label: "Cancel", onClick: () => answer(false) },
+        { label: "Close without saving", onClick: () => answer(true) },
+        {
+          label: "Save and close",
+          primary: true,
+          onClick: () => {
+            persistTabs();
+            answer(true);
+          },
+        },
+      ],
+    });
+  });
 guardWindowClose();
+// Zoom aplikasi: batas jelas dan Ctrl+0 selalu kembali ke 100%.
+initZoom();
 setStatus(inTauri() ? "Ready. Choose a connection to start." : "Preview mode without backend.");

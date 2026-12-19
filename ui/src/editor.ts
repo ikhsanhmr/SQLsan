@@ -82,6 +82,10 @@ export class SqlEditor {
   /** Dipanggil saat editor mendapat fokus: dipakai bilah status untuk menulis
    *  jalan keluar Tab, supaya pengguna papan ketik tidak terjebak di editor. */
   onFocusHint?: () => void;
+  /** Konfirmasi sebelum menutup tab yang belum tersimpan. Mengembalikan true
+   *  kalau tab boleh ditutup. Tanpa hook ini, tab kotor tidak bisa ditutup -
+   *  lebih baik tab tertinggal daripada kueri hilang tanpa peringatan. */
+  onCloseDirtyTab?: (title: string) => Promise<boolean>;
 
   constructor() {
     this.root = el("div", { class: "editor" });
@@ -283,6 +287,24 @@ export class SqlEditor {
   }
 
   closeTab(id: string) {
+    const i = this.tabs.findIndex((t) => t.id === id);
+    if (i < 0) return;
+    // Tab bertanda kotor tidak dibuang diam-diam: satu klik tombol silang dulu
+    // membuang kueri, dan persistTabs sesudahnya justru menyimpan daftar yang
+    // sudah tanpa tab itu.
+    if (this.tabs[i].dirty) {
+      const title = this.tabs[i].title;
+      const confirm = this.onCloseDirtyTab;
+      if (!confirm) return;
+      void confirm(title).then((ok) => {
+        if (ok) this.forceCloseTab(id);
+      });
+      return;
+    }
+    this.forceCloseTab(id);
+  }
+
+  private forceCloseTab(id: string) {
     const i = this.tabs.findIndex((t) => t.id === id);
     if (i < 0) return;
     this.tabs[i].view.destroy();

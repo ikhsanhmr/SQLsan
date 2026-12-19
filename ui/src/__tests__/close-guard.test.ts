@@ -43,6 +43,57 @@ describe("penjagaan tutup jendela", () => {
   });
 });
 
+describe("pekerjaan tidak hilang lewat jalur pembaruan", () => {
+  it("menyimpan tab sebelum memasang dan sebelum relaunch", () => {
+    const auto = readFileSync(resolve(__dirname, "../features/auto-update.ts"), "utf8");
+    const upd = readFileSync(resolve(__dirname, "../features/updater.ts"), "utf8");
+    // Urutannya penting: simpan dulu, baru akhiri proses.
+    expect(auto.indexOf("options.beforeInstall?.()")).toBeLessThan(auto.indexOf("await ready.install()"));
+    expect(upd.indexOf("hooks.beforeRelaunch?.()")).toBeLessThan(upd.indexOf("void relaunch()"));
+    expect(mainSrc).toContain("beforeInstall: () => persistTabs()");
+    expect(mainSrc).toContain("beforeRelaunch: () => persistTabs()");
+  });
+});
+
+describe("tutup tab kotor", () => {
+  beforeEach(() => {
+    document.body.innerHTML = "";
+  });
+
+  it("tab kotor meminta konfirmasi, tab bersih tidak", async () => {
+    const ed = new SqlEditor();
+    const tab = ed.addTab("Query 1", "SELECT 1");
+    let asked: string[] = [];
+    ed.onCloseDirtyTab = async (title) => {
+      asked.push(title);
+      return false;
+    };
+    // Tab bersih: langsung tertutup tanpa bertanya.
+    ed.closeTab(tab.id);
+    expect(asked).toEqual([]);
+    expect(ed.tabsList()).toHaveLength(0);
+
+    const dirtyTab = ed.addTab("Query 2", "SELECT 2");
+    ed.setSql("SELECT 2, 3");
+    ed.closeTab(dirtyTab.id);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(asked).toEqual(["Query 2"]);
+    // Cancel: tab dan isinya masih ada.
+    expect(ed.tabsList()).toHaveLength(1);
+    expect(ed.tabsList()[0].view.state.doc.toString()).toContain("SELECT 2, 3");
+  });
+
+  it("menyetujui penutupan benar-benar menutup tab", async () => {
+    const ed = new SqlEditor();
+    const tab = ed.addTab("Query 1", "SELECT 1");
+    ed.setSql("SELECT 9");
+    ed.onCloseDirtyTab = async () => true;
+    ed.closeTab(tab.id);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(ed.tabsList()).toHaveLength(0);
+  });
+});
+
 describe("jalan keluar Tab dari editor", () => {
   beforeEach(() => {
     document.body.innerHTML = "";

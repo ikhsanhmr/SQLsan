@@ -49,7 +49,14 @@ export function explainUpdateFailure(raw: string): string {
   return "The update could not be fetched. Try again; the raw message is in the update log.";
 }
 
-export function createUpdaterControl(updater: AutoUpdater): UpdaterControl {
+export function createUpdaterControl(
+  updater: AutoUpdater,
+  hooks: {
+    /** Dipanggil sebelum relaunch: relaunch juga mengakhiri proses tanpa
+     *  beforeunload. */
+    beforeRelaunch?: () => void;
+  } = {},
+): UpdaterControl {
   const wrap = el("div", { class: "upd-wrap" });
   const btn = el("button", { class: "upd-btn", title: "Check for updates" });
   btn.innerHTML = ICON;
@@ -155,7 +162,16 @@ export function createUpdaterControl(updater: AutoUpdater): UpdaterControl {
       // ulang sendiri.
       status.textContent = "Update installed.";
       detail.textContent = "Restart SQLsan to finish.";
-      setActions([{ label: "Restart", primary: true, onClick: () => void relaunch() }]);
+      setActions([
+        {
+          label: "Restart",
+          primary: true,
+          onClick: () => {
+            hooks.beforeRelaunch?.();
+            void relaunch();
+          },
+        },
+      ]);
       return;
     }
     if (outcome.reason === "busy") {

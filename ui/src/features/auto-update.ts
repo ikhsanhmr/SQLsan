@@ -86,6 +86,10 @@ export function createAutoUpdater(options: {
   /** Catat kegagalan agar bisa diperiksa kemudian (berkas log di folder data).
    *  Tanpa ini, kegagalan hanya masuk console dan hilang saat jendela ditutup. */
   logFailure?: (message: string) => void;
+  /** Dipanggil tepat sebelum pemasangan dimulai. Pemasangan menutup proses
+   *  (std::process::exit), jadi beforeunload tidak jalan dan pekerjaan yang
+   *  belum disimpan harus disimpan di sini. */
+  beforeInstall?: () => void;
 }): AutoUpdater {
   const logFailure = (message: string): void => {
     if (options.logFailure) options.logFailure(message);
@@ -185,6 +189,9 @@ export function createAutoUpdater(options: {
       return { ok: false, reason: "busy" };
     }
     try {
+      // Simpan dulu, baru akhiri proses: pemasangan tidak memberi kesempatan
+      // beforeunload berjalan.
+      options.beforeInstall?.();
       await ready.install();
       return { ok: true };
     } catch (error) {
