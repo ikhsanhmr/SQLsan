@@ -434,6 +434,9 @@ const grid = new ResultGrid({
   // mematikannya sendiri, dan jalur batal pernah lupa.
   onRowsChange: (count) => {
     exportBtn.disabled = count === 0 || queryRunning || connecting;
+    const showPager = count > 0;
+    fromNumLabel.style.display = showPager ? "" : "none";
+    rowsNumLabel.style.display = showPager ? "" : "none";
   },
   onPage: (p) => void runCurrent(false, p),
   getEditable: () => !state.readOnly && state.editAllowed,
@@ -590,6 +593,17 @@ whereButtonEl = whereButton;
 whereButton.disabled = true;
 
 const rtNoteGroup = el("div", { class: "rt-group rt-note" });
+// Kontrol halaman (From/Rows). Tampil hanya kalau grid punya baris: keadaan 0
+// baris, galat, batal, dan tanpa koneksi tidak punya halaman yang bisa diatur,
+// dan angka "1 / 200" di sana hanya menyesatkan.
+const fromNumLabel = el("label", { class: "rt-num", title: "First row of the page" }, [
+  el("span", { text: "From" }),
+  firstRow,
+]);
+const rowsNumLabel = el("label", { class: "rt-num", title: "Rows per page" }, [
+  el("span", { text: "Rows" }),
+  rowLimit,
+]);
 const resultToolbar = el("div", { class: "result-toolbar" }, [
   el("div", { class: "rt-group" }, [
     tbBtn("refresh", "Run the query again", () => runCurrent(true), "Run again"),
@@ -603,8 +617,8 @@ const resultToolbar = el("div", { class: "result-toolbar" }, [
   el("div", { class: "rt-group rt-end" }, [
     readOnlyCombo,
     limitRowsToggle,
-    el("label", { class: "rt-num", title: "First row of the page" }, [el("span", { text: "From" }), firstRow]),
-    el("label", { class: "rt-num", title: "Rows per page" }, [el("span", { text: "Rows" }), rowLimit]),
+    fromNumLabel,
+    rowsNumLabel,
     tbBtn("explain", "EXPLAIN & profiler", () => void toolsMod().then((m) => m.explainDialog(editor.activeSql()))),
     tbBtn("sync", "Sync the data of this table", () =>
       state.currentTable
