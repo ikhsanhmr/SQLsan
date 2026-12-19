@@ -3001,67 +3001,6 @@ async fn mysql8_into_outfile_tanpa_limit() {
 #[tokio::test]
 async fn mariadb_into_outfile_tanpa_limit() {
     into_outfile_tanpa_limit("SQLSAN_TEST_MARIADB", "out_ma").await;
-
-/// User: buat, beri hak, cabut hak, lalu hapus. Setiap langkah memakai SQL yang
-/// sama dengan yang ditampilkan ke pengguna.
-#[tokio::test]
-async fn mysql_buat_beri_hak_cabut_hak_dan_hapus_user() {
-    let Some(c) = setup("SQLSAN_TEST_MYSQL", "usr").await else {
-        return;
-    };
-    let user = format!(
-        "sqlsan_uji_{}",
-        c.db.replace(|ch: char| !ch.is_ascii_alphanumeric(), "")
-    );
-    let host = "127.0.0.1";
-    // Bersihkan sisa dari jalan sebelumnya, lalu buat user baru.
-    let _ = c.s.exec_admin(&admin::drop_user_sql(&user, host)).await;
-    admin::create_user(&c.s, &user, host, "Rahasia-Uji-1!", None)
-        .await
-        .expect("CREATE USER harus berhasil");
-
-    let sql = admin::privilege_sql(
-        &user,
-        host,
-        admin::PrivilegeScope::Database(&c.db),
-        &["SELECT".to_string()],
-        &[],
-    )
-    .unwrap();
-    admin::apply_privileges(&c.s, &sql, true)
-        .await
-        .expect("GRANT harus berhasil");
-    let grants = admin::grants(&c.s, &user, host).await.unwrap().join("\n");
-    assert!(grants.contains("SELECT"), "grants setelah GRANT: {grants}");
-
-    let sql = admin::privilege_sql(
-        &user,
-        host,
-        admin::PrivilegeScope::Database(&c.db),
-        &[],
-        &["SELECT".to_string()],
-    )
-    .unwrap();
-    admin::apply_privileges(&c.s, &sql, true)
-        .await
-        .expect("REVOKE harus berhasil");
-    let grants = admin::grants(&c.s, &user, host).await.unwrap().join("\n");
-    assert!(
-        !grants.contains(&format!("ON `{}`.* TO", c.db)),
-        "hak pada database ini harus sudah dicabut: {grants}"
-    );
-
-    admin::drop_user(&c.s, &user, host, true)
-        .await
-        .expect("DROP USER harus berhasil");
-    let users = admin::list_users(&c.s).await.unwrap();
-    assert!(
-        !users.iter().any(|u| u.user == user && u.host == host),
-        "user harus sudah tidak ada"
-    );
-    c.s.close().await;
-}
-
 }
 
 /// P2-8: dump yang memuat tanggal nol harus bisa dipulihkan, dan berkasnya
@@ -3323,4 +3262,64 @@ async fn silang_dump_mariadb_dipulihkan_ke_mysql8() {
     );
     sumber.s.close().await;
     tujuan.s.close().await;
+}
+
+/// User: buat, beri hak, cabut hak, lalu hapus. Setiap langkah memakai SQL yang
+/// sama dengan yang ditampilkan ke pengguna.
+#[tokio::test]
+async fn mysql_buat_beri_hak_cabut_hak_dan_hapus_user() {
+    let Some(c) = setup("SQLSAN_TEST_MYSQL", "usr").await else {
+        return;
+    };
+    let user = format!(
+        "sqlsan_uji_{}",
+        c.db.replace(|ch: char| !ch.is_ascii_alphanumeric(), "")
+    );
+    let host = "127.0.0.1";
+    // Bersihkan sisa dari jalan sebelumnya, lalu buat user baru.
+    let _ = c.s.exec_admin(&admin::drop_user_sql(&user, host)).await;
+    admin::create_user(&c.s, &user, host, "Rahasia-Uji-1!", None)
+        .await
+        .expect("CREATE USER harus berhasil");
+
+    let sql = admin::privilege_sql(
+        &user,
+        host,
+        admin::PrivilegeScope::Database(&c.db),
+        &["SELECT".to_string()],
+        &[],
+    )
+    .unwrap();
+    admin::apply_privileges(&c.s, &sql, true)
+        .await
+        .expect("GRANT harus berhasil");
+    let grants = admin::grants(&c.s, &user, host).await.unwrap().join("\n");
+    assert!(grants.contains("SELECT"), "grants setelah GRANT: {grants}");
+
+    let sql = admin::privilege_sql(
+        &user,
+        host,
+        admin::PrivilegeScope::Database(&c.db),
+        &[],
+        &["SELECT".to_string()],
+    )
+    .unwrap();
+    admin::apply_privileges(&c.s, &sql, true)
+        .await
+        .expect("REVOKE harus berhasil");
+    let grants = admin::grants(&c.s, &user, host).await.unwrap().join("\n");
+    assert!(
+        !grants.contains(&format!("ON `{}`.* TO", c.db)),
+        "hak pada database ini harus sudah dicabut: {grants}"
+    );
+
+    admin::drop_user(&c.s, &user, host, true)
+        .await
+        .expect("DROP USER harus berhasil");
+    let users = admin::list_users(&c.s).await.unwrap();
+    assert!(
+        !users.iter().any(|u| u.user == user && u.host == host),
+        "user harus sudah tidak ada"
+    );
+    c.s.close().await;
 }
