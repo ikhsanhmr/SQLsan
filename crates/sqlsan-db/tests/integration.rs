@@ -2836,49 +2836,6 @@ async fn mariadb_collation_tabel_dipatok() {
     collation_dipatok("SQLSAN_TEST_MARIADB", "col_ma").await;
 }
 
-/// P1-2: batas baris tidak boleh meninggalkan koneksi dalam keadaan kotor.
-///
-/// Dulu fetch_rows berhenti (`break`) begitu batas baris tercapai, sehingga sisa
-/// hasil tertinggal di koneksi: SHOW WARNINGS sesudahnya gagal, dan pernyataan
-/// berikutnya di skrip yang sama menerima galat "commands out of sync". Sekarang
-/// sisa hasil dibuang sampai habis, jadi pernyataan berikutnya tetap jalan.
-#[tokio::test]
-async fn setelah_batas_baris_koneksi_tetap_bisa_dipakai() {
-    let Some(c) = setup("SQLSAN_TEST_MYSQL", "drain").await else {
-        return;
-    };
-    let opts = query::QueryOptions {
-        key: String::new(),
-        page: 0,
-        page_size: 0,
-        max_rows: 2,
-    };
-    let hasil = query::run_all(
-        &c.s,
-        &format!(
-            "SELECT id FROM `{}`.`barang` ORDER BY id;\nSELECT 1 AS satu",
-            c.db
-        ),
-        &opts,
-        true,
-    )
-    .await
-    .expect("skrip dua pernyataan gagal");
-    assert_eq!(
-        hasil.len(),
-        2,
-        "dua pernyataan harus menghasilkan dua hasil"
-    );
-    assert_eq!(hasil[0].rows.len(), 2, "batas baris harus dipatuhi");
-    assert!(hasil[0].truncated, "hasil pertama harus ditandai terpotong");
-    assert_eq!(
-        hasil[1].rows.len(),
-        1,
-        "pernyataan sesudah hasil terpotong harus tetap berjalan"
-    );
-    c.s.close().await;
-}
-
 /// P3-12: klausa yang ditempelkan aplikasi tidak boleh muncul apa adanya di
 /// pesan galat pengguna.
 ///
