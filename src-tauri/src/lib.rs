@@ -543,6 +543,17 @@ async fn app_save_ssh_password(id: String, password: String) -> CmdResult<()> {
     credential::save_ssh(&id, &password)
 }
 
+/// Hapus kata sandi SSH yang tersimpan untuk satu koneksi.
+///
+/// Menyimpan rahasia tanpa jalan menghapusnya adalah cacat: pengguna yang
+/// berpindah dari kata sandi ke kunci privat harus bisa membersihkan yang lama.
+/// Menghapus kunci yang tidak ada bukan galat - hasilnya sama saja, tidak ada
+/// kata sandi tersimpan.
+#[tauri::command]
+async fn app_delete_ssh_password(id: String) -> CmdResult<()> {
+    credential::delete_ssh(&id)
+}
+
 #[tauri::command]
 async fn app_connect(state: State<'_, Arc<AppState>>, id: String) -> CmdResult<ConnectResult> {
     let cfg = state
@@ -2175,6 +2186,7 @@ pub fn run(startup: Option<cli::StartupArgs>) {
             app_test_connection,
             app_connect,
             app_save_ssh_password,
+            app_delete_ssh_password,
             app_disconnect,
             app_session_info,
             app_info,

@@ -220,4 +220,50 @@ mod tests {
              Ini galat E0609 saat crate dikompilasi."
         );
     }
+
+    #[test]
+    fn setiap_fungsi_modul_credential_dipakai() {
+        // src-tauri adalah crate binari: `pub fn` yang tidak dipakai akan
+        // ditolak clippy -D warnings (dead_code). Uji ini menyebut semuanya
+        // sekaligus, supaya tidak ditemukan satu per satu di putaran CI.
+        let src = baca_lib();
+        let mut fungsi = BTreeSet::new();
+        for cfg in ["#[cfg(windows)]", "#[cfg(not(windows))]"] {
+            if let Some(b) = blok(&src, cfg, "credential") {
+                fungsi.extend(fungsi_pub(b));
+            }
+        }
+        assert!(!fungsi.is_empty(), "modul credential tidak ditemukan");
+        // Buang blok modul dari teks, lalu cari pemakaiannya di sisa berkas.
+        let mut luar = String::new();
+        let mut sisa = src.as_str();
+        while let Some(pos) = sisa.find("#[cfg(") {
+            let ekor = &sisa[pos..];
+            let Some(akhir) = ekor.find("mod ") else {
+                break;
+            };
+            let nama: String = ekor[akhir + 4..]
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || *c == '_')
+                .collect();
+            let tutup = ekor.find("\n}\n").unwrap_or(ekor.len());
+            luar.push_str(&sisa[..pos]);
+            if nama == "credential" {
+                sisa = &ekor[tutup..];
+            } else {
+                luar.push_str(&ekor[..tutup]);
+                sisa = &ekor[tutup..];
+            }
+        }
+        luar.push_str(sisa);
+        let tidak_dipakai: Vec<&String> = fungsi
+            .iter()
+            .filter(|f| !luar.contains(&format!("credential::{f}(")))
+            .collect();
+        assert!(
+            tidak_dipakai.is_empty(),
+            "fungsi modul credential tidak dipakai di luar modulnya: {tidak_dipakai:?}. \
+             Di crate binari ini berarti dead_code dan clippy -D warnings akan gagal."
+        );
+    }
 }

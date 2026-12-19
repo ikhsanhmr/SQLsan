@@ -1,6 +1,6 @@
 // Manajer koneksi: simpan, tes, edit, hapus. Password masuk Windows Credential Manager.
 import { api, type ConnectionConfig, type SslMode } from "../api";
-import { describeError, el, errorModal, modal, toast } from "../dialogs";
+import { confirmDialog, describeError, el, errorModal, modal, toast } from "../dialogs";
 
 /// Catatan perbaikan pengaturan yang lahir saat memuat connections.json.
 /// Ditampilkan sebagai satu baris peringatan di dialog, bukan dialog modal:
@@ -142,6 +142,29 @@ export function connectionDialog(
   const sshPasswordF = field("SSH password", sshPassword);
   const sshRemoteHostF = field("Database host as seen from SSH", input(cfg.ssh?.remote_host ?? "127.0.0.1", "text", "Database host via SSH"));
   const sshRemotePortF = field("Database port as seen from SSH", input(String(cfg.ssh?.remote_port ?? 3306), "number", "Database port via SSH"));
+  // Tombol hapus kata sandi tersimpan. Dialog tidak bisa membaca apakah ada
+  // kata sandi tanpa membacanya (dan membaca rahasia hanya untuk menampilkan
+  // tombol bukan alasan yang cukup), jadi tombolnya selalu ada untuk koneksi
+  // yang sudah tersimpan; menghapus kunci yang tidak ada tidak melakukan apa-apa.
+  const hapusSsh = el("button", { type: "button", text: "Remove saved password" });
+  hapusSsh.onclick = async () => {
+    const id = cfg.id;
+    if (!id) return;
+    const setuju = await confirmDialog(
+      "Remove saved password",
+      "The SSH password saved for this connection will be removed. The connection itself, including its SSH settings, is not changed.",
+      true,
+      "Remove password",
+    );
+    if (!setuju) return;
+    try {
+      await api.deleteSshPassword(id);
+      toast("Saved SSH password removed.");
+    } catch (e) {
+      errorModal("Could not remove the saved SSH password", describeError(e));
+    }
+  };
+
   const sshBox = el("fieldset", { class: "sub" }, [
     el("legend", { text: "SSH tunnel" }),
     sshHostF.wrap,
@@ -150,6 +173,7 @@ export function connectionDialog(
     sshAuthF.wrap,
     sshKeyF.wrap,
     sshPasswordF.wrap,
+    hapusSsh,
     sshRemoteHostF.wrap,
     sshRemotePortF.wrap,
     el("p", {
@@ -162,6 +186,9 @@ export function connectionDialog(
     const pakaiPassword = sshAuth.value === "password";
     sshKeyF.wrap.style.display = pakaiPassword ? "none" : "";
     sshPasswordF.wrap.style.display = pakaiPassword ? "" : "none";
+    // Hanya berguna kalau koneksinya sudah tersimpan (punya id) dan memakai
+    // mode kata sandi.
+    hapusSsh.style.display = pakaiPassword && cfg.id ? "" : "none";
   };
   sshAuth.onchange = syncSsh;
   sshEnable.onchange = syncSsh;

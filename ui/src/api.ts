@@ -411,6 +411,8 @@ export const api = {
   /// Password SSH disimpan di Credential Manager, terpisah dari password database.
   saveSshPassword: (id: string, password: string) =>
     call<void>("app_save_ssh_password", { id, password }),
+  /// Hapus kata sandi SSH tersimpan. Kunci yang tidak ada bukan galat.
+  deleteSshPassword: (id: string) => call<void>("app_delete_ssh_password", { id }),
 
   // klasifikasi guard (satu sumber aturan dengan backend)
   classify: (sql: string) =>
