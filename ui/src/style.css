@@ -736,6 +736,12 @@ table.preview td.num { color: var(--muted); text-align: right; }
 .erd-title { font: 600 var(--fs-120) "Segoe UI", sans-serif; fill: var(--erd-title); }
 .erd-col { font: var(--fs-110) var(--mono); fill: var(--titlebar-text); }
 .erd-edge { stroke: var(--erd-stroke); stroke-width: 1.4; }
+.erd-arrow { fill: var(--erd-stroke); }
+.erd-edge-label {
+  font: var(--fs-105) var(--mono); fill: var(--muted);
+  /* Halo sewarna latar: label tetap terbaca kalau garis relasi lewat di bawahnya. */
+  paint-order: stroke; stroke: var(--surface); stroke-width: 3px; stroke-linejoin: round;
+}
 
 /* kontrol update di kanan titlebar */
 .upd-wrap { position: relative; display: flex; align-items: center; }

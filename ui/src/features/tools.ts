@@ -2,7 +2,8 @@
 import { applyPickedFolder } from "../backup-folder";
 import { api, type BackupJob, type DatabaseInfo, type QuerySpec, type SchemaDiff } from "../api";
 import { confirmDialog, describeError, el, errorModal, modal, toast } from "../dialogs";
-import { buildErd, destructiveSql, erdSize, needsConfirmation } from "../lib";
+import { destructiveSql, needsConfirmation } from "../lib";
+import { erdSvgText, layoutErd, renderErdSvg } from "../erd";
 import { buildSpec, type BuilderFilterRow, type BuilderJoinRow, type BuilderOrderRow } from "./builder-spec";
 
 export async function explainDialog(sql: string) {
@@ -238,54 +239,46 @@ export function builderDialog(databases: DatabaseInfo[], db: string, onSql: (sql
 export async function erdDialog(db: string) {
   try {
     const { tables, fks } = await api.erd(db);
-    const { nodes, edges } = buildErd(tables, fks);
-    const size = erdSize(nodes);
-    const ns = "http://www.w3.org/2000/svg";
-    const svg = document.createElementNS(ns, "svg");
-    svg.setAttribute("width", String(size.width));
-    svg.setAttribute("height", String(size.height));
-    svg.setAttribute("class", "erd");
-    const pos = new Map(nodes.map((n) => [n.name, n]));
-    for (const e of edges) {
-      const a = pos.get(e.from);
-      const b = pos.get(e.to);
-      if (!a || !b) continue;
-      const line = document.createElementNS(ns, "line");
-      line.setAttribute("x1", String(a.x + 100));
-      line.setAttribute("y1", String(a.y + 30));
-      line.setAttribute("x2", String(b.x + 100));
-      line.setAttribute("y2", String(b.y + 30));
-      line.setAttribute("class", "erd-edge");
-      svg.append(line);
-    }
-    for (const n of nodes) {
-      const g = document.createElementNS(ns, "g");
-      const rect = document.createElementNS(ns, "rect");
-      rect.setAttribute("x", String(n.x));
-      rect.setAttribute("y", String(n.y));
-      rect.setAttribute("width", "200");
-      rect.setAttribute("height", String(40 + Math.min(6, n.columns.length) * 16));
-      rect.setAttribute("rx", "6");
-      rect.setAttribute("class", "erd-node");
-      const title = document.createElementNS(ns, "text");
-      title.setAttribute("x", String(n.x + 10));
-      title.setAttribute("y", String(n.y + 20));
-      title.setAttribute("class", "erd-title");
-      title.textContent = n.name;
-      g.append(rect, title);
-      n.columns.slice(0, 6).forEach((c, i) => {
-        const t = document.createElementNS(ns, "text");
-        t.setAttribute("x", String(n.x + 10));
-        t.setAttribute("y", String(n.y + 40 + i * 16));
-        t.setAttribute("class", "erd-col");
-        t.textContent = c;
-        g.append(t);
-      });
-      svg.append(g);
-    }
+    const { nodes, edges, external } = layoutErd(tables, fks);
+    const svg = renderErdSvg(nodes, edges);
     const wrap = el("div", { class: "erd-wrap" });
     wrap.append(svg);
-    modal({ title: `ER diagram · ${db} (${nodes.length} tables, ${edges.length} relations)`, body: wrap, wide: true });
+    const body = el("div", {}, [wrap]);
+    if (external.length) {
+      // Relasi ke tabel di database lain tidak bisa digambar karena tabelnya
+      // tidak ada di kanvas; menyembunyikannya membuat diagram tampak lengkap
+      // padahal tidak. Jadi disebutkan, lengkap dengan namanya.
+      const names = [...new Set(external.map((e) => e.to))].sort();
+      body.prepend(
+        el("p", {
+          class: "hint",
+          text: `${external.length} relation(s) point outside this database: ${names.join(", ")}. They are listed here but not drawn.`,
+        }),
+      );
+    }
+    modal({
+      title: `ER diagram · ${db} (${nodes.length} tables, ${edges.length} relations)`,
+      body,
+      wide: true,
+      buttons: [
+        { label: "Close" },
+        {
+          label: "Save SVG",
+          primary: true,
+          onClick: async () => {
+            try {
+              const path = await api.pickSavePath("Save diagram as SVG", `${db}-erd.svg`);
+              if (!path) return false;
+              const bytes = await api.writeTextFile(path, erdSvgText(svg));
+              toast(`Diagram saved (${bytes} bytes).`);
+            } catch (e) {
+              errorModal("Failed to save the diagram", e);
+            }
+            return false;
+          },
+        },
+      ],
+    });
   } catch (e) {
     errorModal("Failed to build diagram", e);
   }
