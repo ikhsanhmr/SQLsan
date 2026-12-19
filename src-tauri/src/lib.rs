@@ -931,6 +931,66 @@ async fn db_classify_sql(sql: String) -> CmdResult<sqlsan_db::guard::SafetyVerdi
 
 // ---------------------------------------------------------------- ekspor
 
+/// Daftar hak akses yang boleh dipilih. Dikirim backend supaya UI tidak punya
+/// salinan daftar sendiri yang bisa menyimpang.
+#[tauri::command]
+fn db_privileges() -> Vec<String> {
+    sqlsan_db::admin::PRIVILEGES.iter().map(|p| p.to_string()).collect()
+}
+
+/// SQL untuk menghapus user, ditampilkan lebih dulu kepada pengguna.
+#[tauri::command]
+fn db_drop_user_preview(user: String, host: String) -> String {
+    sqlsan_db::admin::drop_user_sql(&user, &host)
+}
+
+/// Hapus user SETELAH pengguna melihat SQL-nya.
+#[tauri::command]
+async fn db_drop_user(
+    state: State<'_, Arc<AppState>>,
+    user: String,
+    host: String,
+    confirmed: bool,
+) -> CmdResult<()> {
+    state
+        .with_session(move |s| async move {
+            let s = s.as_ref();
+            sqlsan_db::admin::drop_user(s, &user, &host, confirmed)
+                .await
+                .map_err(err)
+        })
+        .await
+}
+
+/// SQL GRANT/REVOKE untuk ditampilkan sebelum dijalankan.
+#[tauri::command]
+fn db_privilege_preview(
+    user: String,
+    host: String,
+    database: String,
+    grant: Vec<String>,
+    revoke: Vec<String>,
+) -> CmdResult<String> {
+    sqlsan_db::admin::privilege_sql(&user, &host, &database, &grant, &revoke).map_err(err)
+}
+
+/// Jalankan perubahan hak akses setelah pengguna melihat SQL-nya.
+#[tauri::command]
+async fn db_apply_privileges(
+    state: State<'_, Arc<AppState>>,
+    sql: String,
+    confirmed: bool,
+) -> CmdResult<()> {
+    state
+        .with_session(move |s| async move {
+            let s = s.as_ref();
+            sqlsan_db::admin::apply_privileges(s, &sql, confirmed)
+                .await
+                .map_err(err)
+        })
+        .await
+}
+
 #[tauri::command]
 async fn db_export(
     state: State<'_, Arc<AppState>>,
@@ -1991,6 +2051,11 @@ pub fn run(startup: Option<cli::StartupArgs>) {
             db_apply_batch,
             db_preview_create_user,
             db_create_user,
+            db_privileges,
+            db_drop_user_preview,
+            db_drop_user,
+            db_privilege_preview,
+            db_apply_privileges,
             db_export,
             db_load_design,
             db_create_table,

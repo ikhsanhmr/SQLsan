@@ -63,6 +63,105 @@ pub async fn grants(session: &Session, user: &str, host: &str) -> DbResult<Vec<S
         .collect())
 }
 
+/// Hak akses yang boleh diberikan lewat dialog. Daftar tertutup: nama hak
+/// disisipkan ke SQL, jadi teks bebas dari UI tidak boleh masuk ke sini.
+pub const PRIVILEGES: &[&str] = &[
+    "SELECT",
+    "INSERT",
+    "UPDATE",
+    "DELETE",
+    "CREATE",
+    "DROP",
+    "ALTER",
+    "INDEX",
+    "REFERENCES",
+    "CREATE TEMPORARY TABLES",
+    "LOCK TABLES",
+    "EXECUTE",
+    "CREATE VIEW",
+    "SHOW VIEW",
+    "TRIGGER",
+    "EVENT",
+];
+
+/// SQL untuk menghapus user. Pratinjaunya SQL yang sama, jadi pengguna melihat
+/// persis apa yang akan dijalankan.
+pub fn drop_user_sql(user: &str, host: &str) -> String {
+    format!("DROP USER {}@{};", quote_string(user), quote_string(host))
+}
+
+/// SQL untuk mengubah hak akses satu user pada satu database.
+///
+/// `grant` dan `revoke` berisi nama hak dari PRIVILEGES; nama lain ditolak,
+/// karena nama hak masuk ke SQL apa adanya.
+pub fn privilege_sql(
+    user: &str,
+    host: &str,
+    database: &str,
+    grant: &[String],
+    revoke: &[String],
+) -> DbResult<String> {
+    let bersih = |daftar: &[String]| -> DbResult<Vec<String>> {
+        let mut out = Vec::new();
+        for p in daftar {
+            let p = p.trim().to_ascii_uppercase();
+            if p.is_empty() {
+                continue;
+            }
+            if !PRIVILEGES.iter().any(|x| *x == p) {
+                return Err(DbError::Msg(format!(
+                    "unknown privilege \"{p}\": choose one of {}",
+                    PRIVILEGES.join(", ")
+                )));
+            }
+            if !out.contains(&p) {
+                out.push(p);
+            }
+        }
+        Ok(out)
+    };
+    let beri = bersih(grant)?;
+    let cabut = bersih(revoke)?;
+    if beri.is_empty() && cabut.is_empty() {
+        return Err(DbError::Msg("no privilege change was chosen".into()));
+    }
+    let db = crate::sqltext::quote_ident(database);
+    let siapa = format!("{}@{}", quote_string(user), quote_string(host));
+    let mut lines = Vec::new();
+    if !beri.is_empty() {
+        lines.push(format!(
+            "GRANT {} ON {}.* TO {};",
+            beri.join(", "),
+            db,
+            siapa
+        ));
+    }
+    if !cabut.is_empty() {
+        lines.push(format!(
+            "REVOKE {} ON {}.* FROM {};",
+            cabut.join(", "),
+            db,
+            siapa
+        ));
+    }
+    Ok(lines.join("\n"))
+}
+
+/// Jalankan perubahan hak akses SETELAH pengguna melihat SQL-nya.
+pub async fn apply_privileges(session: &Session, sql: &str, confirmed: bool) -> DbResult<()> {
+    crate::guard::enforce_read_only(&session.cfg, sql)?;
+    crate::guard::enforce_confirmation(sql, confirmed)?;
+    for stmt in crate::sqltext::split_statements(sql) {
+        session.exec_admin(&stmt).await?;
+    }
+    Ok(())
+}
+
+/// Hapus user SETELAH pengguna melihat SQL-nya.
+pub async fn drop_user(session: &Session, user: &str, host: &str, confirmed: bool) -> DbResult<()> {
+    apply_privileges(session, &drop_user_sql(user, host), confirmed).await
+}
+
 /// SQL untuk membuat user. Password tidak pernah ditulis ke log.
 /// Buat user lewat jalur resmi: SQL disusun backend (quote_string), bukan UI.
 pub async fn create_user(
@@ -246,6 +345,51 @@ mod tests {
         let s = create_user_sql("budi", "%", "pa'ss", Some("toko"));
         assert!(s.contains("CREATE USER 'budi'@'%' IDENTIFIED BY 'pa''ss';"));
         assert!(s.contains("GRANT SELECT, INSERT, UPDATE, DELETE ON `toko`.* TO 'budi'@'%';"));
+    }
+
+    #[test]
+    fn hapus_user_memakai_sql_yang_sama_dengan_pratinjau() {
+        assert_eq!(
+            drop_user_sql("budi", "localhost"),
+            "DROP USER 'budi'@'localhost';"
+        );
+        // Nama dengan tanda kutip di-escape, bukan disisipkan mentah.
+        // Pengutipan memakai bentuk SQL standar: tanda kutip digandakan.
+        let sql = drop_user_sql("bu'di", "%");
+        assert_eq!(sql, "DROP USER 'bu''di'@'%';");
+    }
+
+    #[test]
+    fn hak_akses_disusun_dari_daftar_tertutup() {
+        let sql = privilege_sql(
+            "budi",
+            "localhost",
+            "toko",
+            &["select".to_string(), "INSERT".to_string()],
+            &["DELETE".to_string()],
+        )
+        .unwrap();
+        assert!(
+            sql.contains("GRANT SELECT, INSERT ON `toko`.* TO 'budi'@'localhost';"),
+            "SQL: {sql}"
+        );
+        assert!(
+            sql.contains("REVOKE DELETE ON `toko`.* FROM 'budi'@'localhost';"),
+            "SQL: {sql}"
+        );
+
+        // Nama hak di luar daftar ditolak: nama itu masuk ke SQL apa adanya.
+        assert!(privilege_sql(
+            "budi",
+            "localhost",
+            "toko",
+            &["ALL PRIVILEGES; DROP".to_string()],
+            &[]
+        )
+        .is_err());
+
+        // Tidak ada perubahan bukan perintah kosong yang diam-diam dijalankan.
+        assert!(privilege_sql("budi", "localhost", "toko", &[], &[]).is_err());
     }
 
     #[test]
