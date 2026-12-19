@@ -373,6 +373,102 @@ fn row_hash(row: &[Cell]) -> String {
     hex::encode(&h.finalize()[..16])
 }
 
+/// Kumpulan pernyataan sinkronisasi untuk satu tabel, sebelum diputuskan mana
+/// yang boleh masuk script.
+struct StatementSet {
+    inserts: Vec<String>,
+    updates: Vec<String>,
+    deletes: Vec<String>,
+}
+
+/// Sisi-sisi yang dibandingkan: nama kolom, kolom kunci, dan baris kedua sisi.
+struct SyncRows<'a> {
+    col_names: &'a [String],
+    keys: &'a [String],
+    key_positions: &'a [(String, usize)],
+    src: &'a std::collections::BTreeMap<String, (Vec<Cell>, String)>,
+    dst: &'a std::collections::BTreeMap<String, (Vec<Cell>, String)>,
+}
+
+/// Bangun pernyataan sinkronisasi. Setiap DELETE hanya dibuat untuk kunci yang
+/// barisnya benar-benar terbaca di target (`dst`), dan setiap INSERT hanya untuk
+/// kunci yang barisnya benar-benar terbaca di sumber (`src`): kunci yang hanya
+/// muncul di daftar selisih tidak cukup alasan untuk menyentuh baris apa pun.
+fn statement_sync(
+    table: &str,
+    dst_db: &str,
+    rows: &SyncRows<'_>,
+    only_src: &[String],
+    different: &[String],
+    only_dst: &[String],
+) -> StatementSet {
+    let col_list = rows
+        .col_names
+        .iter()
+        .map(|c| quote_ident(c))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut inserts: Vec<String> = Vec::new();
+    let mut updates: Vec<String> = Vec::new();
+    let mut deletes: Vec<String> = Vec::new();
+    for k in only_src {
+        if let Some((row, _)) = rows.src.get(k) {
+            let vals = row
+                .iter()
+                .map(|c| c.to_sql_literal())
+                .collect::<Vec<_>>()
+                .join(", ");
+            inserts.push(format!(
+                "INSERT INTO {} ({}) VALUES ({});",
+                qualify(dst_db, table),
+                col_list,
+                vals
+            ));
+        }
+    }
+    for k in different {
+        if let Some((row, _)) = rows.src.get(k) {
+            let sets = update_sets(rows.col_names, rows.keys, row);
+            let wh = rows
+                .key_positions
+                .iter()
+                .map(|(name, i)| format!("{} = {}", quote_ident(name), row[*i].to_sql_literal()))
+                .collect::<Vec<_>>()
+                .join(" AND ");
+            if !sets.is_empty() {
+                updates.push(format!(
+                    "UPDATE {} SET {} WHERE {};",
+                    qualify(dst_db, table),
+                    sets,
+                    wh
+                ));
+            }
+        }
+    }
+    let mut only_dst: Vec<String> = only_dst.to_vec();
+    only_dst.sort();
+    for k in &only_dst {
+        if let Some((row, _)) = rows.dst.get(k) {
+            let wh = rows
+                .key_positions
+                .iter()
+                .map(|(name, i)| format!("{} = {}", quote_ident(name), row[*i].to_sql_literal()))
+                .collect::<Vec<_>>()
+                .join(" AND ");
+            deletes.push(format!(
+                "DELETE FROM {} WHERE {};",
+                qualify(dst_db, table),
+                wh
+            ));
+        }
+    }
+    StatementSet {
+        inserts,
+        updates,
+        deletes,
+    }
+}
+
 /// Susun script akhir dari pernyataan yang sudah dikelompokkan.
 ///
 /// Bacaan yang terpotong membatalkan kesimpulan "baris ini tidak ada di sisi
@@ -487,7 +583,7 @@ pub async fn compare_data(
             _ => {}
         }
     }
-    let mut only_dst: Vec<String> = dst_map
+    let only_dst: Vec<String> = dst_map
         .keys()
         .filter(|k| !src_map.contains_key(*k))
         .cloned()
@@ -496,11 +592,6 @@ pub async fn compare_data(
         truncated = true;
     }
 
-    let col_list = col_names
-        .iter()
-        .map(|c| quote_ident(c))
-        .collect::<Vec<_>>()
-        .join(", ");
     let key_positions: Vec<(String, usize)> = keys
         .iter()
         .filter_map(|k| {
@@ -510,57 +601,18 @@ pub async fn compare_data(
                 .map(|i| (k.clone(), i))
         })
         .collect();
-    let mut inserts: Vec<String> = Vec::new();
-    let mut updates: Vec<String> = Vec::new();
-    let mut deletes: Vec<String> = Vec::new();
-    for k in &only_src {
-        if let Some((row, _)) = src_map.get(k) {
-            let vals = row
-                .iter()
-                .map(|c| c.to_sql_literal())
-                .collect::<Vec<_>>()
-                .join(", ");
-            inserts.push(format!(
-                "INSERT INTO {} ({}) VALUES ({});",
-                qualify(dst_db, table),
-                col_list,
-                vals
-            ));
-        }
-    }
-    for k in &different {
-        if let Some((row, _)) = src_map.get(k) {
-            let sets = update_sets(&col_names, &keys, row);
-            let wh = key_positions
-                .iter()
-                .map(|(name, i)| format!("{} = {}", quote_ident(name), row[*i].to_sql_literal()))
-                .collect::<Vec<_>>()
-                .join(" AND ");
-            if !sets.is_empty() {
-                updates.push(format!(
-                    "UPDATE {} SET {} WHERE {};",
-                    qualify(dst_db, table),
-                    sets,
-                    wh
-                ));
-            }
-        }
-    }
-    only_dst.sort();
-    for k in &only_dst {
-        if let Some((row, _)) = dst_map.get(k) {
-            let wh = key_positions
-                .iter()
-                .map(|(name, i)| format!("{} = {}", quote_ident(name), row[*i].to_sql_literal()))
-                .collect::<Vec<_>>()
-                .join(" AND ");
-            deletes.push(format!(
-                "DELETE FROM {} WHERE {};",
-                qualify(dst_db, table),
-                wh
-            ));
-        }
-    }
+    let rows = SyncRows {
+        col_names: &col_names,
+        keys: &keys,
+        key_positions: &key_positions,
+        src: &src_map,
+        dst: &dst_map,
+    };
+    let StatementSet {
+        inserts,
+        updates,
+        deletes,
+    } = statement_sync(table, dst_db, &rows, &only_src, &different, &only_dst);
     let script = susun_script(table, inserts, updates, deletes, a.truncated, b.truncated);
     Ok(DataDiff {
         table: table.to_string(),
@@ -577,6 +629,106 @@ pub async fn compare_data(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn baris(id: i64, nama: &str) -> (Vec<Cell>, String) {
+        (
+            vec![Cell::Int(id), Cell::Text(nama.to_string())],
+            format!("h{id}{nama}"),
+        )
+    }
+
+    fn peta(rows: Vec<(i64, &str)>) -> std::collections::BTreeMap<String, (Vec<Cell>, String)> {
+        rows.into_iter()
+            .map(|(id, nama)| (id.to_string(), baris(id, nama)))
+            .collect()
+    }
+
+    #[test]
+    fn statement_sync_never_deletes_a_key_it_did_not_read_in_target() {
+        let kolom = vec!["id".to_string(), "nama".to_string()];
+        let kunci = vec!["id".to_string()];
+        let posisi = vec![("id".to_string(), 0usize)];
+        let src = peta(vec![(1, "a")]);
+        let dst = peta(vec![(1, "a")]);
+        let rows = SyncRows {
+            col_names: &kolom,
+            keys: &kunci,
+            key_positions: &posisi,
+            src: &src,
+            dst: &dst,
+        };
+        let set = statement_sync("t", "tujuan", &rows, &[], &[], &["9".to_string()]);
+        assert!(set.deletes.is_empty(), "{:?}", set.deletes);
+    }
+
+    #[test]
+    fn statement_sync_deletes_only_keys_read_in_target_and_absent_in_source() {
+        let kolom = vec!["id".to_string(), "nama".to_string()];
+        let kunci = vec!["id".to_string()];
+        let posisi = vec![("id".to_string(), 0usize)];
+        let src = peta(vec![(1, "a")]);
+        let dst = peta(vec![(1, "a"), (2, "b")]);
+        let rows = SyncRows {
+            col_names: &kolom,
+            keys: &kunci,
+            key_positions: &posisi,
+            src: &src,
+            dst: &dst,
+        };
+        let set = statement_sync("t", "tujuan", &rows, &[], &[], &["2".to_string()]);
+        assert_eq!(set.deletes.len(), 1, "{:?}", set.deletes);
+        assert!(
+            set.deletes[0].contains("WHERE `id` = 2"),
+            "{:?}",
+            set.deletes
+        );
+    }
+
+    #[test]
+    fn statement_sync_never_inserts_a_key_it_did_not_read_in_source() {
+        let kolom = vec!["id".to_string(), "nama".to_string()];
+        let kunci = vec!["id".to_string()];
+        let posisi = vec![("id".to_string(), 0usize)];
+        let src = peta(vec![(1, "a")]);
+        let dst = peta(vec![(1, "a")]);
+        let rows = SyncRows {
+            col_names: &kolom,
+            keys: &kunci,
+            key_positions: &posisi,
+            src: &src,
+            dst: &dst,
+        };
+        let set = statement_sync("t", "tujuan", &rows, &["7".to_string()], &[], &[]);
+        assert!(set.inserts.is_empty(), "{:?}", set.inserts);
+    }
+
+    #[test]
+    fn data_script_keeps_deletes_when_source_read_stopped_exactly_at_the_limit() {
+        let script = susun_script(
+            "pesanan",
+            Vec::new(),
+            Vec::new(),
+            vec!["DELETE FROM `tujuan`.`pesanan` WHERE `id` = 3;".to_string()],
+            false,
+            false,
+        );
+        assert!(script.contains("DELETE FROM"), "{script}");
+        assert!(!script.contains("skipped"), "{script}");
+    }
+
+    #[test]
+    fn data_script_drops_deletes_when_source_read_went_one_row_past_the_limit() {
+        let script = susun_script(
+            "pesanan",
+            Vec::new(),
+            Vec::new(),
+            vec!["DELETE FROM `tujuan`.`pesanan` WHERE `id` = 20002;".to_string()],
+            true,
+            false,
+        );
+        assert!(!script.contains("DELETE FROM"), "{script}");
+        assert!(script.contains("1 DELETE skipped"), "{script}");
+    }
 
     #[test]
     fn data_script_drops_deletes_when_source_read_was_truncated() {
