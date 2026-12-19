@@ -86,6 +86,10 @@ export type UpdateCache = {
   fetch: () => Promise<{ version: string; bytes: number } | null>;
   cached: () => Promise<string | null>;
   install: () => Promise<void>;
+  /** Buang paket tersimpan. Wajib setelah pemasangan gagal: tanpa ini paket
+   *  yang rusak dibaca ulang pada percobaan berikutnya, dan pengguna tidak
+   *  punya jalan mengunduh ulang tanpa menutup aplikasi. */
+  discard?: () => Promise<void>;
 };
 
 export function createAutoUpdater(options: {
@@ -133,6 +137,19 @@ export function createAutoUpdater(options: {
     }
   };
 
+  // Paket tersimpan dibuang dan versinya dilupakan. Kegagalan membuang tidak
+  // boleh menutupi kegagalan aslinya, jadi hasilnya diabaikan.
+  const discardCache = async (): Promise<void> => {
+    cachedVersion = null;
+    if (!options.cache?.discard) return;
+    try {
+      await options.cache.discard();
+    } catch {
+      // Sudah tidak ada, atau backend tidak menjawab: percobaan berikutnya
+      // memeriksa ulang ke server.
+    }
+  };
+
   const download = async (): Promise<AutoUpdateSnapshot> => {
     if (working || pending !== null) {
       return snapshot;
@@ -161,6 +178,8 @@ export function createAutoUpdater(options: {
       } catch (error) {
         const message = String(error).slice(0, 200);
         logFailure(`update download failed: ${message}`);
+        // Paket tersimpan yang tidak bisa dibaca tidak boleh dipakai lagi.
+        await discardCache();
         return emit({ phase: "failed", error: message });
       } finally {
         working = false;
@@ -243,6 +262,9 @@ export function createAutoUpdater(options: {
       // tetap terisi dan setiap pemeriksaan berikutnya langsung kembali, jadi
       // tombol Check now tidak melakukan apa pun sampai aplikasi dibuka ulang.
       await releasePending();
+      // Paket yang gagal dipasang ikut dibuang: kalau tidak, "Check now"
+      // membaca berkas yang sama dan gagal di titik yang sama selamanya.
+      await discardCache();
       const message = String(error).slice(0, 200);
       logFailure(`update install failed: ${message}`);
       emit({ phase: "failed", error: message });

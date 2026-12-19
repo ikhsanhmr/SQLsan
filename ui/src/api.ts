@@ -250,6 +250,9 @@ export const api = {
   updateFetch: () => call<{ version: string; bytes: number } | null>("app_update_fetch"),
   updateCached: () => call<string | null>("app_update_cached"),
   updateInstallCached: () => call<void>("app_update_install_cached"),
+  // Paket tersimpan yang gagal dipasang dibuang, supaya "Check now" mengunduh
+  // ulang, bukan membaca berkas yang sama dan gagal di titik yang sama.
+  updateDiscard: () => call<void>("app_update_discard"),
   // Koneksi dari argumen baris perintah (dipakai aplikasi lain, mis. Larasan).
   startupRequest: () => call<StartupRequest | null>("app_startup_request"),
   startupConnect: () =>

@@ -175,6 +175,7 @@ const autoUpdater = createAutoUpdater({
         fetch: () => api.updateFetch(),
         cached: () => api.updateCached(),
         install: () => api.updateInstallCached(),
+        discard: () => api.updateDiscard(),
       }
     : undefined,
   // Kegagalan pembaruan juga ditulis ke <data_dir>/logs/update.log lewat backend,

@@ -1456,6 +1456,29 @@ async fn app_update_install_cached(
     Ok(())
 }
 
+/// Buang paket tersimpan yang gagal dipasang.
+///
+/// Tanpa ini, paket yang gagal dipasang tetap ada di folder data dan setiap
+/// "Check now" berikutnya membacanya lagi, lalu gagal di titik yang sama:
+/// pengguna tidak punya jalan untuk mengunduh ulang tanpa membuka aplikasi.
+#[tauri::command]
+async fn app_update_discard(state: State<'_, Arc<AppState>>) -> CmdResult<()> {
+    let dir = updates_dir(&state);
+    let _ = std::fs::remove_file(dir.join("pending.json"));
+    // Semua paket di folder itu milik pembaruan tersimpan; namanya <versi>.pkg,
+    // jadi menyapu folder sama dengan membuang paket yang tertinggal.
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) == Some("pkg") {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
+    }
+    Ok(())
+}
+
+
 // ---------------------------------------------------------------- aplikasi
 
 /// Tutup jendela setelah UI memutuskan (mis. pengguna memilih tutup tanpa
@@ -1600,6 +1623,7 @@ pub fn run(startup: Option<cli::StartupArgs>) {
             app_update_fetch,
             app_update_cached,
             app_update_install_cached,
+            app_update_discard,
             app_close_window,
             app_cancel_close,
             app_log_update,
