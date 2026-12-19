@@ -92,6 +92,23 @@ export class SqlEditor {
     this.tabBar = el("div", { class: "tabbar" });
     this.host = el("div", { class: "editor-host" });
     this.root.append(this.tabBar, this.host);
+    // Jalan keluar Tab dipasang di DOM editor, bukan hanya di keymap
+    // CodeMirror: dengan begitu Escape lalu Tab tetap bekerja walau keymap
+    // pustaka berubah urutan atau ada penangan tombol lain di atasnya.
+    this.root.addEventListener("keydown", (ev) => {
+      if (ev.key === "Escape") {
+        this.tabEscape = true;
+        window.setTimeout(() => {
+          this.tabEscape = false;
+        }, 2000);
+        return;
+      }
+      if (ev.key === "Tab" && this.tabEscape && !ev.defaultPrevented) {
+        this.tabEscape = false;
+        ev.preventDefault();
+        this.focusOut();
+      }
+    });
     this.root.addEventListener("focusin", (ev) => {
       const target = ev.target as HTMLElement | null;
       if (target?.closest(".cm-content")) this.onFocusHint?.();
@@ -114,6 +131,23 @@ export class SqlEditor {
 
   /** Pindahkan fokus keluar dari editor (dipakai Escape lalu Tab). */
   focusOut() {
+    // Escape lalu Tab harus mendarat di hasil kueri, bukan di tombol tab hasil:
+    // urutan yang diharapkan pengguna papan ketik adalah editor, lalu grid.
+    // Mendarat langsung di baris grid (baris terpilih kalau ada, kalau tidak
+    // baris pertama), supaya panah langsung bekerja. Wadah grid hanya dipakai
+    // kalau belum ada hasil.
+    const row =
+      document.querySelector<HTMLElement>(".grid-body .grid-row.selected") ??
+      document.querySelector<HTMLElement>(".grid-body .grid-row");
+    if (row) {
+      row.focus();
+      return;
+    }
+    const grid = document.querySelector<HTMLElement>(".grid[tabindex]");
+    if (grid) {
+      grid.focus();
+      return;
+    }
     const nodes = Array.from(document.querySelectorAll<HTMLElement>(FOCUSABLE));
     const next = nodes.find((n) => this.root.compareDocumentPosition(n) & Node.DOCUMENT_POSITION_FOLLOWING);
     (next ?? nodes[0])?.focus?.();
@@ -153,6 +187,12 @@ export class SqlEditor {
         sql(),
         syntaxHighlighting(highlight),
         placeholder("Write SQL here. Ctrl+Enter runs everything or the selected text."),
+        // Tab dipakai untuk indentasi, jadi jalan keluarnya harus terlihat di
+        // editor itu sendiri, bukan hanya di bilah status.
+        EditorView.contentAttributes.of({
+          title: "Tab indents. Press Escape then Tab to move focus to the result grid.",
+          "aria-description": "Tab indents. Press Escape then Tab to move focus to the result grid.",
+        }),
         keymap.of([
           {
             key: "Mod-Enter",

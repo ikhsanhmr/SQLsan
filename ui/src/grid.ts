@@ -669,6 +669,17 @@ export class ResultGrid {
   }
 
   private onKey(ev: KeyboardEvent) {
+    // Shift+Tab dari wadah grid kembali ke editor SQL: jalan pulang yang pendek
+    // untuk pengguna papan ketik, tanpa harus melewati seluruh kontrol panel hasil.
+    const firstRow = ev.target instanceof HTMLElement ? ev.target.closest(".grid-row") : null;
+    if (ev.key === "Tab" && ev.shiftKey && (ev.target === this.root || firstRow?.getAttribute("aria-rowindex") === "1")) {
+      const editor = document.querySelector<HTMLElement>(".cm-content");
+      if (editor) {
+        ev.preventDefault();
+        editor.focus();
+        return;
+      }
+    }
     if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "c") {
       if (this.selectedCol === null) return;
       ev.preventDefault();
