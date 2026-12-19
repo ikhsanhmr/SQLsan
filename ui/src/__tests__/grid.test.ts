@@ -162,3 +162,20 @@ describe("ResultGrid", () => {
     expect((document.querySelector(".empty-state") as HTMLElement).style.display).toBe("none");
   });
 });
+
+describe("keterangan kolom (P3-14)", () => {
+  it("menyebut tipe persis server bila labelnya dinetralkan", async () => {
+    const { columnTooltip } = await import("../grid");
+    expect(columnTooltip({ name: "COUNT(*)", type_name: "number", server_type: "BIGINT" })).toBe(
+      "COUNT(*) · number (BIGINT)",
+    );
+  });
+
+  it("tidak mengulang tipe yang sama", async () => {
+    const { columnTooltip } = await import("../grid");
+    expect(columnTooltip({ name: "nama", type_name: "VARCHAR", server_type: "VARCHAR" })).toBe(
+      "nama · VARCHAR",
+    );
+    expect(columnTooltip({ name: "nama", type_name: "VARCHAR" })).toBe("nama · VARCHAR");
+  });
+});
