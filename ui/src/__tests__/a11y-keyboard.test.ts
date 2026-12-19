@@ -77,8 +77,9 @@ describe("kombo database di main.ts", () => {
 describe("menu di aplikasi", () => {
   it("ketiga menu memakai menuKeyboard", () => {
     const gridSrc = readFileSync(resolve(__dirname, "../grid.ts"), "utf8");
-    expect(mainSrc).toContain("menuKeyboard(menu, opener, close)");
+    // Grid menyerahkan pemulihan fokus ke penutupnya sendiri (baris bisa sudah
+    // dibangun ulang), jadi opener-nya null; dua menu lain memakai elemen pembuka.
+    expect(gridSrc).toContain("menuKeyboard(menu, null, close)");
     expect(mainSrc).toContain("menuKeyboard(menu, anchor, close)");
-    expect(gridSrc).toContain("menuKeyboard(menu, opener, close)");
   });
 });

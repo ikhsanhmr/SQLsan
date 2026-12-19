@@ -128,6 +128,15 @@ pub fn parse_remote_host(raw: &str) -> DbResult<RemoteTarget> {
             port: None,
         });
     }
+    // Lebih dari satu titik dua yang bukan IPv6 (IPv6 sudah ditangani di atas)
+    // hampir selalu berarti "host:port" yang ditempel dua kali. Pesannya menyebut
+    // kolom port, bukan membiarkan ssh mengeluh "Bad local forwarding specification".
+    if v.matches(':').count() > 1 {
+        return Err(bad_remote(
+            v,
+            "remote host is a hostname; the port goes in the remote port field",
+        ));
+    }
     if let Some((host, port)) = v.rsplit_once(':') {
         if !host.is_empty()
             && !host.contains(':')

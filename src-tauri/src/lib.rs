@@ -17,6 +17,7 @@ use tauri::State;
 use tokio::sync::Mutex;
 
 pub mod cli;
+mod temp_cleanup;
 pub mod paths;
 pub mod win_acl;
 
@@ -29,6 +30,10 @@ fn err<E: std::fmt::Display>(e: E) -> String {
 pub struct AppState {
     session: Mutex<Option<Arc<Session>>>,
     data_dir: PathBuf,
+    /// true kalau UI sudah menjawab permintaan tutup (tutup atau batal). Dipakai
+    /// pengawas di handler CloseRequested: jendela tidak boleh menggantung
+    /// selamanya kalau UI tidak menjawab.
+    close_answered: std::sync::atomic::AtomicBool,
     /// Koneksi dari argumen baris perintah (kalau ada).
     startup: Option<cli::StartupArgs>,
     /// Berkas yang dipilih pengguna lewat dialog. Perintah ekspor/dump/restore/
@@ -44,6 +49,7 @@ impl AppState {
         let state = AppState {
             session: Mutex::new(None),
             data_dir,
+            close_answered: std::sync::atomic::AtomicBool::new(true),
             startup,
             paths: paths::ApprovedPaths::new(),
         };
@@ -1333,7 +1339,173 @@ async fn app_run_backup_job(state: State<'_, Arc<AppState>>, id: String) -> CmdR
     run_job(&state, &id).await
 }
 
+// ---------------------------------------------------------------- pembaruan tersimpan
+
+/// Paket pembaruan yang sudah terunduh dan lolos verifikasi, disimpan di
+/// `<data_dir>/updates/`. Tanpa ini, unduhan yang sudah siap hilang saat
+/// aplikasi ditutup dan diunduh ulang dari nol pada pembukaan berikutnya.
+fn updates_dir(state: &AppState) -> PathBuf {
+    state.data_dir.join("updates")
+}
+
+#[derive(serde::Serialize)]
+struct CachedUpdate {
+    version: String,
+    bytes: u64,
+}
+
+/// Unduh pembaruan lalu simpan paketnya ke folder data.
+#[tauri::command]
+async fn app_update_fetch(
+    app: tauri::AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> CmdResult<Option<CachedUpdate>> {
+    use tauri_plugin_updater::UpdaterExt;
+    let updater = app.updater().map_err(err)?;
+    let Some(update) = updater.check().await.map_err(err)? else {
+        return Ok(None);
+    };
+    let version = update.version.clone();
+    let raw = update.raw_json.clone();
+    let bytes = update.download(|_, _| {}, || {}).await.map_err(err)?;
+    let dir = updates_dir(&state);
+    std::fs::create_dir_all(&dir).map_err(err)?;
+    std::fs::write(dir.join(format!("{version}.pkg")), &bytes).map_err(err)?;
+    let meta = serde_json::json!({ "version": version, "raw": raw });
+    std::fs::write(dir.join("pending.json"), meta.to_string()).map_err(err)?;
+    Ok(Some(CachedUpdate {
+        version,
+        bytes: bytes.len() as u64,
+    }))
+}
+
+/// Baca pembaruan tersimpan dan periksa tanda tangannya LAGI dari disk.
+///
+/// Berkas di disk bisa berubah antara sesi, jadi verifikasi saat unduh tidak
+/// cukup. Paket yang tidak lolos dihapus supaya tidak ditawarkan lagi.
+fn read_cached_update(
+    app: &tauri::AppHandle,
+    state: &AppState,
+) -> Result<Option<(String, Vec<u8>, serde_json::Value)>, String> {
+    use tauri_plugin_updater::UpdaterExt;
+    let dir = updates_dir(state);
+    let meta_text = match std::fs::read_to_string(dir.join("pending.json")) {
+        Ok(t) => t,
+        Err(_) => return Ok(None),
+    };
+    let meta: serde_json::Value = serde_json::from_str(&meta_text)
+        .map_err(|e| format!("the saved update metadata is unreadable: {e}"))?;
+    let version = meta["version"].as_str().unwrap_or_default().to_string();
+    if version.is_empty() {
+        return Ok(None);
+    }
+    let bytes = match std::fs::read(dir.join(format!("{version}.pkg"))) {
+        Ok(b) => b,
+        Err(_) => return Ok(None),
+    };
+    let updater = app.updater().map_err(err)?;
+    let Some(update) = updater.restore_update(meta["raw"].clone()).map_err(err)? else {
+        return Ok(None);
+    };
+    if let Err(e) = update.verify(&bytes) {
+        let _ = std::fs::remove_file(dir.join(format!("{version}.pkg")));
+        let _ = std::fs::remove_file(dir.join("pending.json"));
+        return Err(format!(
+            "the saved update failed its signature check and was deleted: {e}"
+        ));
+    }
+    Ok(Some((version, bytes, meta["raw"].clone())))
+}
+
+/// Versi pembaruan tersimpan yang masih sah, kalau ada.
+#[tauri::command]
+async fn app_update_cached(
+    app: tauri::AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> CmdResult<Option<String>> {
+    match read_cached_update(&app, &state) {
+        Ok(Some((version, _, _))) => Ok(Some(version)),
+        Ok(None) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// Pasang pembaruan tersimpan. Byte dibaca dari disk dan diverifikasi ulang di
+/// sini; paket dihapus setelah pemasangan dimulai.
+#[tauri::command]
+async fn app_update_install_cached(
+    app: tauri::AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> CmdResult<()> {
+    use tauri_plugin_updater::UpdaterExt;
+    let Some((version, bytes, raw)) = read_cached_update(&app, &state)? else {
+        return Err("no saved update is ready to install".into());
+    };
+    let updater = app.updater().map_err(err)?;
+    let Some(update) = updater.restore_update(raw).map_err(err)? else {
+        return Err("the saved update is no longer offered".into());
+    };
+    update.install(&bytes).map_err(err)?;
+    let dir = updates_dir(&state);
+    let _ = std::fs::remove_file(dir.join(format!("{version}.pkg")));
+    let _ = std::fs::remove_file(dir.join("pending.json"));
+    Ok(())
+}
+
 // ---------------------------------------------------------------- aplikasi
+
+/// Tutup jendela setelah UI memutuskan (mis. pengguna memilih tutup tanpa
+/// menyimpan). `destroy` melewati handler CloseRequested, jadi tidak memicu
+/// pertanyaan kedua.
+#[tauri::command]
+async fn app_close_window(app: tauri::AppHandle, state: State<'_, Arc<AppState>>) -> CmdResult<()> {
+    state
+        .close_answered
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    match app.get_webview_window("main") {
+        Some(w) => w.destroy().map_err(err),
+        None => Ok(()),
+    }
+}
+
+/// UI memutuskan jendela tetap terbuka (tombol Cancel).
+#[tauri::command]
+async fn app_cancel_close(state: State<'_, Arc<AppState>>) -> CmdResult<()> {
+    state
+        .close_answered
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    Ok(())
+}
+
+/// Catat kegagalan pembaruan ke `<data_dir>/logs/update.log`.
+///
+/// Sebelumnya kegagalan hanya `console.warn`, jadi laporan "pembaruan tidak
+/// pernah jalan" tidak meninggalkan berkas apa pun untuk diperiksa. Baris baru
+/// di pesan diganti spasi supaya satu kegagalan tetap satu baris log.
+#[tauri::command]
+async fn app_log_update(state: State<'_, Arc<AppState>>, line: String) -> CmdResult<()> {
+    use std::io::Write;
+    let dir = state.data_dir.join("logs");
+    std::fs::create_dir_all(&dir).map_err(err)?;
+    let path = dir.join("update.log");
+    // Batas ukuran: berkas lama dipindah ke update.log.1, bukan dibiarkan
+    // tumbuh tanpa batas selama bertahun-tahun.
+    if let Ok(meta) = std::fs::metadata(&path) {
+        if meta.len() > 512 * 1024 {
+            let _ = std::fs::rename(&path, dir.join("update.log.1"));
+        }
+    }
+    let stamp = chrono::Local::now().format("%Y-%m-%dT%H:%M:%S%:z");
+    let clean = line.replace(['\r', '\n'], " ");
+    let text = format!("{stamp} {clean}\n");
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .map_err(err)?;
+    f.write_all(text.as_bytes()).map_err(err)?;
+    Ok(())
+}
 
 pub fn run(startup: Option<cli::StartupArgs>) {
     let state = Arc::new(AppState::new(startup));
@@ -1346,6 +1518,45 @@ pub fn run(startup: Option<cli::StartupArgs>) {
         .plugin(tauri_plugin_clipboard_manager::init())
         .manage(state)
         .setup(move |_app| {
+            // Penjagaan tutup: jendela tidak pernah ditutup diam-diam. UI yang
+            // tahu ada tab belum tersimpan atau tidak, jadi penutupan ditahan
+            // dan UI diminta memutuskan. Pengawas 5 detik menjaga agar jendela
+            // tidak menggantung selamanya kalau UI tidak menjawab.
+            if let Some(window) = _app.get_webview_window("main") {
+                use tauri::{Emitter, Manager};
+                let state_for_close = _app.state::<Arc<AppState>>().inner().clone();
+                let win = window.clone();
+                window.on_window_event(move |event| {
+                    if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                        api.prevent_close();
+                        state_for_close
+                            .close_answered
+                            .store(false, std::sync::atomic::Ordering::SeqCst);
+                        let _ = win.emit("close-requested", ());
+                        let watched = state_for_close.clone();
+                        let target = win.clone();
+                        tauri::async_runtime::spawn(async move {
+                            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                            if !watched.close_answered.load(std::sync::atomic::Ordering::SeqCst) {
+                                // UI tidak menjawab: jangan biarkan jendela
+                                // menggantung tanpa bisa ditutup.
+                                let _ = target.destroy();
+                            }
+                        });
+                    }
+                });
+            }
+            // Sisa folder pemasangan pembaruan yang tertinggal di %TEMP%
+            // dibersihkan saat start: plugin menulis installer ke sana,
+            // menjalankannya, lalu proses berakhir sebelum folder itu dihapus.
+            let app_name = _app.package_info().name.clone();
+            let removed = temp_cleanup::cleanup(&std::env::temp_dir(), &app_name);
+            if !removed.is_empty() {
+                eprintln!(
+                    "sqlsan: removed {} leftover updater folder(s) from the temp directory",
+                    removed.len()
+                );
+            }
             tauri::async_runtime::spawn(async move {
                 loop {
                     tokio::time::sleep(std::time::Duration::from_secs(60)).await;
@@ -1383,6 +1594,12 @@ pub fn run(startup: Option<cli::StartupArgs>) {
             app_disconnect,
             app_session_info,
             app_info,
+            app_update_fetch,
+            app_update_cached,
+            app_update_install_cached,
+            app_close_window,
+            app_cancel_close,
+            app_log_update,
             app_busy,
             app_startup_request,
             app_startup_connect,

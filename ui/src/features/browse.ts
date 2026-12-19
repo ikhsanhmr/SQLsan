@@ -1,6 +1,7 @@
 // Object browser: database → tabel/view/procedure/function/trigger/event.
 import { api, type DatabaseObjects, type ObjectInfo } from "../api";
-import { el, errorModal, modal, placeMenu } from "../dialogs";
+import { copyText } from "../copy";
+import { el, errorModal, menuKeyboard, modal, placeMenu, toast } from "../dialogs";
 
 export type BrowseActions = {
   openTable: (db: string, table: string) => void;
@@ -8,6 +9,7 @@ export type BrowseActions = {
   designTable: (db: string, table: string) => void;
   exportTable: (db: string, table: string) => void;
   importCsv: (db: string, table: string) => void;
+  newTable: (db: string) => void;
 };
 
 const sections: { key: keyof DatabaseObjects; label: string; kind: string }[] = [
@@ -28,10 +30,60 @@ export function renderTree(host: HTMLElement, databases: string[], actions: Brow
   for (const db of databases) {
     const wrap = el("div", { class: "tree-db", role: "treeitem", "aria-expanded": "false" });
     const caret = el("span", { class: "caret", text: "▸" });
-    const header = el("div", { class: "tree-row db", tabindex: "0" }, [caret, el("span", { text: db })]);
+    // Nama database panjang: satu baris dengan elipsis, nama penuh di tooltip.
+    const header = el("div", { class: "tree-row db", tabindex: "0", title: db }, [
+      caret,
+      el("span", { class: "db-name", text: db, title: db }),
+    ]);
     const body = el("div", { class: "tree-body", role: "group" });
     body.style.display = "none";
     let loaded = false;
+    // Menu baris database: tiga butir, karena di sinilah orang paling sering
+    // ingin menyegarkan daftar objek atau menyalin nama database.
+    const openDbMenu = (ev: MouseEvent | null) => {
+      document.querySelectorAll(".ctxmenu").forEach((n) => n.remove());
+      const menu = el("div", { class: "ctxmenu" });
+      const item = (label: string, run: () => void) => {
+        const b = el("button", { type: "button", text: label });
+        b.onclick = () => {
+          menu.remove();
+          run();
+        };
+        menu.append(b);
+      };
+      item("Refresh", () => {
+        // Tutup dulu lalu klik: klik berikutnya membuka dan memuat ulang objek.
+        loaded = false;
+        body.innerHTML = "";
+        body.style.display = "none";
+        caret.textContent = "▸";
+        wrap.setAttribute("aria-expanded", "false");
+        header.click();
+      });
+      item("Copy name", () => {
+        void copyText(db).then((ok) => toast(ok ? "Database name copied." : "Could not copy the name.", ok ? "ok" : "err"));
+      });
+      item("New table…", () => void actions.newTable(db));
+      const rect = header.getBoundingClientRect();
+      placeMenu(menu, ev ? ev.clientX : rect.left + 24, ev ? ev.clientY : rect.bottom);
+      const close = () => {
+        menu.remove();
+        document.removeEventListener("click", close);
+        header.focus();
+      };
+      menuKeyboard(menu, header, close);
+      setTimeout(() => document.addEventListener("click", close), 0);
+    };
+    header.oncontextmenu = (ev) => {
+      ev.preventDefault();
+      openDbMenu(ev);
+    };
+    header.onkeydown = (ev) => {
+      if (ev.key === "ContextMenu" || (ev.shiftKey && ev.key === "F10")) {
+        ev.preventDefault();
+        openDbMenu(null);
+      }
+    };
     header.onclick = async () => {
       const open = body.style.display !== "none";
       body.style.display = open ? "none" : "block";
@@ -60,6 +112,11 @@ export function renderTree(host: HTMLElement, databases: string[], actions: Brow
             };
             rowEl.onkeydown = (ev) => {
               if (ev.key === "Enter") rowEl.click();
+              // WCAG 2.1.1: aksi baris juga harus bisa dicapai tanpa mouse.
+              if (ev.key === "ContextMenu" || (ev.shiftKey && ev.key === "F10")) {
+                ev.preventDefault();
+                openContextMenuAt(rowEl, db, it.name, s.kind, actions);
+              }
             };
             rowEl.oncontextmenu = (ev) => {
               ev.preventDefault();
@@ -86,9 +143,36 @@ export function renderTree(host: HTMLElement, databases: string[], actions: Brow
   }
 }
 
-function openContextMenu(ev: MouseEvent, db: string, name: string, kind: string, actions: BrowseActions) {
+/** Menu baris pohon dari papan ketik: diposisikan di bawah baris, dan Escape
+ *  mengembalikan fokus ke baris itu. */
+function openContextMenuAt(
+  row: HTMLElement,
+  db: string,
+  name: string,
+  kind: string,
+  actions: BrowseActions,
+) {
+  const rect = row.getBoundingClientRect();
+  openContextMenu(
+    { clientX: rect.left + 24, clientY: rect.bottom } as MouseEvent,
+    db,
+    name,
+    kind,
+    actions,
+    row,
+  );
+}
+
+function openContextMenu(
+  ev: MouseEvent,
+  db: string,
+  name: string,
+  kind: string,
+  actions: BrowseActions,
+  opener: HTMLElement | null = null,
+) {
   document.querySelectorAll(".ctxmenu").forEach((n) => n.remove());
-  const menu = el("div", { class: "ctxmenu" });
+  const menu = el("div", { class: "ctxmenu", role: "menu" });
   const add = (label: string, fn: () => void) => {
     const b = el("button", { text: label });
     b.onclick = () => {
@@ -109,6 +193,7 @@ function openContextMenu(ev: MouseEvent, db: string, name: string, kind: string,
     menu.remove();
     document.removeEventListener("click", close);
   };
+  menuKeyboard(menu, opener, close);
   setTimeout(() => document.addEventListener("click", close), 0);
 }
 

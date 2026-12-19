@@ -32,6 +32,11 @@ type Rule = {
 const RULES: Rule[] = [
   { re: /\b2003\b|can'?t connect|could not connect|connection refused/i, kind: "connection", settings: true, suggestion: "The server is not reachable. Check the host, port, VPN or firewall, and that MySQL is running, then reconnect." },
   { re: /\b2002\b|server has gone away|gone away|\b2006\b|\b2013\b|lost connection|connection reset|broken pipe|not connected/i, kind: "connection-lost", settings: true, suggestion: "The session was dropped. Reconnect to the server; SQLsan retries the query once automatically." },
+  // Kabel putus atau server memutus socket: sqlx melaporkan EOF dari TLS atau
+  // jumlah byte yang kurang, tanpa kode galat MySQL. Tanpa pola ini pesannya
+  // jatuh ke "other", saran langkah berikutnya kosong, dan sambung-ulang
+  // otomatis (withReconnect) tidak pernah jalan.
+  { re: /peer closed connection|close_notify|unexpected eof|unexpected end of (file|stream)|got 0 bytes|connection closed/i, kind: "connection-lost", settings: true, suggestion: "The server closed the connection. SQLsan reconnects and retries the query once; if it fails again, reconnect from the connection list." },
   { re: /\b1045\b|access denied for user/i, kind: "auth", settings: true, suggestion: "Access denied: the user name, password, or host is wrong. Check them in the connection settings and reconnect." },
   { re: /\b1130\b|is not allowed to connect/i, kind: "auth", settings: true, suggestion: "The server does not allow this host. Grant access for this host or connect from an allowed one." },
   { re: /\b1044\b|access denied for database/i, kind: "auth", settings: true, suggestion: "The user has no rights on that database. Pick another database or grant the privilege." },
@@ -63,10 +68,23 @@ export function rawErrorText(err: unknown): string {
   return String(err);
 }
 
+/// Pesan yang layak dibaca pengguna: tanpa URL dokumentasi pustaka dan tanpa
+/// awalan teknis "connection failed:". Pesan mentah tetap dipakai untuk log
+/// (rawErrorText), jadi tidak ada informasi yang hilang untuk penelusuran.
+export function cleanMessage(raw: string): string {
+  let out = raw.replace(/https?:\/\/\S+/gi, "");
+  out = out.replace(/^connection failed:\s*/i, "");
+  out = out.replace(/\s+([:,;.])/g, "$1");
+  out = out.replace(/\s{2,}/g, " ");
+  out = out.replace(/[\s:,-]+$/, "");
+  return out.trim() === "" ? raw.trim() : out.trim();
+}
+
 export function explainError(err: unknown): ErrorExplanation {
-  const message = rawErrorText(err);
+  const raw = rawErrorText(err);
+  const message = cleanMessage(raw);
   for (const rule of RULES) {
-    if (rule.re.test(message)) {
+    if (rule.re.test(raw)) {
       return { message, suggestion: rule.suggestion, kind: rule.kind, settings: rule.settings === true };
     }
   }

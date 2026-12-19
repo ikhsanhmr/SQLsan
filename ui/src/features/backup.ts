@@ -76,7 +76,7 @@ export function restoreDialog(onDone: () => void) {
     }),
   ]);
   modal({
-    title: "Restore / run SQL script",
+    title: "Run SQL script",
     body,
     buttons: [
       { label: "Cancel" },
@@ -86,7 +86,7 @@ export function restoreDialog(onDone: () => void) {
         onClick: async () => {
           const path = await api.pickOpenPath("Choose the SQL script to run");
           if (!path) return;
-          // Restore menjalankan DDL/DML dari berkas: konfirmasi dulu, lalu teruskan
+          // Run script menjalankan DDL/DML dari berkas: konfirmasi dulu, lalu teruskan
           // flag itu ke backend (guard tetap memeriksa per pernyataan).
           const ok = await confirmDialog(
             "Run this script?",
@@ -97,10 +97,10 @@ export function restoreDialog(onDone: () => void) {
           if (!ok) return false;
           try {
             const st = await api.restore(path, true);
-            toast(`Restore finished: ${st.statements} statements, ${st.elapsed_ms} ms.`);
+            toast(`Script finished: ${st.statements} statements, ${st.elapsed_ms} ms.`);
             onDone();
           } catch (e) {
-            errorModal("Restore failed", e);
+            errorModal("Script failed", e);
           }
         },
       },

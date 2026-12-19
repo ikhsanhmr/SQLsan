@@ -18,9 +18,11 @@ describe("jendela utama", () => {
     expect(win.resizable).toBe(true);
   });
 
-  it("ukuran minimum 900x560 dan ukuran bawaan tidak membesar", () => {
+  it("ukuran minimum 900x620 dan ukuran bawaan tidak membesar", () => {
+    // 480 px tidak cukup: isi aplikasi setinggi 636 px pada lebar 900, sehingga
+    // bilah status grid dan sebagian besar baris berada di luar jendela.
     expect(win.minWidth).toBe(900);
-    expect(win.minHeight).toBe(560);
+    expect(win.minHeight).toBe(620);
     expect(win.width).toBe(1280);
     expect(win.height).toBe(800);
   });

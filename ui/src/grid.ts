@@ -65,6 +65,10 @@ export class ResultGrid {
   private pending = new Map<number, RowEdit>();
   private editableOverride: boolean | null = null;
   private checkedIds = new Set<number>();
+  /// Benar saat renderRows() memulihkan fokus sendiri (bukan aksi pengguna).
+  private restoringFocus = false;
+  /// Teks bilah status untuk keadaan yang dipasang showNotice(), bukan hasil kueri.
+  private noticeStatus: string | null = null;
   private rowIds = new Map<Cell[], number>();
   private editTarget: { database: string; table: string } | null = null;
   private keys: string[] = [];
@@ -80,6 +84,9 @@ export class ResultGrid {
     this.root = el("div", { class: "grid", role: "grid" });
     this.root.style.setProperty("--row-h", `${ROW_HEIGHT}px`);
     this.root.setAttribute("aria-label", "Query result");
+    // Panel hasil bisa difokus sendiri: setelah memilih tab hasil, fokus masuk
+    // ke sini, dan Tab berikutnya melanjutkan ke kontrol di dalam panel.
+    this.root.tabIndex = 0;
 
     this.headRow = el("div", { class: "grid-row head-row", role: "row" });
     this.filterRow = el("div", { class: "grid-filter-row", role: "row", "aria-label": "Column filters" });
@@ -192,7 +199,13 @@ export class ResultGrid {
     this.prevBtn.disabled = p <= 1;
   }
 
+  /** Fokuskan panel hasil (dipakai saat tab Result dipilih dengan papan ketik). */
+  focus() {
+    this.root.focus();
+  }
+
   setResult(rs: ResultSet) {
+    this.noticeStatus = null;
     this.rs = rs;
     this.sort = null;
     this.filter = "";
@@ -555,7 +568,21 @@ export class ResultGrid {
       this.updateStatus();
       return;
     }
+    // Fokus harus bertahan saat baris dibangun ulang (gulir, seleksi, navigasi
+    // panah). Tanpa ini baris yang difokus hilang dari DOM, fokus jatuh ke body,
+    // dan cincin fokus tidak pernah tergambar.
+    const focusedIndex = this.body.contains(document.activeElement)
+      ? (document.activeElement as HTMLElement).getAttribute("aria-rowindex")
+      : null;
     this.spacer.style.height = `${rows.length * rowH}px`;
+    // Kolom nomor baris tidak pernah dipotong: lebarnya mengikuti jumlah digit
+    // nomor terbesar yang ada di hasil, bukan angka tetap 38 px yang membuat
+    // "19994" menjadi "1..". Angka kecil tetap lega karena minimum 3 digit.
+    const digits = Math.max(3, String(Math.max(1, rows.length)).length);
+    // Lebar dalam px, bukan ch: kepala kolom memakai ukuran huruf lebih kecil,
+    // sehingga lebar berbasis ch membuat kepala lebih sempit daripada sel data.
+    this.root.style.setProperty("--rownum-digits", String(digits));
+    this.root.style.setProperty("--rownum-width", `${Math.round((18 + digits * 6.7) * 10) / 10}px`);
     const { start, end } = visibleRange(this.scroll.scrollTop, this.scroll.clientHeight, rowH, rows.length);
     this.body.innerHTML = "";
     this.body.style.transform = `translateY(${start * rowH}px)`;
@@ -617,11 +644,22 @@ export class ResultGrid {
       });
       rowEl.onclick = () => this.select(id, null);
       rowEl.onfocus = () => {
+        if (this.restoringFocus) return;
         if (this.selectedId !== id) this.select(id, null);
       };
       this.body.append(rowEl);
     }
     this.body.setAttribute("aria-rowcount", String(rows.length));
+    if (focusedIndex !== null) {
+      const again = this.body.querySelector<HTMLElement>(`.grid-row[aria-rowindex="${focusedIndex}"]`);
+      if (again && document.activeElement !== again) {
+        // Pemulihan fokus bukan aksi pengguna: onfocus tidak boleh memilih ulang
+        // baris, karena renderRows() juga dipakai untuk mereset pilihan.
+        this.restoringFocus = true;
+        again.focus({ preventScroll: true });
+        this.restoringFocus = false;
+      }
+    }
     this.applyWidths();
     this.updateStatus();
   }
@@ -637,6 +675,17 @@ export class ResultGrid {
   }
 
   private onKey(ev: KeyboardEvent) {
+    // Shift+Tab dari wadah grid kembali ke editor SQL: jalan pulang yang pendek
+    // untuk pengguna papan ketik, tanpa harus melewati seluruh kontrol panel hasil.
+    const firstRow = ev.target instanceof HTMLElement ? ev.target.closest(".grid-row") : null;
+    if (ev.key === "Tab" && ev.shiftKey && (ev.target === this.root || firstRow?.getAttribute("aria-rowindex") === "1")) {
+      const editor = document.querySelector<HTMLElement>(".cm-content");
+      if (editor) {
+        ev.preventDefault();
+        editor.focus();
+        return;
+      }
+    }
     if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "c") {
       if (this.selectedCol === null) return;
       ev.preventDefault();
@@ -649,17 +698,80 @@ export class ResultGrid {
       void this.deleteSelected();
       return;
     }
-    if (ev.key === "ArrowDown" || ev.key === "ArrowUp") {
+    // WCAG 2.1.1: menu baris harus bisa dibuka tanpa mouse.
+    if (ev.key === "ContextMenu" || (ev.shiftKey && ev.key === "F10")) {
       const rows = this.view();
-      if (!rows.length) return;
-      const current = this.selectedId === null ? -1 : rows.findIndex((r) => this.idOf(r) === this.selectedId);
-      const next = ev.key === "ArrowDown" ? Math.min(rows.length - 1, current + 1) : Math.max(0, current - 1);
-      if (next === current) return;
+      if (!rows.length || !this.rs) return;
+      const row = rows.find((r) => this.idOf(r) === this.selectedId) ?? rows[0];
+      const col = this.selectedCol ?? 0;
+      const column = this.rs.columns[col]?.name ?? "";
+      const cell = row[col];
+      const rowEl =
+        (document.activeElement as HTMLElement | null)?.closest<HTMLElement>(".grid-row") ??
+        this.body.querySelector<HTMLElement>(".grid-row");
+      if (!rowEl) return;
       ev.preventDefault();
-      this.select(this.idOf(rows[next]), this.selectedCol);
-      const el2 = this.body.querySelector<HTMLElement>(`.grid-row[aria-rowindex="${next + 1}"]`);
-      el2?.focus?.();
+      const rect = rowEl.getBoundingClientRect();
+      this.openCellMenu(
+        { clientX: rect.left + 40, clientY: rect.bottom, target: rowEl } as unknown as MouseEvent,
+        row,
+        column,
+        cell,
+        this.canEdit(),
+      );
+      return;
     }
+    // Navigasi baris: panah, Home/End, Page Up/Page Down, dan Ctrl+Home/Ctrl+End.
+    const rows = this.view();
+    if (!rows.length) return;
+    const current = this.selectedId === null ? -1 : rows.findIndex((r) => this.idOf(r) === this.selectedId);
+    const page = Math.max(1, Math.floor((this.scroll?.clientHeight ?? 300) / ROW_HEIGHT) - 1);
+    let next = current;
+    switch (ev.key) {
+      case "ArrowDown":
+        next = current < 0 ? 0 : Math.min(rows.length - 1, current + 1);
+        break;
+      case "ArrowUp":
+        next = current < 0 ? rows.length - 1 : Math.max(0, current - 1);
+        break;
+      case "Home":
+        // Home: kolom pertama pada baris ini. Ctrl+Home: baris pertama, kolom pertama.
+        next = ev.ctrlKey || ev.metaKey ? 0 : current < 0 ? 0 : current;
+        break;
+      case "End":
+        next = ev.ctrlKey || ev.metaKey ? rows.length - 1 : current < 0 ? rows.length - 1 : current;
+        break;
+      case "PageDown":
+        next = Math.min(rows.length - 1, (current < 0 ? 0 : current) + page);
+        break;
+      case "PageUp":
+        next = Math.max(0, (current < 0 ? 0 : current) - page);
+        break;
+      default:
+        return;
+    }
+    // Home/End tanpa Ctrl juga memindahkan kolom, sesuai kebiasaan grid.
+    let col = this.selectedCol;
+    if ((ev.key === "Home" || ev.key === "End") && this.rs) {
+      col = ev.key === "Home" ? 0 : this.rs.columns.length - 1;
+    }
+    if (next === current && col === this.selectedCol && ev.key !== "Home" && ev.key !== "End") return;
+    ev.preventDefault();
+    this.select(this.idOf(rows[next]), col);
+    // Baris dirender hanya di sekitar viewport, dan select() membangun ulang
+    // barisnya: fokus harus dipasang pada elemen BARU. Kalau baris tujuan belum
+    // dirender (Ctrl+End, PageDown jauh), gulir dulu lalu fokus setelah render.
+    const focusRow = () => {
+      const target = this.body.querySelector<HTMLElement>(`.grid-row[aria-rowindex="${next + 1}"]`);
+      if (!target) return false;
+      target.focus();
+      target.scrollIntoView({ block: "nearest" });
+      return true;
+    };
+    if (focusRow()) return;
+    this.scroll.scrollTop = Math.max(0, next * ROW_HEIGHT - Math.floor(this.scroll.clientHeight / 2));
+    if (typeof requestAnimationFrame === "function") requestAnimationFrame(focusRow);
+    else focusRow();
   }
 
   private copySelectedCell() {
@@ -818,12 +930,24 @@ export class ResultGrid {
     placeMenu(menu, ev.clientX, ev.clientY);
     // Pembuka menu adalah baris yang diklik (sel sendiri tidak bisa difokus), jadi
     // Escape mengembalikan fokus ke baris itu.
-    const opener = (ev.target as HTMLElement | null)?.closest<HTMLElement>(".grid-row") ?? null;
+    // Pembuka menu untuk Escape: baris yang diklik, atau baris terpilih saat menu
+    // dibuka dengan papan ketik (event sintetis tidak punya target).
+    const opener =
+      (ev.target as HTMLElement | null)?.closest<HTMLElement>(".grid-row") ??
+      this.body.querySelector<HTMLElement>(".grid-row.selected") ??
+      this.body.querySelector<HTMLElement>(".grid-row");
     const close = () => {
       menu.remove();
       document.removeEventListener("click", close);
+      // Fokus kembali ke baris yang MASIH ada: baris pembuka bisa sudah dibangun
+      // ulang, dan memfokuskan elemen yang sudah lepas dari dokumen tidak
+      // melakukan apa pun (fokus jatuh ke body).
+      const back =
+        this.body.querySelector<HTMLElement>(".grid-row.selected") ??
+        this.body.querySelector<HTMLElement>(".grid-row");
+      back?.focus?.();
     };
-    menuKeyboard(menu, opener, close);
+    menuKeyboard(menu, null, close);
     setTimeout(() => document.addEventListener("click", close), 0);
   }
 
@@ -973,7 +1097,9 @@ export class ResultGrid {
 
   private updateStatus() {
     if (!this.rs) {
-      this.statusText.textContent = "No results yet.";
+      // Keadaan yang dipasang showNotice() menyebut keadaannya sendiri; render
+      // ulang apa pun tidak boleh menimpanya dengan "No results yet."
+      this.statusText.textContent = this.noticeStatus ?? "No results yet.";
       return;
     }
     const rows = this.view();
@@ -1029,7 +1155,36 @@ export class ResultGrid {
 
   /// Tandai hasil di grid sebagai basi (mis. query terakhir gagal atau dibatalkan).
   /// Baris lama dibuang supaya tidak disangka hasil query yang baru.
+  /// Keadaan grid yang bukan hasil kueri: satu judul, satu kalimat sebab, satu
+  /// tombol tindakan. Hasil lama dibuang lebih dulu supaya tidak ada baris yang
+  /// tampak seperti hasil keadaan baru.
+  showNotice(notice: {
+    title: string;
+    body: string;
+    status: string;
+    actionLabel?: string;
+    onAction?: () => void;
+  }) {
+    this.rs = null;
+    this.resetSelection();
+    this.renderEmpty();
+    this.emptyState.replaceChildren();
+    this.emptyState.append(
+      el("strong", { text: notice.title }),
+      el("span", { text: notice.body }),
+    );
+    if (notice.actionLabel && notice.onAction) {
+      const action = el("button", { type: "button", class: "empty-action", text: notice.actionLabel });
+      action.onclick = () => notice.onAction?.();
+      this.emptyState.append(action);
+    }
+    this.emptyState.style.display = "flex";
+    this.noticeStatus = notice.status;
+    this.statusText.textContent = notice.status;
+  }
+
   markStale(reason: string) {
+    this.noticeStatus = null;
     this.rs = null;
     this.resetSelection();
     this.renderEmpty();

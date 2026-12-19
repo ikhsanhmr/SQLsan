@@ -79,13 +79,36 @@ const EMPTY: AutoUpdateSnapshot = {
   error: null,
 };
 
+/** Jalur paket tersimpan (sisi Rust): unduhan disimpan di folder data dan
+ *  dipakai lagi pada pembukaan berikutnya. Kalau ini tidak diberikan, updater
+ *  memakai jalur plugin seperti sebelumnya. */
+export type UpdateCache = {
+  fetch: () => Promise<{ version: string; bytes: number } | null>;
+  cached: () => Promise<string | null>;
+  install: () => Promise<void>;
+};
+
 export function createAutoUpdater(options: {
   /** Apakah ada pekerjaan yang tidak boleh dipotong oleh pemasangan. */
   isBusy: () => Promise<boolean>;
   onState: (snapshot: AutoUpdateSnapshot) => void;
+  /** Catat kegagalan agar bisa diperiksa kemudian (berkas log di folder data).
+   *  Tanpa ini, kegagalan hanya masuk console dan hilang saat jendela ditutup. */
+  logFailure?: (message: string) => void;
+  /** Dipanggil tepat sebelum pemasangan dimulai. Pemasangan menutup proses
+   *  (std::process::exit), jadi beforeunload tidak jalan dan pekerjaan yang
+   *  belum disimpan harus disimpan di sini. */
+  beforeInstall?: () => void;
+  cache?: UpdateCache;
 }): AutoUpdater {
+  const logFailure = (message: string): void => {
+    if (options.logFailure) options.logFailure(message);
+    else console.warn(`SQLsan: ${message}`);
+  };
   let snapshot: AutoUpdateSnapshot = { ...EMPTY };
   let pending: Update | null = null;
+  /** Versi yang paketnya sudah tersimpan di folder data. */
+  let cachedVersion: string | null = null;
   let working = false;
   let startupTimer = 0;
   let intervalTimer = 0;
@@ -119,8 +142,40 @@ export function createAutoUpdater(options: {
     }
     working = true;
     emit({ phase: "checking", error: null, downloaded: 0, total: null });
+    if (options.cache) {
+      // Unduhan disimpan di folder data, jadi unduhan yang sudah siap tidak
+      // hilang saat aplikasi ditutup.
+      try {
+        const saved = await options.cache.fetch();
+        if (saved === null) {
+          return emit({ phase: "uptodate", version: null, downloaded: 0, total: null });
+        }
+        cachedVersion = saved.version;
+        return emit({
+          phase: "ready",
+          version: saved.version,
+          downloaded: saved.bytes,
+          total: saved.bytes,
+          error: null,
+        });
+      } catch (error) {
+        const message = String(error).slice(0, 200);
+        logFailure(`update download failed: ${message}`);
+        return emit({ phase: "failed", error: message });
+      } finally {
+        working = false;
+      }
+    }
     try {
-      const found = await check();
+      let found: Update | null = null;
+      try {
+        found = await check();
+      } catch (error) {
+        // Pemeriksaan dan unduhan dibedakan di log: "tidak pernah jalan" dan
+        // "gagal mengunduh" dua masalah yang berbeda.
+        logFailure(`update check failed: ${String(error).slice(0, 200)}`);
+        throw error;
+      }
       if (found === null) {
         return emit({ phase: "uptodate", version: null, downloaded: 0, total: null });
       }
@@ -147,7 +202,7 @@ export function createAutoUpdater(options: {
       // berikutnya.
       await releasePending();
       const message = String(error).slice(0, 200);
-      console.warn(`SQLsan: the update download failed: ${message}`);
+      logFailure(`update download failed: ${message}`);
       return emit({ phase: "failed", error: message });
     } finally {
       working = false;
@@ -156,7 +211,8 @@ export function createAutoUpdater(options: {
 
   const install = async (): Promise<InstallOutcome> => {
     const ready = pending;
-    if (ready === null || snapshot.phase !== "ready") {
+    const fromCache = options.cache !== undefined && cachedVersion !== null;
+    if (!fromCache && (ready === null || snapshot.phase !== "ready")) {
       return { ok: false, reason: "not-ready" };
     }
     let busy = true;
@@ -170,11 +226,25 @@ export function createAutoUpdater(options: {
       return { ok: false, reason: "busy" };
     }
     try {
-      await ready.install();
+      // Simpan dulu, baru akhiri proses: pemasangan tidak memberi kesempatan
+      // beforeunload berjalan.
+      options.beforeInstall?.();
+      if (options.cache && cachedVersion !== null) {
+        await options.cache.install();
+        cachedVersion = null;
+        return { ok: true };
+      }
+      // Tanpa paket tersimpan, jalur plugin yang dipakai: `ready` dijamin ada
+      // oleh pemeriksaan di atas.
+      await ready!.install();
       return { ok: true };
     } catch (error) {
+      // Pemasangan gagal: unduhan tersimpan harus dilepas. Tanpa ini `pending`
+      // tetap terisi dan setiap pemeriksaan berikutnya langsung kembali, jadi
+      // tombol Check now tidak melakukan apa pun sampai aplikasi dibuka ulang.
+      await releasePending();
       const message = String(error).slice(0, 200);
-      console.warn(`SQLsan: the update install failed: ${message}`);
+      logFailure(`update install failed: ${message}`);
       emit({ phase: "failed", error: message });
       return { ok: false, reason: "failed", message };
     }
@@ -199,6 +269,20 @@ export function createAutoUpdater(options: {
 
   let unlisten: (() => void) | null = null;
 
+  const restoreCached = async (): Promise<void> => {
+    if (!options.cache) return;
+    try {
+      const version = await options.cache.cached();
+      if (version === null) return;
+      cachedVersion = version;
+      emit({ phase: "ready", version, downloaded: 0, total: null, error: null });
+    } catch (error) {
+      // Paket tersimpan yang tidak lolos verifikasi sudah dihapus backend;
+      // cukup dicatat, lalu pemeriksaan biasa berjalan seperti semula.
+      logFailure(`saved update could not be used: ${String(error).slice(0, 200)}`);
+    }
+  };
+
   const start = (): void => {
     if (unlisten === null) {
       preferenceListeners.add(applyPreference);
@@ -207,6 +291,8 @@ export function createAutoUpdater(options: {
     if (startupTimer !== 0 || intervalTimer !== 0) {
       return;
     }
+    // Paket yang tersimpan ditawarkan lebih dulu, tanpa menunggu jaringan.
+    void restoreCached();
     startupTimer = window.setTimeout(() => {
       startupTimer = 0;
       runCycle();

@@ -41,7 +41,7 @@ export type ModalButton = {
   onClick?: (close: () => void) => unknown;
 };
 
-export type ModalOptions = { title: string; body: Node; buttons?: ModalButton[]; wide?: boolean };
+export type ModalOptions = { title: string; body: Node; buttons?: ModalButton[]; wide?: boolean; tone?: "danger" };
 
 /** Tumpukan overlay yang terbuka; yang terakhir adalah dialog teratas. */
 const openOverlays: HTMLElement[] = [];
@@ -92,7 +92,9 @@ export function modal(opts: ModalOptions): () => void {
     }
   };
   document.addEventListener("keydown", onKey, true);
-  const head = el("div", { class: "modal-head" }, [el("strong", { id: titleId, text: opts.title })]);
+  const head = el("div", { class: `modal-head${opts.tone === "danger" ? " modal-head-danger" : ""}` }, [
+    el("strong", { id: titleId, text: opts.title }),
+  ]);
   const body = el("div", { class: "modal-body" }, [opts.body]);
   const foot = el("div", { class: "modal-foot" });
   // Satu aksi utama per dialog: tombol primary kedua dan seterusnya diturunkan
@@ -133,7 +135,16 @@ export function modal(opts: ModalOptions): () => void {
   document.body.append(overlay);
   openOverlays.push(overlay);
   // fokuskan tombol utama (atau kontrol pertama) supaya pembaca layar langsung membacanya
-  const primary = box.querySelector<HTMLElement>(".modal-foot button.primary") ?? focusables()[0];
+  // Fokus awal: isian pertama kalau ada (pengguna datang untuk mengetik), lalu
+  // tombol aksi utama, baru kontrol pertama. Fokus di tombol tutup membuat
+  // dialog yang punya isian terasa seperti meminta pengguna menutupnya.
+  const firstField = box.querySelector<HTMLElement>(
+    '.modal-body input:not([type="checkbox"]):not([disabled]), .modal-body select:not([disabled]), .modal-body textarea:not([disabled])',
+  );
+  const primary =
+    firstField ??
+    box.querySelector<HTMLElement>(".modal-foot button.primary") ??
+    focusables()[0];
   setTimeout(() => primary?.focus?.(), 0);
   return close;
 }
@@ -236,6 +247,8 @@ export type ErrorModalOptions = {
   consequence?: string;
   /** Aksi yang bisa diulang; tombol "Try again" hanya muncul kalau diisi. */
   retry?: () => void;
+  /** Koneksi terputus: tombol utama menjadi "Reconnect", bukan pengaturan. */
+  reconnect?: () => void;
 };
 
 /**
@@ -268,7 +281,18 @@ export function errorModal(title: string, err: unknown, opts: ErrorModalOptions 
     );
   }
   const canOpenSettings = info.settings && hasConnectionSettingsHandler();
-  const buttons: ModalButton[] = [
+  const reconnect = opts.reconnect;
+  const buttons: ModalButton[] = [];
+  if (reconnect) {
+    buttons.push({
+      label: "Reconnect",
+      onClick: () => {
+        reconnect();
+        return true;
+      },
+    });
+  }
+  buttons.push(
     {
       label: "Copy message",
       onClick: async () => {
@@ -281,7 +305,7 @@ export function errorModal(title: string, err: unknown, opts: ErrorModalOptions 
       },
     },
     { label: "Close" },
-  ];
+  );
   // "Try again" hanya muncul kalau pemanggil memberi aksi yang benar-benar bisa
   // diulang; jangan pernah menawarkan tombol yang tidak melakukan apa-apa.
   if (opts.retry) {
@@ -306,13 +330,28 @@ export function errorModal(title: string, err: unknown, opts: ErrorModalOptions 
   if (canOpenSettings) {
     buttons.splice(1, 0, {
       label: "Open connection settings",
-      primary: true,
       onClick: () => {
         if (!openConnectionSettings()) toast("No connection is open yet. Create one first.", "err");
       },
     });
   }
-  modal({ title, body, wide: true, buttons });
+  // Satu aksen saja di dialog galat, pada tombol yang paling berguna: aksi ulang
+  // kalau ada, kalau tidak log sesi. Tombol lain tetap sekunder supaya tidak ada
+  // dua ajakan yang bersaing.
+  const accent =
+    buttons.find((b) => b.label === "Reconnect") ??
+    buttons.find((b) => b.label === "Try again") ??
+    buttons.find((b) => b.label === "Open log") ??
+    buttons.find((b) => b.label === "Open connection settings");
+  if (accent) {
+    accent.primary = true;
+    // Tombol utama paling kanan, seperti di dialog lain: satu posisi untuk satu
+    // peran, supaya tangan tidak mencari tempat berbeda tiap dialog.
+    buttons.splice(buttons.indexOf(accent), 1);
+    buttons.push(accent);
+  }
+  modal({
+    tone: "danger", title, body, wide: true, buttons });
 }
 
 /** Pesan singkat di bawah tengah jendela. `ms` memperpanjang waktu tampil untuk

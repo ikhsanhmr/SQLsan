@@ -127,6 +127,22 @@ fn check_ssh_value(field: &str, value: &str) -> crate::DbResult<()> {
     Ok(())
 }
 
+/// Huruf, angka, titik, garis bawah, strip, dan plus: itu yang diterima ssh
+/// untuk nama user. Karakter lain (garis miring terbalik, spasi, kutip) ditolak
+/// ssh jauh kemudian dengan pesan yang tidak menyebut kolomnya.
+fn check_ssh_user(value: &str) -> crate::DbResult<()> {
+    if value
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '+'))
+    {
+        return Ok(());
+    }
+    Err(crate::DbError::Msg(
+        "SSH user may contain only letters, digits, dot, underscore, dash, and plus: ssh rejects other characters in a remote user name"
+            .into(),
+    ))
+}
+
 /// Spasi di dalam nilai host/nama: tidak berbahaya (tidak ada shell), tetapi
 /// selalu salah dan baru gagal jauh kemudian saat autentikasi. Path kunci tidak
 /// lewat sini karena path Windows boleh memuat spasi.
@@ -195,6 +211,10 @@ impl ConnectionConfig {
                     "SSH user must not contain \"@\": the destination is built as user@host".into(),
                 ));
             }
+            // Nama user diperiksa dengan aturan ssh sendiri. Dulu "CORP\\deploy"
+            // disebut sah di sini, padahal ssh menolaknya ("remote username
+            // contains invalid characters") dan pengguna hanya melihat galat ssh.
+            check_ssh_user(&ssh.user)?;
             if ssh.remote_host.trim().is_empty() {
                 return Err(crate::DbError::Msg("SSH remote host is empty".into()));
             }
@@ -291,7 +311,6 @@ mod tests {
             ("2001:db8::1", "deploy", "::1"),
             ("[2001:db8::1]", "deploy", "::1"),
             ("203.0.113.5:2222", "deploy", "10.0.0.5"),
-            ("bastion.example", "CORP\\deploy", "127.0.0.1"),
         ] {
             let cfg = with_ssh(host, user, remote);
             assert!(
@@ -391,6 +410,32 @@ mod tests {
         cfg.ssh.as_mut().unwrap().private_key_path =
             "C:\\Users\\Deploy User\\.ssh\\id_ed25519".into();
         assert!(cfg.validate().is_ok(), "path kunci berspasi harus diterima");
+    }
+
+    #[test]
+    fn ssh_user_with_a_backslash_is_rejected_with_the_field_name() {
+        // ssh menolak "CORP\\deploy" ("remote username contains invalid
+        // characters"); lebih baik pesannya datang dari sini dan menyebut kolomnya.
+        let cfg = with_ssh("bastion.example", "CORP\\deploy", "127.0.0.1");
+        let msg = cfg
+            .validate()
+            .expect_err("user dengan garis miring terbalik harus ditolak")
+            .to_string();
+        assert!(
+            msg.contains("SSH user"),
+            "pesan harus menyebut kolom: {msg}"
+        );
+        // Bentuk yang memang diterima ssh tetap lolos.
+        for user in [
+            "deploy",
+            "deploy.user",
+            "deploy_user",
+            "deploy-user",
+            "deploy+ci",
+        ] {
+            let cfg = with_ssh("bastion.example", user, "127.0.0.1");
+            assert!(cfg.validate().is_ok(), "harus diterima: {user}");
+        }
     }
 
     #[test]

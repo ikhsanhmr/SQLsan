@@ -2,13 +2,16 @@
 // docs/ui-sqlyog-reference.md: bilah judul, bilah menu, bilah alat + kombo database,
 // tab koneksi, panel kiri (filter + pohon objek), panel kanan (tab Query di atas,
 // tab hasil di bawah), bilah status berbagian.
+import { listen } from "@tauri-apps/api/event";
 import { api, inTauri, type ColumnInfo, type ConnectionConfig, type DatabaseInfo } from "./api";
 import appIcon from "./assets/app-icon.png";
 import { renderQueryTabStrip } from "./query-tabs";
 import { initTheme } from "./theme";
+import { initZoom } from "./zoom";
 import { confirmDialog, describeError, el, errorModal, menuKeyboard, modal, placeMenu, promptDialog, toast } from "./dialogs";
 import { applyDebugBarPref, createDebugBar, setDebugBarMounter } from "./debugbar";
 import { isConnectionLost, setConnectionSettingsHandler, setSessionLogHandler } from "./errors";
+import { withReconnectOnce } from "./reconnect";
 import { loadLayout, saveLayout, type Layout } from "./layout";
 import { buildFilteredQuery, duplicateColumns } from "./sqlfilter";
 import { loadPrefs } from "./prefs";
@@ -16,6 +19,18 @@ import { lastQuery, listSaved, deleteSaved, saveQuery, setLastQuery } from "./sa
 import { SqlEditor, ensureEditorTab } from "./editor";
 import { createAutoUpdater } from "./features/auto-update";
 import { createUpdaterControl } from "./features/updater";
+
+/// Tab yang pembatalannya diminta pengguna. Server MySQL 8 tidak mengembalikan
+/// galat saat kueri dibatalkan (hasilnya kosong tanpa pesan), jadi pembatalan
+/// dicatat di sini dan hasilnya disebut "Query cancelled", bukan "finished".
+const cancelRequested = new Set<string>();
+
+function takeCancel(key: string | undefined): boolean {
+  const k = key ?? "";
+  if (!cancelRequested.has(k)) return false;
+  cancelRequested.delete(k);
+  return true;
+}
 
 // Modul dialog dimuat saat dipakai: startup hanya memuat shell + editor.
 const adminMod = () => import("./features/admin");
@@ -151,6 +166,24 @@ const titleText = el("span", { class: "title", text: "SQLsan" });
 let updaterControl: ReturnType<typeof createUpdaterControl> | null = null;
 let announcedUpdate: string | null = null;
 const autoUpdater = createAutoUpdater({
+  // Pemasangan menutup proses tanpa beforeunload; simpan susunan tab dulu.
+  beforeInstall: () => persistTabs(),
+  // Unduhan disimpan di folder data (backend) dan dipakai lagi pada pembukaan
+  // berikutnya, dengan verifikasi tanda tangan ulang saat dibaca dari disk.
+  cache: inTauri()
+    ? {
+        fetch: () => api.updateFetch(),
+        cached: () => api.updateCached(),
+        install: () => api.updateInstallCached(),
+      }
+    : undefined,
+  // Kegagalan pembaruan juga ditulis ke <data_dir>/logs/update.log lewat backend,
+  // supaya laporan "pembaruan tidak pernah jalan" meninggalkan jejak yang bisa
+  // diperiksa, bukan hanya baris console yang hilang saat jendela ditutup.
+  logFailure: (message) => {
+    if (inTauri()) void api.logUpdate(message).catch(() => {});
+    else console.warn(`SQLsan: ${message}`);
+  },
   isBusy: async () => {
     if (!inTauri()) return false;
     try {
@@ -168,7 +201,7 @@ const autoUpdater = createAutoUpdater({
     }
   },
 });
-updaterControl = createUpdaterControl(autoUpdater);
+updaterControl = createUpdaterControl(autoUpdater, { beforeRelaunch: () => persistTabs() });
 
 const titlebar = el("div", { class: "titlebar" }, [
   brandMark,
@@ -186,9 +219,16 @@ for (const name of menuNames) {
 }
 
 const dbCombo = el("select", { class: "db-combo", title: "Active database" }) as HTMLSelectElement;
+/** Tooltip kombo database selalu menyebut nama penuh pilihan aktif: kombo
+ *  memotong nama panjang, dan tanpa tooltip namanya tidak bisa dibaca utuh. */
+function syncDbComboTitle() {
+  const label = dbCombo.selectedOptions[0]?.text ?? "";
+  dbCombo.title = label ? `Active database: ${label}` : "Active database";
+}
 dbCombo.onchange = () => {
   const previous = state.currentDb;
   const next = dbCombo.value;
+  syncDbComboTitle();
   state.currentDb = next;
   state.currentTable = "";
   refreshTree(filterInput.value);
@@ -209,6 +249,7 @@ async function switchDatabase(next: string, previous: string): Promise<boolean> 
   } catch (e) {
     state.currentDb = previous;
     applyDatabaseSelection(dbCombo, previous);
+  syncDbComboTitle();
     state.currentTable = "";
     refreshTree(filterInput.value);
     updateTitle();
@@ -223,21 +264,48 @@ const toolbar = el("div", { class: "toolbar", role: "toolbar", "aria-label": "Ma
 
 const newConnBtn = tbBtn("connect", "New connection", () => connectionDialog(null, refreshConnections));
 const runBtn = tbBtn("run", "Run the query in the active tab (F9)", () => runCurrent(true), "Run");
+// Aksi utama aplikasi: satu-satunya tombol beraksen penuh di toolbar.
+runBtn.classList.add("primary");
 const stopBtn = tbBtn(
   "stop",
   "Stop the running query",
   async () => {
+    const key = editor.activeTab()?.id ?? "";
+    cancelRequested.add(key);
+    stopBtn.disabled = true;
     try {
       await api.cancelQuery(editor.activeTab()?.id);
       // Permintaan pembatalan bukan hasil: server bisa butuh waktu menghentikan
       // kueri, jadi jangan mengaku sudah berhenti.
       setStatus("Cancelling… asked the server to stop the query; it may take a moment.");
+      // Kalau server tidak menjawab, Stop tidak boleh mati selamanya: pengguna
+      // harus bisa meminta batal lagi, bukan terjebak menunggu kueri yang tidak
+      // berhenti.
+      window.setTimeout(() => {
+        if (!queryRunning) return;
+        stopBtn.disabled = false;
+        setStatus("Cancel requested. The server has not answered yet; press Stop again to ask again.");
+      }, 5000);
     } catch (e) {
+      cancelRequested.delete(key);
+      stopBtn.disabled = false;
+      setStatus("Cancel failed.");
       errorModal("Cannot cancel", e);
     }
   },
   "Stop",
 );
+/// Tombol yang hanya berguna saat ada kueri berjalan. Stop selalu aktif adalah
+/// cacat keadaan: pengguna menekannya dan tidak terjadi apa pun.
+let queryRunning = false;
+
+function setQueryRunning(running: boolean) {
+  queryRunning = running;
+  stopBtn.disabled = !running;
+  runBtn.disabled = running;
+}
+setQueryRunning(false);
+
 const formatBtn = tbBtn("format", "Format SQL in the active tab", () => {
   const sql = editor.activeSql();
   if (!sql.trim()) return toast("Editor is empty.", "err");
@@ -251,7 +319,7 @@ const designerBtn = tbBtn("table", "Table designer", () => {
   void designerMod().then((m) => m.designTableDialog(state.currentDb, state.currentTable || null, () => refreshTree()));
 });
 const backupBtn = tbBtn("backup", "Backup (SQL dump)", () => void backupMod().then((m) => m.dumpDialog(state.databases)));
-const restoreBtn = tbBtn("restore", "Restore / execute script", () =>
+const restoreBtn = tbBtn("restore", "Run script", () =>
   void backupMod().then((m) => m.restoreDialog(() => refreshTree())),
 );
 const importBtn = tbBtn("import", "Import CSV", () => openImportCsv(state.databases, state.currentDb, state.currentTable));
@@ -523,7 +591,53 @@ const paintDebug = () => {
   ].join(" | ");
 };
 
-app.append(titlebar, menubar, toolbar, connTabs, el("div", { class: "body" }, [sidebar, main]));
+// Pegangan selebar 5 px untuk melebarkan panel kiri: nama database dan tabel
+// yang panjang hanya terbaca utuh lewat tooltip kalau panelnya sempit.
+const sideSplit = el("div", {
+  class: "side-split",
+  role: "separator",
+  "aria-orientation": "vertical",
+  "aria-label": "Resize the left panel",
+  tabindex: "0",
+  title: "Drag to resize the left panel",
+});
+{
+  let startX = 0;
+  let startW = 0;
+  const clampWidth = (w: number) => {
+    // Di jendela sempit panel kiri tidak boleh memakan lebih dari 120 px ruang
+    // grid, jadi batas atasnya mengikuti lebar jendela.
+    const max = window.innerWidth < 1000 ? 300 : 420;
+    return Math.max(168, Math.min(max, w));
+  };
+  sideSplit.addEventListener("pointerdown", (ev) => {
+    startX = ev.clientX;
+    startW = sidebar.getBoundingClientRect().width;
+    sideSplit.setPointerCapture(ev.pointerId);
+    sideSplit.classList.add("dragging");
+  });
+  sideSplit.addEventListener("pointermove", (ev) => {
+    if (!sideSplit.hasPointerCapture(ev.pointerId)) return;
+    const w = clampWidth(startW + (ev.clientX - startX));
+    sidebar.style.width = `${w}px`;
+    sidebar.style.flexBasis = `${w}px`;
+  });
+  const stopDrag = (ev: PointerEvent) => {
+    if (sideSplit.hasPointerCapture(ev.pointerId)) sideSplit.releasePointerCapture(ev.pointerId);
+    sideSplit.classList.remove("dragging");
+  };
+  sideSplit.addEventListener("pointerup", stopDrag);
+  sideSplit.addEventListener("pointercancel", stopDrag);
+  // Papan ketik: panah kiri/kanan menggeser pegangan.
+  sideSplit.addEventListener("keydown", (ev) => {
+    if (ev.key !== "ArrowLeft" && ev.key !== "ArrowRight") return;
+    ev.preventDefault();
+    const w = clampWidth(sidebar.getBoundingClientRect().width + (ev.key === "ArrowRight" ? 16 : -16));
+    sidebar.style.width = `${w}px`;
+    sidebar.style.flexBasis = `${w}px`;
+  });
+}
+app.append(titlebar, menubar, toolbar, connTabs, el("div", { class: "body" }, [sidebar, sideSplit, main]));
 if (debugBar) app.append(debugBar);
 // Preferensi "Show debug bar" langsung berlaku tanpa menyalakan ulang aplikasi.
 setDebugBarMounter((on) => {
@@ -543,6 +657,8 @@ setDebugBarMounter((on) => {
 
 function setStatus(text: string) {
   statusMessage.textContent = text;
+  // Status dipotong elipsis kalau panjang; tooltip menjaga teks utuhnya terbaca.
+  statusMessage.title = text;
 }
 
 /// Versi aplikasi dari backend (env CARGO_PKG_VERSION); satu-satunya sumber.
@@ -623,7 +739,14 @@ function renderResultTabs() {
     });
     t.append(el("span", { class: "num", text: it.num }), el("span", { text: it.label }));
     if (it.count) t.append(el("span", { class: "rtab-count", text: String(it.count) }));
-    t.onclick = it.onClick ?? (() => setStatus("Results are shown in the grid below."));
+    t.onclick =
+      it.onClick ??
+      (() => {
+        setStatus("Results are shown in the grid below.");
+        // Fokus ikut pindah ke panel hasil: tanpa ini Tab berikutnya kembali ke
+        // tempat yang tidak terduga dari sudut pandang pengguna papan ketik.
+        grid.focus();
+      });
     resultTabs.append(t);
   }
 }
@@ -634,7 +757,12 @@ function renderConnTabs() {
   const tab = el("div", {
     class: `conn-tab${state.connected ? " active" : ""}${current?.read_only ? " production" : ""}`,
   });
-  tab.append(el("span", { text: state.connected ? state.connectionName : "Not connected" }));
+  // Label tab koneksi: satu baris dengan elipsis, dan nama penuh di title.
+  // Tanpa ini, satu nama panjang melipat tab jadi tiga baris dan menambah
+  // tinggi bilah tab 32 px.
+  const connLabel = state.connected ? state.connectionName : "Not connected";
+  tab.setAttribute("title", connLabel);
+  tab.append(el("span", { class: "conn-tab-label", text: connLabel, title: connLabel }));
   const x = el("button", { type: "button", class: "x", text: "✕", title: "Disconnect" });
   x.onclick = async (ev) => {
     ev.stopPropagation();
@@ -706,7 +834,7 @@ function openMenu(name: string) {
   } else if (name === "Database") {
     item("Create table…", () => void designerMod().then((m) => m.designTableDialog(state.currentDb, null, () => refreshTree())));
     item("Backup database…", () => void backupMod().then((m) => m.dumpDialog(state.databases)));
-    item("Restore…", () => void backupMod().then((m) => m.restoreDialog(() => refreshTree())));
+    item("Run script…", () => void backupMod().then((m) => m.restoreDialog(() => refreshTree())));
   } else if (name === "Table") {
     item("Table designer…", () => void designerMod().then((m) => m.designTableDialog(state.currentDb, state.currentTable || null, () => refreshTree())));
     item("Export table…", () => void exportTable(state.currentDb, state.currentTable));
@@ -829,6 +957,7 @@ function applyConnected(
   // gagal, inilah keadaan yang benar: kombo kembali ke sini, bukan ke nilai kosong.
   state.sessionDb = cfg?.default_database ?? "";
   applyDatabaseSelection(dbCombo, state.currentDb);
+  syncDbComboTitle();
   refreshTree(filterInput.value);
   renderConnTabs();
   updateTitle();
@@ -927,8 +1056,15 @@ async function disconnect() {
     errorModal("Disconnect failed", e);
   }
   clearConnectionView();
+  grid.showNotice({
+    title: "Not connected",
+    body: "Choose a connection on the left, or create one. Rows appear here after you run a query.",
+    status: "No connection.",
+    actionLabel: "New connection…",
+    onAction: () => connectionDialog(null, refreshConnections),
+  });
   await refreshConnections();
-  setStatus("Disconnected.");
+  setStatus("No connection.");
 }
 
 async function refreshDatabases() {
@@ -977,6 +1113,7 @@ function refreshTree(filter = "") {
     openTable: (db, table) => void openTable(db, table),
     showDdl: (db, name, kind) => void showDdl(db, name, kind),
     designTable: (db, table) => void designerMod().then((m) => m.designTableDialog(db, table, () => refreshTree())),
+    newTable: (db) => void designerMod().then((m) => m.designTableDialog(db, null, () => refreshTree())),
     exportTable: (db, table) => void exportTable(db, table),
     importCsv: (db, table) => openImportCsv(state.databases, db, table),
   });
@@ -1054,6 +1191,7 @@ async function runSql(sql: string, db?: string, table?: string) {
   const targetTable = table ?? "";
   if (targetTable) state.currentTable = targetTable;
   const started = performance.now();
+  setQueryRunning(true);
   try {
     // SQL-09: lebih dari satu pernyataan dijalankan berurutan lewat run_script;
     // MySQL menolak beberapa pernyataan dalam satu eksekusi biasa.
@@ -1087,6 +1225,18 @@ async function runSql(sql: string, db?: string, table?: string) {
     setLastQuery(state.connectionId || "no-connection", sql);
     addEntry(state.connectionId || "no-connection", { sql, at: Date.now(), ok: true, ms: rs.elapsed_ms });
     const total = performance.now() - started;
+    if (takeCancel(editor.activeTab()?.id)) {
+      hideTruncation();
+      grid.showNotice({
+        title: "Query cancelled.",
+        body: "No rows are shown. The statement was stopped before it finished.",
+        status: "Cancelled.",
+        actionLabel: "Run the query again",
+        onAction: () => void runSql(sql, db, table),
+      });
+      setStatus("Cancelled.");
+      return;
+    }
     setStatus(`Query finished in ${(total / 1000).toFixed(2)} s.`);
     showTruncation(rs);
     // Panel hasil baru saja mendapat kepala kolom, bilah filter, dan chip
@@ -1097,6 +1247,21 @@ async function runSql(sql: string, db?: string, table?: string) {
     editor.markClean();
     renderResultTabs();
   } catch (e) {
+    // Pembatalan punya jalurnya sendiri: tidak ada dialog galat, karena pengguna
+    // sendiri yang meminta kueri berhenti. MariaDB mengembalikan galat 1317,
+    // MySQL 8 tidak mengembalikan apa pun; keduanya harus berbunyi sama.
+    if (takeCancel(editor.activeTab()?.id)) {
+      hideTruncation();
+      grid.showNotice({
+        title: "Query cancelled.",
+        body: "No rows are shown. The statement was stopped before it finished.",
+        status: "Cancelled.",
+        actionLabel: "Run the query again",
+        onAction: () => void runSql(sql, db, table),
+      });
+      setStatus("Cancelled.");
+      return;
+    }
     // S6: hasil lama tidak boleh tampak seperti hasil query yang baru gagal.
     grid.markStale("last query failed");
     hideTruncation();
@@ -1110,7 +1275,25 @@ async function runSql(sql: string, db?: string, table?: string) {
         ? "The grid is empty now: nothing on screen comes from this statement."
         : "The rows still shown are from an earlier query, not from this one.",
       retry: () => void runSql(sql, db, table),
+      // Koneksi terputus: tindakan yang paling dicari adalah menyambung lagi,
+      // jadi tombol utama dialog ini "Reconnect", bukan pengaturan koneksi.
+      reconnect: isConnectionLost(e) ? () => void connect(state.connectionId || "", { keepDatabase: true }) : undefined,
     });
+    // Koneksi terputus dan sambung ulang gagal: keadaan ini punya tombolnya sendiri.
+    if (isConnectionLost(e)) {
+      grid.showNotice({
+        title: "Connection lost. No rows are shown.",
+        body: "The rows you saw before came from an earlier query and were cleared. Reconnect, then run the query again.",
+        status: "Connection lost.",
+        actionLabel: "Reconnect",
+        onAction: () => {
+          if (state.connectionId) void connect(state.connectionId, { keepDatabase: true });
+        },
+      });
+      setStatus("Connection lost.");
+    }
+  } finally {
+    setQueryRunning(false);
   }
 }
 
@@ -1580,18 +1763,17 @@ function persistTabs() {
 }
 
 /// Jalankan aksi; kalau koneksi putus, sambung ulang sekali lalu ulangi.
+/// Perilakunya ada di ./reconnect supaya bisa diuji tanpa memuat aplikasi.
 async function withReconnect<T>(fn: () => Promise<T>): Promise<T> {
-  try {
-    return await fn();
-  } catch (e) {
-    if (!inTauri() || !state.connectionId || !isConnectionLost(e)) throw e;
-    setStatus("Connection lost. Reconnecting…");
-    const ok = await connect(state.connectionId, { quiet: true });
-    if (!ok) throw e;
-    setStatus("Reconnected. Retrying the query…");
-    return await fn();
-  }
+  return withReconnectOnce({
+    run: fn,
+    isLost: isConnectionLost,
+    canReconnect: () => inTauri() && Boolean(state.connectionId),
+    reconnect: () => connect(state.connectionId, { quiet: true }),
+    onStatus: setStatus,
+  });
 }
+
 
 /// Dialog pengaturan untuk koneksi yang sedang dipakai (target tombol
 /// "Open connection settings" di dialog galat).
@@ -1813,7 +1995,13 @@ async function restoreWindowSize(layout: Layout) {
   if (!inTauri() || !layout.window) return;
   try {
     const { getCurrentWindow, LogicalSize } = await import("@tauri-apps/api/window");
-    await getCurrentWindow().setSize(new LogicalSize(layout.window.width, layout.window.height));
+    // Ukuran tersimpan bisa berasal dari monitor yang lebih besar: tanpa batas
+    // ini jendela terbuka melewati tepi layar dan tombolnya tidak terjangkau.
+    const availW = window.screen?.availWidth ?? 1280;
+    const availH = window.screen?.availHeight ?? 800;
+    const width = Math.max(900, Math.min(layout.window.width, availW - 40));
+    const height = Math.max(560, Math.min(layout.window.height, availH - 60));
+    await getCurrentWindow().setSize(new LogicalSize(width, height));
   } catch {
     /* tanpa izin jendela: biarkan ukuran apa adanya */
   }
@@ -1852,9 +2040,110 @@ renderResultTabs();
 ensureEditorTab(editor);
 renderQueryTabs();
 syncReadOnlyCombo();
+/**
+ * Penjagaan tutup jendela.
+ *
+ * Backend menahan CloseRequested dan meminta UI memutuskan. Kalau ada tab yang
+ * belum tersimpan (penanda dirty), jendela tidak ditutup sebelum pengguna
+ * memilih. Bawaannya AMAN: permintaan tutup dibatalkan lebih dulu, jadi Escape
+ * atau klik di luar dialog berarti batal, bukan "tutup tanpa menyimpan".
+ */
+function guardWindowClose() {
+  if (!inTauri()) return;
+  void listen("close-requested", () => {
+    void handleCloseRequest();
+  });
+}
+
+async function handleCloseRequest(): Promise<void> {
+  // Batal dulu: apa pun yang terjadi setelah ini (Escape, klik overlay, galat),
+  // jendela tetap terbuka. Hanya tombol tutup yang benar-benar menutup.
+  try {
+    await api.cancelClose();
+  } catch {
+    // Backend sudah tidak menunggu; lanjut saja.
+  }
+  const dirty = editor.tabsList().filter((t) => t.dirty);
+  if (dirty.length === 0) {
+    persistTabs();
+    await api.closeWindow();
+    return;
+  }
+  const names = dirty.map((t) => t.title).slice(0, 3).join(", ");
+  const more = dirty.length > 3 ? ` and ${dirty.length - 3} more` : "";
+  modal({
+    title: dirty.length === 1 ? "1 tab has unsaved changes" : `${dirty.length} tabs have unsaved changes`,
+    body: el("div", {}, [
+      el("p", { class: "hint", text: `${names}${more}.` }),
+      el("p", {
+        class: "hint",
+        text:
+          "Saving here means keeping the SQL so the tab opens again next time. " +
+          "Closing without saving discards what you typed in those tabs.",
+      }),
+    ]),
+    buttons: [
+      { label: "Cancel" },
+      {
+        label: "Close without saving",
+        onClick: () => {
+          void api.closeWindow();
+        },
+      },
+      {
+        label: "Save and close",
+        primary: true,
+        onClick: () => {
+          persistTabs();
+          void api.closeWindow();
+        },
+      },
+    ],
+  });
+}
+
 syncRowButtons();
 updateTitle();
 // Saat start tinggi jendela belum tentu terukur; hitung sekali setelah tata letak.
 if (typeof requestAnimationFrame === "function") requestAnimationFrame(fitPanes);
 else fitPanes();
+// Jalan keluar Tab ditulis di bilah status saat editor mendapat fokus: Tab
+// memasukkan indentasi (konvensi editor kode), jadi pengguna papan ketik harus
+// tahu cara keluar tanpa mencoba-coba.
+// Kalimatnya harus muat di jendela minimum 900 px: petunjuk yang terpotong
+// elipsis lebih buruk daripada tidak ada.
+editor.onFocusHint = () => setStatus("Tab indents. Escape then Tab leaves the editor.");
+// Tab kotor tidak ditutup diam-diam: tiga pilihan yang sama dengan dialog tutup
+// jendela, supaya satu kebiasaan berlaku di kedua tempat.
+editor.onCloseDirtyTab = (title) =>
+  new Promise<boolean>((resolve) => {
+    let answered = false;
+    const answer = (ok: boolean) => {
+      if (answered) return;
+      answered = true;
+      resolve(ok);
+    };
+    modal({
+      title: `Close "${title}"?`,
+      body: el("p", {
+        class: "hint",
+        text: "This tab has changes that are not saved yet. Saving keeps its SQL so the tab opens again next time.",
+      }),
+      buttons: [
+        { label: "Cancel", onClick: () => answer(false) },
+        { label: "Close without saving", onClick: () => answer(true) },
+        {
+          label: "Save and close",
+          primary: true,
+          onClick: () => {
+            persistTabs();
+            answer(true);
+          },
+        },
+      ],
+    });
+  });
+guardWindowClose();
+// Zoom aplikasi: batas jelas dan Ctrl+0 selalu kembali ke 100%.
+initZoom();
 setStatus(inTauri() ? "Ready. Choose a connection to start." : "Preview mode without backend.");

@@ -135,6 +135,29 @@ describe("unduhan pembaruan otomatis", () => {
     expect(update.install).toHaveBeenCalledTimes(1);
   });
 
+  it("percobaan kedua mengunduh lagi setelah pemasangan pertama gagal", async () => {
+    const pertama = fakeUpdate("0.1.4");
+    pertama.install.mockRejectedValue(new Error("installer refused to start"));
+    const kedua = fakeUpdate("0.1.4");
+    checkMock.mockResolvedValueOnce(pertama as never).mockResolvedValueOnce(kedua as never);
+    const { updater } = makeUpdater();
+
+    updater.start();
+    await vi.advanceTimersByTimeAsync(AUTO_UPDATE_STARTUP_DELAY_MS);
+    expect(updater.snapshot().phase).toBe("ready");
+
+    const outcome = await updater.install();
+    expect(outcome).toMatchObject({ ok: false, reason: "failed" });
+    // Unduhan tersimpan dilepas: tanpa ini pemeriksaan berikutnya langsung
+    // kembali dan tombol Check now tidak melakukan apa pun.
+    expect(pertama.close).toHaveBeenCalledTimes(1);
+
+    await updater.download();
+    expect(checkMock).toHaveBeenCalledTimes(2);
+    expect(kedua.download).toHaveBeenCalledTimes(1);
+    expect(updater.snapshot()).toMatchObject({ phase: "ready", version: "0.1.4" });
+  });
+
   it("menolak memasang kalau belum ada unduhan yang siap", async () => {
     const { updater } = makeUpdater();
 
@@ -159,6 +182,70 @@ describe("unduhan pembaruan otomatis", () => {
     // Tidak ada unduhan yang bisa dipasang setelah gagal.
     expect(await updater.install()).toEqual({ ok: false, reason: "not-ready" });
     warn.mockRestore();
+  });
+
+  it("memakai paket tersimpan tanpa mengunduh ulang, dan memasangnya dari disk", async () => {
+    const cache = {
+      fetch: vi.fn(async () => ({ version: "0.1.9", bytes: 2048 })),
+      cached: vi.fn(async () => null),
+      install: vi.fn(async () => {}),
+    };
+    const states: AutoUpdateSnapshot[] = [];
+    const updater = createAutoUpdater({
+      isBusy: async () => false,
+      onState: (s) => states.push({ ...s }),
+      cache,
+    });
+    active = updater;
+    await updater.download();
+    expect(cache.fetch).toHaveBeenCalledTimes(1);
+    expect(checkMock).not.toHaveBeenCalled();
+    expect(states[states.length - 1]).toMatchObject({ phase: "ready", version: "0.1.9" });
+    const outcome = await updater.install();
+    expect(outcome.ok).toBe(true);
+    expect(cache.install).toHaveBeenCalledTimes(1);
+  });
+
+  it("menawarkan paket tersimpan saat start tanpa menunggu jaringan", async () => {
+    const cache = {
+      fetch: vi.fn(async () => null),
+      cached: vi.fn(async () => "0.1.9"),
+      install: vi.fn(async () => {}),
+    };
+    const states: AutoUpdateSnapshot[] = [];
+    const updater = createAutoUpdater({
+      isBusy: async () => false,
+      onState: (s) => states.push({ ...s }),
+      cache,
+    });
+    active = updater;
+    updater.start();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(cache.cached).toHaveBeenCalled();
+    expect(states.some((s) => s.phase === "ready" && s.version === "0.1.9")).toBe(true);
+    expect(checkMock).not.toHaveBeenCalled();
+  });
+
+  it("kegagalan jalur paket tersimpan dicatat, bukan dilempar", async () => {
+    const logged: string[] = [];
+    const cache = {
+      fetch: vi.fn(async () => {
+        throw "Download request failed with status: 404 Not Found";
+      }),
+      cached: vi.fn(async () => null),
+      install: vi.fn(async () => {}),
+    };
+    const updater = createAutoUpdater({
+      isBusy: async () => false,
+      onState: () => {},
+      logFailure: (m) => logged.push(m),
+      cache,
+    });
+    active = updater;
+    const snap = await updater.download();
+    expect(snap.phase).toBe("failed");
+    expect(logged.join(" ")).toContain("404");
   });
 
   it("tidak memeriksa apa pun kalau pengguna mematikan unduhan otomatis", async () => {

@@ -14,7 +14,7 @@
         "width": 1280,
         "height": 800,
         "minWidth": 900,
-        "minHeight": 560,
+        "minHeight": 620,
         "resizable": true,
         "maximizable": true
       }
@@ -40,6 +40,9 @@
     "windows": {
       "webviewInstallMode": {
         "type": "downloadBootstrapper"
+      },
+      "nsis": {
+        "installerIcon": "icons/icon.ico"
       }
     },
     "shortDescription": "Klien MySQL/MariaDB",

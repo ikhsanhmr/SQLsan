@@ -17,7 +17,46 @@ export type UpdaterControl = {
   render: (snapshot: AutoUpdateSnapshot) => void;
 };
 
-export function createUpdaterControl(updater: AutoUpdater): UpdaterControl {
+/**
+ * Pesan galat pembaruan dalam bahasa manusia: sebab dan langkah berikutnya.
+ * Teks asli dari lapisan HTTP tidak pernah ditampilkan di jendela; ia sudah
+ * dicatat di <data_dir>/logs/update.log untuk kita.
+ */
+export function explainUpdateFailure(raw: string): string {
+  const t = (raw || "").toLowerCase();
+  if (t.includes("404") || t.includes("not found")) {
+    return "The update file was not found on the server. Try again later; if it keeps failing, download the update from the releases page.";
+  }
+  if (
+    t.includes("no space") ||
+    t.includes("disk") ||
+    t.includes("storage") ||
+    t.includes("quota")
+  ) {
+    return "Not enough disk space to download the update. Free some space, then try again.";
+  }
+  if (
+    t.includes("connect") ||
+    t.includes("dns") ||
+    t.includes("timed out") ||
+    t.includes("timeout") ||
+    t.includes("error sending request") ||
+    t.includes("network") ||
+    t.includes("offline")
+  ) {
+    return "Could not reach the update server. Check your connection, then try again.";
+  }
+  return "The update could not be fetched. Try again; the raw message is in the update log.";
+}
+
+export function createUpdaterControl(
+  updater: AutoUpdater,
+  hooks: {
+    /** Dipanggil sebelum relaunch: relaunch juga mengakhiri proses tanpa
+     *  beforeunload. */
+    beforeRelaunch?: () => void;
+  } = {},
+): UpdaterControl {
   const wrap = el("div", { class: "upd-wrap" });
   const btn = el("button", { class: "upd-btn", title: "Check for updates" });
   btn.innerHTML = ICON;
@@ -84,7 +123,9 @@ export function createUpdaterControl(updater: AutoUpdater): UpdaterControl {
         return;
       case "ready":
         status.textContent = `Version ${snapshot.version ?? "?"} is downloaded and ready to install.`;
-        detail.textContent = "Installing is up to you: the app never installs an update by itself.";
+        detail.textContent =
+          "Installing is up to you: the app never installs an update by itself. " +
+          "Installing closes SQLsan first, so save what you need before you press Install now.";
         setActions([
           { label: "Install now", primary: true, onClick: () => void install() },
           { label: "Later", onClick: close },
@@ -96,8 +137,10 @@ export function createUpdaterControl(updater: AutoUpdater): UpdaterControl {
         setActions([{ label: "Check now", onClick: () => void updater.download() }]);
         return;
       case "failed":
-        status.textContent = "Could not get the update.";
-        detail.textContent = snapshot.error ?? "";
+        // Satu kalimat untuk pengguna, satu baris mentah di log - bukan dua
+        // pesan berbeda untuk kegagalan yang sama.
+        status.textContent = "Update failed.";
+        detail.textContent = explainUpdateFailure(snapshot.error ?? "");
         setActions([{ label: "Try again", onClick: () => void updater.download() }]);
         return;
       default:
@@ -119,7 +162,16 @@ export function createUpdaterControl(updater: AutoUpdater): UpdaterControl {
       // ulang sendiri.
       status.textContent = "Update installed.";
       detail.textContent = "Restart SQLsan to finish.";
-      setActions([{ label: "Restart", primary: true, onClick: () => void relaunch() }]);
+      setActions([
+        {
+          label: "Restart",
+          primary: true,
+          onClick: () => {
+            hooks.beforeRelaunch?.();
+            void relaunch();
+          },
+        },
+      ]);
       return;
     }
     if (outcome.reason === "busy") {
@@ -130,7 +182,7 @@ export function createUpdaterControl(updater: AutoUpdater): UpdaterControl {
     }
     if (outcome.reason === "failed") {
       status.textContent = "The update could not be installed.";
-      detail.textContent = outcome.message ?? "";
+      detail.textContent = explainUpdateFailure(outcome.message ?? "");
       setActions([{ label: "Check now", onClick: () => void updater.download() }]);
       return;
     }

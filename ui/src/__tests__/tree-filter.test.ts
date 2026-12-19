@@ -24,6 +24,7 @@ const actions = {
   designTable: vi.fn(),
   exportTable: vi.fn(),
   importCsv: vi.fn(),
+  newTable: vi.fn(),
 };
 
 let host: HTMLElement;

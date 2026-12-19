@@ -13,7 +13,7 @@ import {
 } from "../csv";
 import { rowsToText, quoteSqlValue, toInsert, toJson } from "../copy";
 import { buildFilteredQuery, duplicateColumns } from "../sqlfilter";
-import { explainError, isConnectionLost } from "../errors";
+import { explainError, isConnectionLost, rawErrorText } from "../errors";
 import { emptyLayout, loadLayout, saveLayout } from "../layout";
 import { loadPrefs, savePrefs } from "../prefs";
 import { deleteSaved, lastQuery, listSaved, saveQuery, setLastQuery } from "../saved-queries";
@@ -203,9 +203,35 @@ describe("klasifikasi galat", () => {
     expect(explainError("syntax error near SELECT (1064)").settings).toBe(false);
   });
 
+  it("pesan galat yang ditampilkan bebas URL pustaka dan awalan teknis", () => {
+    const mentah =
+      "connection failed: peer closed connection without sending TLS close_notify: https://docs.rs/rustls/latest/rustls/manual/_03_howto/index.html#unexpected-eof";
+    const info = explainError(new Error(mentah));
+    expect(info.message).toBe("peer closed connection without sending TLS close_notify");
+    expect(info.message).not.toContain("http");
+    expect(info.message).not.toContain("connection failed:");
+    // Pesan mentah tetap utuh untuk log.
+    expect(rawErrorText(new Error(mentah))).toBe(mentah);
+  });
+
   it("koneksi putus dikenali untuk sambung ulang otomatis", () => {
     expect(isConnectionLost("Lost connection to MySQL server during query (2013)")).toBe(true);
     expect(isConnectionLost("You have an error in your SQL syntax (1064)")).toBe(false);
+  });
+
+  it("socket yang diputus server (EOF tanpa kode MySQL) juga koneksi putus", () => {
+    // Pesan asli yang keluar saat koneksi dibunuh di tengah kueri, diukur
+    // lewat crates/sqlsan-db/tests/runtime_truth.rs pada MySQL 8 dan MariaDB.
+    const kasus = [
+      "connection failed: peer closed connection without sending TLS close_notify: https://docs.rs/rustls/latest/rustls/manual/_03_howto/index.html#unexpected-eof",
+      "connection failed: expected to read 4 bytes, got 0 bytes at EOF",
+    ];
+    for (const pesan of kasus) {
+      expect(isConnectionLost(pesan), pesan).toBe(true);
+      const info = explainError(new Error(pesan));
+      expect(info.kind, pesan).toBe("connection-lost");
+      expect(info.suggestion.length, pesan).toBeGreaterThan(10);
+    }
   });
 });
 
