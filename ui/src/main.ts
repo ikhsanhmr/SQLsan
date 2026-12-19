@@ -42,7 +42,7 @@ const prefsMod = () => import("./features/preferences");
 import { filterTree, renderTree, showDdl } from "./features/browse";
 import { connectionDialog, emptyConnection, renderConnectionList, setLoadNotes } from "./features/connections";
 import { formatSql, statementCount } from "./format";
-import { ResultGrid } from "./grid";
+import { ResultGrid, SINGLE_TABLE_INSERT } from "./grid";
 import { addEntry, clearHistory, listEntries } from "./history";
 import { cellText, needsConfirmation } from "./lib";
 import { largeExportMessage, nullBoxState, planColumns, shouldWarnLargeExport, type ColumnPlan } from "./rowplan";
@@ -1485,7 +1485,7 @@ async function addRowDialog() {
   const db = grid.currentDatabase();
   const table = grid.currentTable();
   if (!table) {
-    toast("This result is not from a single table, so rows cannot be inserted.", "err");
+    toast(SINGLE_TABLE_INSERT, "err");
     return;
   }
   // N26: nullability dan default diambil dari metadata tabel. Tanpa itu semua
