@@ -16,6 +16,19 @@ export function validateDesign(design: TableDesign): string[] {
   const problems: string[] = [];
   if (!design.name.trim()) problems.push("Table name is required.");
   if (!design.columns.length) problems.push("A table needs at least one column.");
+  // Charset dan collation ditulis ke skrip, jadi harus berbentuk nama yang sah.
+  const charset = (design.charset ?? "").trim();
+  const collation = (design.collation ?? "").trim();
+  if (!charset) problems.push("Table charset is required, for example utf8mb4.");
+  if (!collation) problems.push("Table collation is required, for example utf8mb4_unicode_ci.");
+  for (const [label, value] of [
+    ["charset", charset],
+    ["collation", collation],
+  ]) {
+    if (value && !/^[A-Za-z0-9_]+$/.test(value)) {
+      problems.push(`Table ${label} may contain only letters, digits, and underscore: ${value}`);
+    }
+  }
   const seen = new Set<string>();
   for (const c of design.columns) {
     const name = c.name.trim();
@@ -81,6 +94,9 @@ export async function designTableDialog(db: string, table: string | null, onDone
         foreign_keys: [],
         engine: "InnoDB",
         charset: "utf8mb4",
+        // Sama dengan TableDesign::blank di backend: collation yang ada di
+        // MySQL 8 dan MariaDB 10.11, jadi skrip yang sama berperilaku sama.
+        collation: "utf8mb4_unicode_ci",
         comment: "",
       };
     }
@@ -210,8 +226,35 @@ export async function designTableDialog(db: string, table: string | null, onDone
   renderIdx();
   renderFk();
 
+  // Charset dan collation tabel: ditampilkan sebagai pilihan yang bisa diubah,
+  // bukan diwarisi diam-diam dari server. Bawaannya collation yang ada di kedua
+  // server, supaya ORDER BY dan perbandingan teks tidak berubah saat skrip
+  // dijalankan di server lain.
+  const charsetInput = el("input", {
+    type: "text",
+    value: design.charset || "utf8mb4",
+    "aria-label": "Table charset",
+  }) as HTMLInputElement;
+  charsetInput.onchange = () => (design.charset = charsetInput.value.trim());
+  const collationInput = el("input", {
+    type: "text",
+    value: design.collation || "utf8mb4_unicode_ci",
+    "aria-label": "Table collation",
+  }) as HTMLInputElement;
+  collationInput.onchange = () => (design.collation = collationInput.value.trim());
+  const tableOptions = el("div", { class: "form" }, [
+    el("p", {
+      class: "hint",
+      text: "Charset and collation are written into the script, so the same script behaves the same on MySQL 8 and MariaDB.",
+    }),
+    el("label", { class: "field" }, [el("span", { text: "Charset" }), charsetInput]),
+    el("label", { class: "field" }, [el("span", { text: "Collation" }), collationInput]),
+  ]);
+
   const body = el("div", { class: "design" }, [
     el("p", { class: "hint", text: `Database ${db}${table ? ` · table ${table}` : " · new table"}` }),
+    el("h3", { text: "Table options" }),
+    tableOptions,
     el("h3", { text: "Columns" }),
     colsHost,
     el("h3", { text: "Index" }),

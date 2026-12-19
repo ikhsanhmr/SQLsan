@@ -14,11 +14,25 @@ const base = (): TableDesign => ({
   foreign_keys: [],
   engine: "InnoDB",
   charset: "utf8mb4",
+  collation: "utf8mb4_unicode_ci",
   comment: "",
 });
 
 describe("validateDesign", () => {
   it("menerima desain yang wajar", () => {
+    expect(validateDesign(base())).toEqual([]);
+  });
+
+  it("collation wajib dan hanya boleh nama yang sah", () => {
+    const kosong = base();
+    kosong.collation = "  ";
+    expect(validateDesign(kosong).some((p) => /collation is required/.test(p))).toBe(true);
+
+    const aneh = base();
+    aneh.collation = "utf8mb4_unicode_ci; DROP TABLE x";
+    expect(validateDesign(aneh).some((p) => /only letters, digits, and underscore/.test(p))).toBe(true);
+
+    // Collation portabel diterima tanpa keluhan.
     expect(validateDesign(base())).toEqual([]);
   });
 

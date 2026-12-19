@@ -141,6 +141,8 @@ export type TableDesign = {
   }[];
   engine: string;
   charset: string;
+  /** Collation tabel; dipatok supaya skrip yang sama berperilaku sama di kedua server. */
+  collation?: string;
   comment: string;
 };
 

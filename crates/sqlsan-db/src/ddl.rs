@@ -68,6 +68,9 @@ pub struct ColumnRename {
     pub to: String,
 }
 
+/// Collation bawaan desain tabel: ada di MySQL 8 dan MariaDB 10.11.
+pub const DEFAULT_COLLATION: &str = "utf8mb4_unicode_ci";
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct TableDesign {
     pub database: String,
@@ -77,6 +80,12 @@ pub struct TableDesign {
     pub foreign_keys: Vec<FkDef>,
     pub engine: String,
     pub charset: String,
+    /// Collation tabel. Dipatok supaya skrip yang sama menghasilkan pembandingan
+    /// teks yang sama di MySQL 8 dan MariaDB 10.11: bawaan kedua server berbeda
+    /// (utf8mb4_0900_ai_ci vs utf8mb4_general_ci), dan perbedaan itu tidak
+    /// terlihat sampai ORDER BY atau perbandingan teks memberi hasil berbeda.
+    #[serde(default)]
+    pub collation: String,
     pub comment: String,
     /// Ganti nama kolom yang diminta pengguna (mis. lewat dialog konfirmasi UI).
     #[serde(default)]
@@ -107,6 +116,9 @@ impl TableDesign {
             engine: "InnoDB".into(),
             renames: Vec::new(),
             charset: "utf8mb4".into(),
+            // Collation yang ada di MySQL 8 maupun MariaDB 10.11, jadi tabel
+            // yang dibuat di satu server berperilaku sama di server lain.
+            collation: DEFAULT_COLLATION.into(),
             comment: String::new(),
         }
     }
@@ -284,6 +296,12 @@ pub fn validate_design(design: &TableDesign) -> DbResult<()> {
     if !design.engine.is_empty() && !valid_ident(&design.engine) {
         return Err(DbError::Msg(format!("invalid engine {:?}", design.engine)));
     }
+    if !design.collation.is_empty() && !valid_ident(&design.collation) {
+        return Err(DbError::Msg(format!(
+            "invalid collation {:?}",
+            design.collation
+        )));
+    }
     if !design.charset.is_empty() && !valid_ident(&design.charset) {
         return Err(DbError::Msg(format!(
             "invalid charset {:?}",
@@ -355,6 +373,11 @@ pub fn create_table_sql(d: &TableDesign) -> DbResult<String> {
     );
     if !d.charset.is_empty() {
         sql.push_str(&format!(" DEFAULT CHARSET={}", d.charset));
+    }
+    if !d.collation.is_empty() {
+        // Ditulis eksplisit, bukan diwarisi: skrip ini harus menghasilkan tabel
+        // yang sama di server mana pun ia dijalankan.
+        sql.push_str(&format!(" COLLATE={}", d.collation));
     }
     if !d.comment.is_empty() {
         sql.push_str(&format!(" COMMENT={}", quote_string(&d.comment)));
@@ -445,14 +468,19 @@ pub fn alter_statements(current: &TableDesign, desired: &TableDesign) -> DbResul
             clauses.push(format!("DROP FOREIGN KEY {}", quote_ident(&fk.name)));
         }
     }
-    if clauses.is_empty() {
-        return Ok(Vec::new());
+    let mut statements: Vec<String> = Vec::new();
+    if !clauses.is_empty() {
+        statements.push(format!("ALTER TABLE {} {};", target, clauses.join(", ")));
     }
-    Ok(vec![format!(
-        "ALTER TABLE {} {};",
-        target,
-        clauses.join(", ")
-    )])
+    // Collation tabel yang berbeda ditampilkan sebagai pernyataan sendiri, bukan
+    // diubah diam-diam: pengguna melihatnya di pratinjau skrip dan memutuskan.
+    if !desired.collation.is_empty() && desired.collation != current.collation {
+        statements.push(format!(
+            "ALTER TABLE {} COLLATE {};",
+            target, desired.collation
+        ));
+    }
+    Ok(statements)
 }
 
 pub async fn load_design(session: &Session, db: &str, table: &str) -> DbResult<TableDesign> {
@@ -532,6 +560,7 @@ pub async fn load_design(session: &Session, db: &str, table: &str) -> DbResult<T
             engine
         },
         charset,
+        collation,
         comment,
         renames: Vec::new(),
     })
@@ -739,6 +768,41 @@ mod ddl_validation_tests {
             d.columns.push(ColumnDef::new("x", t));
             assert!(validate_design(&d).is_ok(), "harus diterima: {t}");
         }
+    }
+
+    #[test]
+    fn desain_baru_memakai_collation_portabel() {
+        let d = TableDesign::blank("toko", "barang");
+        assert_eq!(d.charset, "utf8mb4");
+        assert_eq!(d.collation, DEFAULT_COLLATION);
+        let sql = create_table_sql(&d).unwrap();
+        // Ditulis eksplisit di skrip: tidak diwarisi dari server.
+        assert!(
+            sql.contains("DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"),
+            "sql: {sql}"
+        );
+    }
+
+    #[test]
+    fn collation_yang_tidak_sah_ditolak_sebelum_dikirim() {
+        let mut d = TableDesign::blank("toko", "barang");
+        d.collation = "utf8mb4_unicode_ci; DROP TABLE x".into();
+        let err = create_table_sql(&d).unwrap_err().to_string();
+        assert!(err.contains("invalid collation"), "err: {err}");
+    }
+
+    #[test]
+    fn collation_tabel_yang_berbeda_muncul_di_pratinjau_alter() {
+        let current = TableDesign::blank("toko", "barang");
+        let mut desired = current.clone();
+        desired.collation = "utf8mb4_general_ci".into();
+        let stmts = alter_statements(&current, &desired).unwrap();
+        assert_eq!(
+            stmts,
+            vec!["ALTER TABLE `toko`.`barang` COLLATE utf8mb4_general_ci;".to_string()]
+        );
+        // Collation yang sama tidak menghasilkan pernyataan apa pun.
+        assert!(alter_statements(&current, &current).unwrap().is_empty());
     }
 
     #[test]
