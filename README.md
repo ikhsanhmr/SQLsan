@@ -131,6 +131,8 @@ teruji ditandai, bukan disembunyikan.
 | Bandingkan + sinkronkan schema | lengkap dengan catatan | ya (selisih dibuat, script diterapkan, selisih jadi nol). Skrip selalu tampil sebelum dijalankan dan bisa disalin utuh; perubahan tipe kolom diberi peringatan konversi, tabel yang desainnya tidak terbaca disebut di skrip alih-alih dilewati diam-diam |
 | Bandingkan + sinkronkan data | lengkap | ya (INSERT/UPDATE/DELETE, FK dipenuhi) |
 | Backup terjadwal | lengkap dengan catatan (penjadwal di aplikasi, jadwal tersimpan di `backup-jobs.json`) | logika jadwal teruji unit; eksekusi terjadwal belum diuji di Windows. Tiap jalan mencatat waktu dan hasil; hasil sukses mencatat jumlah baris dan path berkas, **bukan ukuran berkas** |
+
+| Backup terjadwal | lengkap dengan catatan (penjadwal di aplikasi, jadwal tersimpan di `backup-jobs.json`) | logika jadwal teruji unit; eksekusi terjadwal belum diuji di Windows. Tiap jalan mencatat waktu, hasil, dan ukuran berkasnya; kegagalan dicatat apa adanya |
 | Installer Windows | konfigurasi siap, dibangun di CI | **belum** dibangun/diukur di sini |
 
 Batasan versi 0.1:
