@@ -48,7 +48,13 @@
   --tab-text-disabled: #4b5563;
   --grid-head-a: #f7f8fa;
   --grid-head-b: #f7f8fa;
-  --grid-selected: #eef0fe;
+  /* Baris terpilih: latar dinaikkan sampai batas teks baris masih 7:1, dan
+     penandanya dilengkapi garis tepi aksen 2 px supaya tidak bergantung warna. */
+  /* --terpilih-grid rujukan revisi 2 (isian ungu muda di terang, biru keabu-abuan
+     di gelap). Latarnya sengaja tidak dinaikkan sampai 3:1; pemisahannya dipikul
+     garis aksen 2 px di tepi kiri. */
+  --grid-selected: #d6dbf9;
+  --grid-selected-edge: #4f5ad6;
   --grid-line: #e6e9ee;
   --grid-line-soft: #f0f2f5;
   --gutter-bg: #fafbfc;
@@ -301,7 +307,11 @@ body {
 /* Tab tidak aktif yang disorot: latar hover dinaikkan, dan teksnya ikut naik ke
    warna teks penuh supaya kontras tidak turun di bawah 7:1 pada tema gelap. */
 .qtab:hover { background: var(--hover); color: var(--text); }
-.qtab.active { background: var(--accent-soft); color: var(--accent-tab-text); font-weight: 600; border-color: var(--accent-line); }
+.qtab.active {
+  background: var(--accent-soft); color: var(--accent-tab-text); font-weight: 600; border-color: var(--accent-line);
+  /* Rujukan revisi 2: penanda tab aktif tidak boleh bergantung pada latar saja. */
+  box-shadow: inset 0 -2px 0 0 var(--accent);
+}
 .qtab .label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .qtab .x { border: none; background: transparent; font-size: var(--fs-100); padding: 0 1px; color: var(--tab-x-text); flex: 0 0 auto; }
 /* Tombol tutup hanya tampil pada tab aktif atau yang disorot: tab lain memakai
@@ -421,6 +431,20 @@ body {
 .grid-body .grid-row:hover { background: var(--grid-hover); }
 .grid-body .grid-row.selected, .grid-body .grid-row.selected:hover { background: var(--grid-selected); }
 .grid-row.selected { background: var(--grid-selected); }
+/* Penanda kedua yang tidak bergantung pada persepsi warna: garis aksen 2 px di
+   tepi kiri, ditambah bingkai 1 px aksen. Latar saja tidak bisa mencapai 3:1
+   terhadap baris biasa selama teks baris wajib tetap 7:1: pada 3:1 latar, teks
+   terang di tema gelap hanya mencapai 4,18:1. Garis tepi inilah yang memikul
+   pemisahan itu: 6,38:1 terhadap baris gelap dan 3,37:1 terhadap isian terpilih
+   di tema gelap, 5,58:1 terhadap putih dan 4,08:1 terhadap isian terang. */
+.grid-row.selected {
+  box-shadow: inset 2px 0 0 0 var(--grid-selected-edge), inset 0 0 0 1px var(--grid-selected-edge);
+}
+/* Rujukan revisi 2: di dalam baris terpilih teks redup naik ke --text, sebab
+   --teks-redup di atas isian terpilih hanya 3,42:1 di tema gelap dan 4,00:1 di
+   tema terang. Nomor baris dan kotak centang termasuk yang harus terbaca. */
+.grid-row.selected .grid-cell.rownum,
+.grid-row.selected .grid-cell.check { color: var(--text); }
 /* S17: kolom yang disortir sementara paging hidup — penandanya di kepala kolom */
 .grid-cell.sorted-paged { text-decoration: underline dotted; text-underline-offset: 2px; }
 .grid-row:focus-visible, .grid-cell:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
@@ -435,7 +459,9 @@ body {
      bawah cincin; z-index menaikkan baris terfokus di atas tetangganya. */
   position: relative; z-index: 1;
 }
-.grid-row.selected:focus-visible { box-shadow: inset 0 0 0 2px var(--focus-ring); }
+.grid-row.selected:focus-visible {
+  box-shadow: inset 2px 0 0 0 var(--grid-selected-edge), inset 0 0 0 2px var(--focus-ring);
+}
 .grid-cell {
   flex: 0 0 150px; padding: 0 8px; border-bottom: 1px solid var(--grid-line-soft);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-120);
@@ -737,7 +763,8 @@ table.preview td.num { color: var(--muted); text-align: right; }
   --tab-text-disabled: #a7afb9;
   --grid-head-a: #20242a;
   --grid-head-b: #20242a;
-  --grid-selected: #2a3044;
+  --grid-selected: #404970;
+  --grid-selected-edge: #929af0;
   --grid-line: #2c3138;
   --grid-line-soft: #23272d;
   --gutter-bg: #191c20;
@@ -825,7 +852,8 @@ table.preview td.num { color: var(--muted); text-align: right; }
   --tab-text-disabled: #3d5370;
   --grid-head-a: #eef4fb;
   --grid-head-b: #eef4fb;
-  --grid-selected: #e2e4f8;
+  --grid-selected: #d6dbf9;
+  --grid-selected-edge: #312e81;
   --grid-line: #cddaea;
   --grid-line-soft: #e3ecf6;
   --gutter-bg: #eef4fb;
