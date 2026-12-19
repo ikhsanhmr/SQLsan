@@ -819,7 +819,7 @@ mod tests {
             sama.to_string(),
             "[42000] (errno 1064) ... near 'FROM' at line 1"
         );
-}
+    }
 
     fn label_tipe_hasil_ekspresi_dinetralkan() {
         // P3-14: COUNT(*) = BIGINT di MySQL 8 dan INT di MariaDB; keduanya
