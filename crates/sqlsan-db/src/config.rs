@@ -35,8 +35,21 @@ impl SslMode {
     }
 }
 
+/// Cara autentikasi ke server SSH.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SshAuth {
+    /// Private key di berkas (bawaan, perilaku lama).
+    #[default]
+    Key,
+    /// Password. Passwordnya TIDAK disimpan di berkas konfigurasi; ia dibaca dari
+    /// Credential Manager dan diteruskan ke `ssh` lewat program askpass.
+    Password,
+}
+
 /// Konfigurasi SSH tunnel. Tunnel dijalankan lewat klien `ssh` bawaan sistem
-/// (Windows 10/11 sudah menyertakan OpenSSH). Autentikasi memakai private key.
+/// (Windows 10/11 sudah menyertakan OpenSSH). Autentikasi memakai private key
+/// atau password.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct SshConfig {
     pub host: String,
@@ -49,6 +62,9 @@ pub struct SshConfig {
     /// Port lokal untuk tunnel; 0 = pilih otomatis.
     #[serde(default)]
     pub local_port: u16,
+    /// Cara autentikasi; bawaan private key supaya konfigurasi lama tetap sah.
+    #[serde(default)]
+    pub auth: SshAuth,
 }
 
 impl Default for SshConfig {
@@ -61,6 +77,7 @@ impl Default for SshConfig {
             remote_host: "127.0.0.1".to_string(),
             remote_port: 3306,
             local_port: 0,
+            auth: SshAuth::Key,
         }
     }
 }
@@ -403,6 +420,7 @@ mod tests {
             remote_host: remote_host.to_string(),
             remote_port: 3306,
             local_port: 0,
+            auth: crate::config::SshAuth::Key,
         });
         cfg
     }
