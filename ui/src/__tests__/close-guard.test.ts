@@ -63,7 +63,7 @@ describe("jalan keluar Tab dari editor", () => {
   it("bilah status mendapat kalimat jalan keluar saat editor difokuskan", () => {
     expect(editorSrc).toContain("onFocusHint");
     expect(mainSrc).toContain("editor.onFocusHint");
-    expect(mainSrc).toContain("Escape lalu Tab");
+    expect(mainSrc).toContain("Escape then Tab leaves the editor");
   });
 
   it("focusPrev memilih kontrol sebelum editor, bukan sesudahnya", () => {
