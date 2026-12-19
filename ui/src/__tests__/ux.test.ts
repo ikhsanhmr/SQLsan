@@ -212,6 +212,20 @@ describe("klasifikasi galat", () => {
     expect(info.message).toBe("Data too long for column 'name' at row 1");
   });
 
+  it("login caching_sha2 yang gagal menyebut dua jalan keluar dan membuka pengaturan koneksi", () => {
+    const info = explainError(
+      new Error(
+        "The server asked for a secure login (caching_sha2_password) that could not be completed on this connection. Turn on SSL in the connection settings, or ask the database administrator for a user with the mysql_native_password plugin.",
+      ),
+    );
+    expect(info.kind).toBe("auth");
+    // Tombol pengaturan koneksi muncul: jalan keluarnya ada di sana.
+    expect(info.settings).toBe(true);
+    expect(info.suggestion).toContain("Turn on SSL");
+    expect(info.suggestion).toContain("mysql_native_password");
+    expect(info.suggestion).not.toContain("mysql-rsa");
+  });
+
   it("hanya galat koneksi yang memunculkan tombol pengaturan koneksi", () => {
     expect(explainError("Access denied for user 'x' (1045)").settings).toBe(true);
     expect(explainError("syntax error near SELECT (1064)").settings).toBe(false);

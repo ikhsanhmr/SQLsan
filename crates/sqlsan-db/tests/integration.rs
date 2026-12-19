@@ -2492,3 +2492,71 @@ async fn mysql_single_table_of_propagates_prepare_errors() {
         "galat asli server harus diteruskan: {err}"
     );
 }
+
+/// MySQL 8 dengan `caching_sha2_password` harus bisa masuk TANPA TLS.
+///
+/// Plugin itu bawaan MySQL 8, jadi mematikan SSL tidak boleh membuat akun biasa
+/// tidak bisa masuk. Sebelum fitur Cargo `mysql-rsa` dinyalakan, sqlx menolak
+/// dengan "RSA auth backend disabled; enable feature `mysql-rsa`" — pesan untuk
+/// pengembang, bukan untuk pengguna aplikasi desktop.
+///
+/// Tes ini hanya berjalan di MySQL (plugin ini tidak ada di MariaDB) dan hanya
+/// membuktikan jalur login; kueri biasa sesudah login diuji tes lain.
+#[tokio::test]
+async fn mysql8_caching_sha2_tanpa_tls_bisa_masuk() {
+    let Some(ctx) = setup("SQLSAN_TEST_MYSQL", "sha2").await else {
+        return;
+    };
+    let base = parse_env("SQLSAN_TEST_MYSQL").unwrap();
+    let user = format!("sqlsan_sha2_{}", std::process::id());
+    let pw = "sha2_pw_123";
+
+    // Akun dengan plugin bawaan MySQL 8, tanpa TLS.
+    let buat = format!(
+        "CREATE USER '{}'@'%' IDENTIFIED WITH caching_sha2_password BY '{}'",
+        user, pw
+    );
+    ctx.s
+        .exec_admin(&buat)
+        .await
+        .expect("gagal membuat user uji");
+
+    let mut cfg = ConnectionConfig::new("sha2", &base.host, base.port, &user);
+    cfg.ssl_mode = SslMode::Disabled;
+    cfg.connect_timeout_secs = 10;
+
+    let hasil = Session::connect(&cfg, pw).await;
+    let pesan = match &hasil {
+        Ok(_) => String::new(),
+        Err(e) => e.to_string(),
+    };
+
+    // Bersihkan sebelum asersi apa pun, supaya akun uji tidak tertinggal kalau
+    // tes gagal.
+    let _ = ctx
+        .s
+        .exec_admin(&format!("DROP USER IF EXISTS '{}'@'%'", user))
+        .await;
+
+    let sesi = hasil.expect("login caching_sha2_password tanpa TLS harus berhasil");
+    // Bukti bahwa sesinya benar-benar bisa dipakai, bukan hanya terbuka.
+    let r = query::run(
+        &sesi,
+        "SELECT CURRENT_USER()",
+        &query::QueryOptions {
+            key: String::new(),
+            page: 1,
+            page_size: 1,
+            max_rows: 10,
+        },
+        true,
+    )
+    .await
+    .expect("kueri setelah login gagal");
+    assert!(!r.rows.is_empty());
+    sesi.close().await;
+
+    // Kalau gagal, pesannya harus bisa dibaca pengguna: tanpa nama fitur Cargo.
+    assert!(!pesan.contains("mysql-rsa"), "pesan: {pesan}");
+    assert!(!pesan.to_lowercase().contains("cargo"), "pesan: {pesan}");
+}

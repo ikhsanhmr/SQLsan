@@ -17,6 +17,9 @@ export const ERD_MAX_COLUMNS = 8;
 export const ERD_GAP_X = 200;
 export const ERD_GAP_Y = 40;
 export const ERD_MARGIN = 40;
+/** Jarak jalur belok dari tepi atas kotak teratas, dan jarak antar-jalur. */
+export const ERD_LANE_TOP = 28;
+export const ERD_LANE_GAP = 14;
 
 export type ErdNode = {
   name: string;
@@ -67,7 +70,8 @@ export function layoutErd(
 
   const cols = Math.max(1, options.columns ?? Math.ceil(Math.sqrt(Math.max(1, ordered.length))));
   const nodes: ErdNode[] = [];
-  let y = ERD_MARGIN;
+  // Ruang di atas baris pertama dipakai jalur belok relasi yang tidak bisa lurus.
+  let y = ERD_MARGIN + ERD_LANE_TOP + fks.length * ERD_LANE_GAP;
   for (let start = 0; start < ordered.length; start += cols) {
     const row = ordered.slice(start, start + cols);
     const rowHeight = Math.max(...row.map((t) => erdNodeHeight(t.columns.length)));
@@ -136,6 +140,31 @@ export function externalRelationNote(external: ErdEdge[]): string {
   return `${external.length} relations point outside this database: ${daftar}. They are not drawn.`;
 }
 
+/**
+ * Apakah garis mendatar dari (x1) ke (x2) pada ketinggian `y` melintasi kotak
+ * tabel lain? Kotak sumber dan tujuan dikecualikan.
+ */
+export function blocked(
+  nodes: { name: string; x: number; y: number; height: number }[],
+  from: string,
+  to: string,
+  y: number,
+  x1: number,
+  x2: number,
+): boolean {
+  const lo = Math.min(x1, x2);
+  const hi = Math.max(x1, x2);
+  return nodes.some(
+    (n) =>
+      n.name !== from &&
+      n.name !== to &&
+      y > n.y &&
+      y < n.y + n.height &&
+      n.x < hi &&
+      n.x + ERD_NODE_WIDTH > lo,
+  );
+}
+
 const SVG_NS = "http://www.w3.org/2000/svg";
 
 /**
@@ -172,44 +201,59 @@ export function renderErdSvg(nodes: ErdNode[], edges: ErdEdge[]): SVGSVGElement 
 
   const pos = new Map(nodes.map((n) => [n.name, n]));
   const labelSlots = new Map<string, number>();
+  const topLane = Math.min(...nodes.map((n) => n.y)) - ERD_LANE_TOP;
+  let lane = 0;
   for (const e of edges) {
     const a = pos.get(e.from);
     const b = pos.get(e.to);
     if (!a || !b || a === b) continue;
-    // Dari sisi kanan/kiri kotak sumber ke sisi kotak tujuan, bukan dari titik
-    // tengah: garis yang menembus kotak tabel menyembunyikan nama kolom.
     const fromRight = a.x <= b.x;
     const x1 = fromRight ? a.x + ERD_NODE_WIDTH : a.x;
     const y1 = a.y + ERD_HEADER - 6;
     const x2 = fromRight ? b.x : b.x + ERD_NODE_WIDTH;
     const y2 = b.y + ERD_HEADER - 6;
-    // Rute siku: keluar dari sisi kotak sumber, belok di dekatnya, lalu masuk
-    // ke sisi kotak tujuan. Garis diagonal menembus kotak tabel dan menutupi
-    // nama kolom di dalamnya.
-    const midX = fromRight ? x1 + 24 : x1 - 24;
+
+    // Rute lurus hanya dipakai kalau benar-benar tidak ada kotak tabel lain di
+    // antaranya. Tanpa pemeriksaan ini, garis pesanan->kurir melintas di
+    // belakang kotak kategori dan mata membacanya sebagai kategori->kurir.
+    const lurus = Math.abs(y1 - y2) < 1 && !blocked(nodes, e.from, e.to, y1, x1, x2);
     const path = document.createElementNS(SVG_NS, "path");
-    path.setAttribute("d", `M ${x1} ${y1} H ${midX} V ${y2} H ${x2}`);
-    path.setAttribute("class", "erd-edge");
     path.setAttribute("fill", "none");
+    path.setAttribute("class", "erd-edge");
     path.setAttribute("marker-end", "url(#erd-arrow)");
+    let labelX: number;
+    let labelY: number;
+    let anchor: "start" | "middle" | "end";
+    if (lurus) {
+      path.setAttribute("d", `M ${x1} ${y1} H ${x2}`);
+      labelX = fromRight ? x1 + 6 : x1 - 6;
+      labelY = y1 - 6;
+      anchor = fromRight ? "start" : "end";
+    } else {
+      // Jalur belok: keluar dari sisi kotak sumber, naik ke jalurnya sendiri di
+      // atas kotak teratas, menyusur di jalur itu, lalu turun ke sisi kotak
+      // tujuan. Tiap relasi memakai jalur berbeda, jadi garisnya tidak saling
+      // menimpa dan labelnya bisa ditempelkan ke jalur masing-masing.
+      lane += 1;
+      const laneY = topLane - lane * ERD_LANE_GAP;
+      const chX = fromRight ? x1 + 14 + lane * 6 : x1 - 14 - lane * 6;
+      const tX = fromRight ? x2 - 14 - lane * 6 : x2 + 14 + lane * 6;
+      path.setAttribute("d", `M ${x1} ${y1} H ${chX} V ${laneY} H ${tX} V ${y2} H ${x2}`);
+      labelX = (chX + tX) / 2;
+      labelY = laneY - 5;
+      anchor = "middle";
+    }
     svg.append(path);
 
-    // Nama kolom penghubung diletakkan dekat ujung sumber, bukan di tengah
-    // garis: titik tengah sering jatuh di dalam kotak tabel lain. Halo sewarna
-    // latar (paint-order di CSS) membuatnya terbaca kalau garis lewat di
-    // bawahnya.
-    // Label ditumpuk ke bawah di sepanjang segmen tegak, satu baris per relasi
-    // dari tabel yang sama. Kalau semuanya diletakkan di y yang sama, tiga
-    // relasi dari satu tabel saling menimpa dan hanya satu nama yang terbaca.
     const slot = labelSlots.get(e.from) ?? 0;
     labelSlots.set(e.from, slot + 1);
     const label = document.createElementNS(SVG_NS, "text");
-    label.setAttribute("x", String(fromRight ? midX + 4 : midX - 4));
-    label.setAttribute("y", String(y1 + 14 + slot * 12));
-    label.setAttribute("text-anchor", fromRight ? "start" : "end");
+    label.setAttribute("x", String(labelX));
+    label.setAttribute("y", String(lurus ? labelY + slot * 12 : labelY));
+    label.setAttribute("text-anchor", anchor);
     label.setAttribute("class", "erd-edge-label");
-    // Nama tabel tujuan ikut ditulis: dengan tiga relasi dari satu tabel, label
-    // tanpa nama tujuan tidak bisa dipastikan milik garis yang mana.
+    // Nama tabel tujuan ikut ditulis: label tanpa nama tujuan tidak bisa
+    // dipastikan milik garis yang mana.
     label.textContent = fitLabel(`${e.to}.${e.label}`);
     svg.append(label);
   }

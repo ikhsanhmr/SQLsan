@@ -3,7 +3,7 @@
 // panah serta nama kolom penghubung.
 import { describe, expect, it } from "vitest";
 
-import { erdNodeHeight, erdSize, erdSvgText, externalRelationNote, layoutErd, renderErdSvg, ERD_MAX_COLUMNS, ERD_NODE_WIDTH } from "../erd";
+import { blocked, erdNodeHeight, erdSize, erdSvgText, externalRelationNote, layoutErd, renderErdSvg, ERD_MAX_COLUMNS, ERD_NODE_WIDTH } from "../erd";
 
 const manyColumns = (n: number) => Array.from({ length: n }, (_, i) => `c${i}`);
 
@@ -73,6 +73,108 @@ describe("layoutErd", () => {
   });
 });
 
+function segments(d: string): [number, number, number, number][] {
+  const parts = d.trim().split(/\s+/);
+  let x = 0;
+  let y = 0;
+  let i = 0;
+  const out: [number, number, number, number][] = [];
+  while (i < parts.length) {
+    const cmd = parts[i++];
+    if (cmd === "M") {
+      x = Number(parts[i++]);
+      y = Number(parts[i++]);
+    } else if (cmd === "H") {
+      const nx = Number(parts[i++]);
+      out.push([x, y, nx, y]);
+      x = nx;
+    } else if (cmd === "V") {
+      const ny = Number(parts[i++]);
+      out.push([x, y, x, ny]);
+      y = ny;
+    }
+  }
+  return out;
+}
+
+function hitsBox(
+  seg: [number, number, number, number],
+  box: { x: number; y: number; height: number },
+): boolean {
+  const [ax, ay, bx, by] = seg;
+  const lo = Math.min(ax, bx);
+  const hi = Math.max(ax, bx);
+  const top = Math.min(ay, by);
+  const bottom = Math.max(ay, by);
+  return lo < box.x + ERD_NODE_WIDTH && hi > box.x && top < box.y + box.height && bottom > box.y;
+}
+
+describe("rute relasi tidak melewati kotak tabel", () => {
+  it("garis pesanan->kurir tidak melintasi kotak kategori di antaranya", () => {
+    const { nodes, edges } = layoutErd(
+      [
+        { name: "pesanan", columns: ["id", "kategori_id", "kurir_id"] },
+        { name: "kategori", columns: ["id"] },
+        { name: "kurir", columns: ["id"] },
+      ],
+      [
+        { table: "pesanan", ref_table: "kategori", columns: ["kategori_id"] },
+        { table: "pesanan", ref_table: "kurir", columns: ["kurir_id"] },
+      ],
+      { columns: 3 },
+    );
+    const svg = renderErdSvg(nodes, edges);
+    const paths = [...svg.querySelectorAll("path.erd-edge")];
+    expect(paths).toHaveLength(2);
+    const kategori = nodes.find((n) => n.name === "kategori")!;
+    for (const p of paths) {
+      const d = p.getAttribute("d") ?? "";
+      for (const seg of segments(d)) {
+        expect(hitsBox(seg, kategori), `${d} memotong kotak kategori`).toBe(false);
+      }
+    }
+  });
+
+  it("rute yang terhalang memakai jalur belok sendiri, bukan garis lurus", () => {
+    const { nodes, edges } = layoutErd(
+      [
+        { name: "pesanan", columns: ["id", "kategori_id", "kurir_id"] },
+        { name: "kategori", columns: ["id"] },
+        { name: "kurir", columns: ["id"] },
+      ],
+      [
+        { table: "pesanan", ref_table: "kategori", columns: ["kategori_id"] },
+        { table: "pesanan", ref_table: "kurir", columns: ["kurir_id"] },
+      ],
+      { columns: 3 },
+    );
+    // pesanan di kiri, kategori di tengah, kurir di kanan: rute pesanan->kurir
+    // terhalang kotak kategori.
+    expect(nodes.map((n) => n.name)).toEqual(["pesanan", "kategori", "kurir"]);
+    const svg = renderErdSvg(nodes, edges);
+    const paths = [...svg.querySelectorAll("path.erd-edge")].map((p) => p.getAttribute("d") ?? "");
+    const lurus = paths.filter((d) => segments(d).length === 1);
+    const belok = paths.filter((d) => segments(d).length >= 4);
+    expect(lurus).toHaveLength(1);
+    expect(belok).toHaveLength(1);
+    // Jalur belok memakai jalur di atas kotak teratas, bukan menyusup di antara
+    // baris: y-nya di atas kotak mana pun.
+    const titik = belok[0].match(/-?\d+/g)!.map(Number);
+    const yMin = Math.min(...nodes.map((n) => n.y));
+    expect(Math.min(titik[1], ...titik.filter((_, i) => i % 2 === 1))).toBeLessThan(yMin);
+  });
+
+  it("blocked() mengenali kotak yang menghalangi dan mengabaikan sumber/tujuan", () => {
+    const nodes = [
+      { name: "a", x: 0, y: 0, height: 60 },
+      { name: "tengah", x: 260, y: 0, height: 60 },
+      { name: "b", x: 520, y: 0, height: 60 },
+    ];
+    expect(blocked(nodes, "a", "b", 20, ERD_NODE_WIDTH, 520)).toBe(true);
+    expect(blocked(nodes, "a", "tengah", 20, ERD_NODE_WIDTH, 260)).toBe(false);
+  });
+});
+
 describe("externalRelationNote", () => {
   it("tunggal dan jamak mengikuti jumlah, tanpa mengaku ada daftar", () => {
     const satu = externalRelationNote([
@@ -104,8 +206,8 @@ describe("renderErdSvg", () => {
     const garis = svg.querySelectorAll("path.erd-edge");
     expect(garis).toHaveLength(1);
     expect(garis[0].getAttribute("marker-end")).toBe("url(#erd-arrow)");
-    // Rute siku, bukan diagonal yang menembus kotak tabel.
-    expect(garis[0].getAttribute("d")).toMatch(/^M \d+ \d+ H \d+ V \d+ H \d+$/);
+    // Rute hanya mendatar atau siku; tidak pernah diagonal yang menembus kotak.
+    expect(garis[0].getAttribute("d")).toMatch(/^M (-?\d+) (-?\d+)( H -?\d+)( V -?\d+)?( H -?\d+)?( V -?\d+)?( H -?\d+)?$/);
     expect(svg.querySelector("marker#erd-arrow")).not.toBeNull();
     expect(svg.querySelector(".erd-edge-label")?.textContent).toBe("users.user_id");
     expect([...svg.querySelectorAll(".erd-col")].some((t) => t.textContent === "+2 more")).toBe(true);
