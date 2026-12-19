@@ -1,5 +1,6 @@
 // Backup (SQL dump), restore, impor CSV — semuanya dengan pilihan file.
 import { api, type DatabaseInfo } from "../api";
+import { zeroDateNotice } from "../backup-warning";
 import { confirmDialog, el, errorModal, modal, toast } from "../dialogs";
 
 function dbSelect(databases: DatabaseInfo[]): HTMLSelectElement {
@@ -59,6 +60,8 @@ export function dumpDialog(databases: DatabaseInfo[]) {
               st = await api.dump(path, opts, true);
             }
             toast(`Backup finished: ${st.tables} objects, ${st.rows} rows, ${(st.bytes / 1024).toFixed(1)} KB.`);
+            const nol = zeroDateNotice(st.zero_date_rows);
+            if (nol) toast(nol, "warn");
           } catch (e) {
             errorModal("Backup failed", e);
           }
