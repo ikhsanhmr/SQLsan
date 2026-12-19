@@ -54,6 +54,75 @@ pub struct RestoreStats {
     pub elapsed_ms: u64,
 }
 
+/// Buang klausa DEFINER dari DDL routine/event.
+///
+/// Definisi dari server sumber biasanya membawa DEFINER=`user`@`host`. Saat
+/// dipulihkan di server lain, user itu belum tentu ada dan restore gagal karena
+/// hal yang tidak ada hubungannya dengan isi database. Tanpa DEFINER, objek
+/// dibuat dengan definer milik user yang menjalankan restore.
+pub fn tanpa_definer(ddl: &str) -> String {
+    let mut out = String::with_capacity(ddl.len());
+    for line in ddl.lines() {
+        if let Some(pos) = line.find("DEFINER=") {
+            let sesudah = &line[pos + "DEFINER=".len()..];
+            if let Some(akhir) = definer_end(sesudah) {
+                out.push_str(&line[..pos]);
+                // Buang satu spasi pemisah supaya tidak lahir spasi ganda
+                // ("CREATE  PROCEDURE") setelah definer hilang.
+                let sisa = sesudah[akhir..]
+                    .strip_prefix(' ')
+                    .unwrap_or(&sesudah[akhir..]);
+                out.push_str(sisa);
+                out.push('\n');
+                continue;
+            }
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    if out.ends_with('\n') {
+        out.pop();
+    }
+    out
+}
+
+/// Panjang teks definer (user@host, dengan atau tanpa backtick) di awal `s`.
+fn definer_end(s: &str) -> Option<usize> {
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    let baca_ident = |i: &mut usize| -> bool {
+        if *i < bytes.len() && bytes[*i] == b'`' {
+            *i += 1;
+            while *i < bytes.len() && bytes[*i] != b'`' {
+                *i += 1;
+            }
+            if *i >= bytes.len() {
+                return false;
+            }
+            *i += 1;
+            true
+        } else {
+            let start = *i;
+            while *i < bytes.len()
+                && bytes[*i] != b'@'
+                && !(bytes[*i] as char).is_whitespace()
+                && bytes[*i] != b'`'
+            {
+                *i += 1;
+            }
+            *i > start
+        }
+    };
+    if !baca_ident(&mut i) || i >= bytes.len() || bytes[i] != b'@' {
+        return None;
+    }
+    i += 1;
+    if !baca_ident(&mut i) {
+        return None;
+    }
+    Some(i)
+}
+
 const OBJ_BEGIN: &str = "-- SQLSAN-OBJECT-BEGIN";
 const OBJ_END: &str = "-- SQLSAN-OBJECT-END";
 
@@ -84,7 +153,7 @@ pub async fn dump<W: Write>(
 
     writeln!(
         writer,
-        "-- SQLsan dump\n-- Database: {}\n-- Server: {} {}\n-- Time: {}\n-- Note: procedures/functions/events are not included in version 0.1\nSET NAMES utf8mb4;\nUSE {};\nSET FOREIGN_KEY_CHECKS=0;\n-- MariaDB menerima tanggal nol (0000-00-00), MySQL 8 menolaknya saat NO_ZERO_DATE aktif.\n-- Baris berikut mematikan pemeriksaan itu untuk sesi restore, supaya dump dari MariaDB\n-- tetap bisa dipulihkan ke MySQL.\nSET SESSION sql_mode = REPLACE(REPLACE(@@SESSION.sql_mode, 'NO_ZERO_DATE', ''), 'NO_ZERO_IN_DATE', '');\n",
+        "-- SQLsan dump\n-- Database: {}\n-- Server: {} {}\n-- Time: {}\n-- Includes tables, views, triggers, procedures, functions, and events.\nSET NAMES utf8mb4;\nUSE {};\nSET FOREIGN_KEY_CHECKS=0;\n-- MariaDB menerima tanggal nol (0000-00-00), MySQL 8 menolaknya saat NO_ZERO_DATE aktif.\n-- Baris berikut mematikan pemeriksaan itu untuk sesi restore, supaya dump dari MariaDB\n-- tetap bisa dipulihkan ke MySQL.\nSET SESSION sql_mode = REPLACE(REPLACE(@@SESSION.sql_mode, 'NO_ZERO_DATE', ''), 'NO_ZERO_IN_DATE', '');\n",
         opts.database,
         session.info().flavor_label(),
         session.info().version,
@@ -109,7 +178,10 @@ pub async fn dump<W: Write>(
                     qualify(&opts.database, name)
                 )?;
             }
-            writeln!(writer, "{};", ddl.trim_end_matches(';'))?;
+            // View juga membawa DEFINER (SHOW CREATE VIEW). Tanpa dibersihkan,
+            // restore di server lain gagal karena user definer tidak ada. Untuk
+            // tabel ini tidak mengubah apa pun.
+            writeln!(writer, "{};", tanpa_definer(&ddl).trim_end_matches(';'))?;
             stats.tables += 1;
         }
         if opts.include_data && !is_view {
@@ -205,7 +277,51 @@ pub async fn dump<W: Write>(
             writeln!(writer, "DROP TRIGGER IF EXISTS {};", quote_ident(&trg.name))?;
             writeln!(writer, "{}", OBJ_END)?;
             writeln!(writer, "{}", OBJ_BEGIN)?;
-            writeln!(writer, "{}", ddl.trim_end_matches(';').trim_end())?;
+            // Trigger pun membawa DEFINER di DDL-nya (SHOW CREATE TRIGGER), dan
+            // itu gagal dipulihkan di server yang tidak punya user tersebut.
+            // CI menangkap ini: uji integrasi melihat "DEFINER=" di berkas dump
+            // yang datang dari trigger, bukan dari routine.
+            writeln!(
+                writer,
+                "{}",
+                tanpa_definer(&ddl).trim_end_matches(';').trim_end()
+            )?;
+            writeln!(writer, "{}", OBJ_END)?;
+        }
+    }
+
+    // Procedure, function, dan event adalah bagian dari backup yang utuh: tanpa
+    // ketiganya, database yang memakainya tidak bisa dipulihkan apa adanya.
+    // Dijalankan setelah tabel dan trigger, karena definisinya bisa merujuk
+    // keduanya.
+    for (kind, daftar, drop_kw) in [
+        (
+            introspect::ObjectKind::Procedure,
+            &objects.procedures,
+            "DROP PROCEDURE IF EXISTS",
+        ),
+        (
+            introspect::ObjectKind::Function,
+            &objects.functions,
+            "DROP FUNCTION IF EXISTS",
+        ),
+        (
+            introspect::ObjectKind::Event,
+            &objects.events,
+            "DROP EVENT IF EXISTS",
+        ),
+    ] {
+        for o in daftar {
+            let ddl = introspect::object_source(session, &opts.database, &o.name, kind).await?;
+            writeln!(writer, "\n{}", OBJ_BEGIN)?;
+            writeln!(writer, "{} {};", drop_kw, quote_ident(&o.name))?;
+            writeln!(writer, "{}", OBJ_END)?;
+            writeln!(writer, "{}", OBJ_BEGIN)?;
+            writeln!(
+                writer,
+                "{}",
+                tanpa_definer(&ddl).trim_end_matches(';').trim_end()
+            )?;
             writeln!(writer, "{}", OBJ_END)?;
         }
     }
@@ -855,6 +971,41 @@ mod tests {
     fn csv_parser_skips_blank_lines() {
         let rows = parse_csv("a,b\n\n1,2\n\n");
         assert_eq!(rows.len(), 2);
+    }
+
+    #[test]
+    fn definer_dibuang_dari_ddl_routine() {
+        let ddl = "CREATE DEFINER=`root`@`localhost` PROCEDURE `p`()\nBEGIN\n  SELECT 1;\nEND";
+        let bersih = tanpa_definer(ddl);
+        assert!(!bersih.contains("DEFINER"), "DDL: {bersih}");
+        assert!(
+            bersih.starts_with("CREATE PROCEDURE `p`()"),
+            "DDL: {bersih}"
+        );
+        assert!(
+            bersih.contains("BEGIN"),
+            "isi routine tidak boleh hilang: {bersih}"
+        );
+
+        // Tanpa backtick, dan definer di tengah baris.
+        let ddl = "CREATE DEFINER=root@% EVENT `e` ON SCHEDULE EVERY 1 DAY DO SELECT 1";
+        assert_eq!(
+            tanpa_definer(ddl),
+            "CREATE EVENT `e` ON SCHEDULE EVERY 1 DAY DO SELECT 1"
+        );
+
+        // Bentuk trigger (SHOW CREATE TRIGGER) juga harus dibersihkan.
+        let ddl = "CREATE DEFINER=`root`@`localhost` TRIGGER `trg` BEFORE INSERT ON `t` FOR EACH ROW SET NEW.a = 1";
+        let bersih = tanpa_definer(ddl);
+        assert!(!bersih.contains("DEFINER"), "DDL trigger: {bersih}");
+        assert!(
+            bersih.starts_with("CREATE TRIGGER `trg`"),
+            "DDL trigger: {bersih}"
+        );
+
+        // DDL tanpa DEFINER tidak berubah sama sekali.
+        let ddl = "CREATE PROCEDURE `p`()\nBEGIN\n  SELECT 1;\nEND";
+        assert_eq!(tanpa_definer(ddl), ddl);
     }
 
     #[test]
