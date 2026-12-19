@@ -647,7 +647,12 @@ function renderConnTabs() {
   const tab = el("div", {
     class: `conn-tab${state.connected ? " active" : ""}${current?.read_only ? " production" : ""}`,
   });
-  tab.append(el("span", { text: state.connected ? state.connectionName : "Not connected" }));
+  // Label tab koneksi: satu baris dengan elipsis, dan nama penuh di title.
+  // Tanpa ini, satu nama panjang melipat tab jadi tiga baris dan menambah
+  // tinggi bilah tab 32 px.
+  const connLabel = state.connected ? state.connectionName : "Not connected";
+  tab.setAttribute("title", connLabel);
+  tab.append(el("span", { class: "conn-tab-label", text: connLabel, title: connLabel }));
   const x = el("button", { type: "button", class: "x", text: "✕", title: "Disconnect" });
   x.onclick = async (ev) => {
     ev.stopPropagation();

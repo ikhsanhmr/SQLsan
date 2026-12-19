@@ -22,7 +22,7 @@ describe("skala tipe", () => {
   it("tidak ada ukuran font dalam px di luar blok token", () => {
     // Setiap ukuran yang dipakai harus punya token, supaya skala tipe bisa
     // dibaca di satu tempat dan tidak ada angka lepas yang tumbuh diam-diam.
-    const body = css.slice(css.indexOf("--fs-meta"));
+    const body = css.slice(css.indexOf("--fs-110"));
     const outside = body
       .split("\n")
       .map((line, i) => ({ line, no: i }))
@@ -33,7 +33,7 @@ describe("skala tipe", () => {
   });
 
   it("setiap token tipe dipakai di aturan lain", () => {
-    for (const token of ["--fs-panel", "--fs-title", "--fs-body", "--fs-ui", "--fs-dialog", "--fs-section", "--fs-tree", "--fs-chip", "--fs-group", "--fs-badge"]) {
+    for (const token of ["--fs-135", "--fs-130", "--fs-125", "--fs-120", "--fs-115", "--fs-110", "--fs-105", "--fs-100", "--fs-95", "--fs-90"]) {
       expect(css).toContain(`${token}:`);
       expect(css).toContain(`var(${token})`);
     }
@@ -42,16 +42,16 @@ describe("skala tipe", () => {
 
 describe("skala tipe dan jarak", () => {
   it("token didefinisikan sekali di :root", () => {
-    for (const token of ["--fs-panel", "--fs-section", "--fs-meta", "--sp-1", "--sp-2", "--sp-3"]) {
+    for (const token of ["--fs-135", "--fs-110", "--sp-1", "--sp-2", "--sp-3"]) {
       expect(css).toContain(`${token}:`);
     }
   });
 
   it("judul dialog, judul bagian, dan teks meta memakai token, bukan angka lepas", () => {
-    expect(rule(".modal-head strong")).toContain("var(--fs-panel)");
-    expect(rule(".pref-head")).toContain("var(--fs-section)");
-    expect(rule(".hint")).toContain("var(--fs-meta)");
-    expect(rule(".empty-state strong")).toContain("var(--fs-panel)");
+    expect(rule(".modal-head strong")).toContain("var(--fs-135)");
+    expect(rule(".pref-head")).toContain("var(--fs-110)");
+    expect(rule(".hint")).toContain("var(--fs-110)");
+    expect(rule(".empty-state strong")).toContain("var(--fs-135)");
   });
 
   it("kontrol sekunder diredam: tombol toolbar tanpa label memakai warna muted", () => {
