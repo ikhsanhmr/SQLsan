@@ -1000,6 +1000,11 @@ function openMenu(name: string) {
   } else if (name === "Window") {
     item("New query tab", () => newQueryTab());
   } else {
+    // P2-11: perbedaan server dijelaskan di dalam aplikasi, di tempat pengguna
+    // bisa menemukannya saat hasilnya membingungkan.
+    item("Server notes (MariaDB vs MySQL)…", () =>
+      void import("./server-notes").then((m) => m.serverNotesDialog()),
+    );
     item("About SQLsan", () => about());
   }
   placeMenu(menu, atX, atY);
