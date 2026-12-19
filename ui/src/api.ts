@@ -369,6 +369,14 @@ export const api = {
   /// Lepas koneksi tetap tab ini (dipanggil saat tab ditutup).
   releaseTab: (key: string) => call<void>("db_release_tab", { key }),
 
+  /// Daftar hak akses yang boleh dipilih (dari backend, bukan salinan di UI).
+  privileges: () => call<string[]>("db_privileges"),
+  dropUserPreview: (user: string, host: string) => call<string>("db_drop_user_preview", { user, host }),
+  dropUser: (user: string, host: string) => call<void>("db_drop_user", { user, host, confirmed: true }),
+  privilegePreview: (user: string, host: string, database: string, grant: string[], revoke: string[]) =>
+    call<string>("db_privilege_preview", { user, host, database, grant, revoke }),
+  applyPrivileges: (sql: string) => call<void>("db_apply_privileges", { sql, confirmed: true }),
+
   // klasifikasi guard (satu sumber aturan dengan backend)
   classify: (sql: string) =>
     call<{ requires_confirmation: boolean; destructive?: boolean; reasons: string[]; risky_statements: string[] }>("db_classify_sql", {
