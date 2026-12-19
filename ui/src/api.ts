@@ -250,6 +250,7 @@ export const api = {
   loadNotes: () => call<string[]>("app_load_notes"),
   // Pembaruan yang sudah terunduh disimpan di <data_dir>/updates/ dan dipakai
   // lagi pada pembukaan berikutnya, tanpa mengunduh dari nol.
+  updateCheck: () => call<string | null>("app_update_check"),
   updateFetch: () => call<{ version: string; bytes: number } | null>("app_update_fetch"),
   updateCached: () => call<string | null>("app_update_cached"),
   updateInstallCached: () => call<void>("app_update_install_cached"),

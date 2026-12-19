@@ -176,6 +176,7 @@ const autoUpdater = createAutoUpdater({
   // berikutnya, dengan verifikasi tanda tangan ulang saat dibaca dari disk.
   cache: inTauri()
     ? {
+        check: () => api.updateCheck(),
         fetch: () => api.updateFetch(),
         cached: () => api.updateCached(),
         install: () => api.updateInstallCached(),
@@ -213,6 +214,12 @@ const titlebar = el("div", { class: "titlebar" }, [
   titleText,
   el("div", { class: "titlebar-right" }, [updaterControl.element]),
 ]);
+
+// Bilah judul di dalam jendela: seret dan klik-dua-kali, sama seperti bilah
+// judul Windows. Dimuat hanya di dalam aplikasi; di peramban uji tidak ada
+// jendela yang bisa diseret. Kontrol di dalam strip (tombol pembaruan, teks
+// status) tidak ikut jadi bidang seret, jadi kliknya tetap sampai.
+if (inTauri()) void import("./window-drag").then((m) => m.installWindowDrag(titlebar));
 
 // UI-28: menu Favorites tidak pernah berisi apa pun, jadi dihapus.
 const menuNames = ["File", "Edit", "Database", "Table", "Others", "Tools", "Window", "Help"];
