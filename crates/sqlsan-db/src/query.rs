@@ -95,7 +95,12 @@ pub fn can_paginate(sql: &str) -> bool {
     let masked = crate::sqltext::scan(body).masked;
     let up = crate::sqltext::normalize_for_match(&masked);
     let locks = up.contains("FOR UPDATE") || up.contains("LOCK IN SHARE MODE");
-    select_like && !has_limit && !locks
+    // SELECT ... INTO OUTFILE/DUMPFILE: klausa LIMIT harus datang SEBELUM INTO,
+    // jadi LIMIT yang ditempelkan di ujung pernyataan selalu jadi galat sintaks.
+    // Bentuk ini menulis berkas di server; memotong hasilnya juga tidak masuk
+    // akal, jadi ia berjalan apa adanya tanpa paginasi.
+    let writes_file = up.contains("INTO OUTFILE") || up.contains("INTO DUMPFILE");
+    select_like && !has_limit && !locks && !writes_file
 }
 
 /// Hasil penyiapan kueri: SQL final plus apa yang benar-benar dilakukan.
@@ -815,6 +820,9 @@ mod paging_rules {
             // ditempelkan ke bentuk yang tidak menerimanya = galat sintaks 1064.
             "TABLE t",
             "TABLE t ORDER BY id",
+            // LIMIT harus sebelum INTO; ditempelkan di ujung = galat sintaks.
+            "SELECT * FROM t INTO OUTFILE '/tmp/x.csv'",
+            "SELECT * FROM t INTO DUMPFILE '/tmp/x.bin'",
         ] {
             assert!(!can_paginate(sql), "harus ditolak: {sql}");
             let built = build_paged_sql(sql, 2, 200);

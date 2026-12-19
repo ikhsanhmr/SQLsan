@@ -2700,3 +2700,53 @@ async fn mysql8_peringatan_group_concat_dan_urutan_peringatan() {
 async fn mariadb_peringatan_group_concat_dan_urutan_peringatan() {
     peringatan_group_concat("SQLSAN_TEST_MARIADB", "warn_ma").await;
 }
+
+/// P1-4: SELECT ... INTO OUTFILE tidak boleh menerima LIMIT tempelan.
+///
+/// Klausa LIMIT harus datang SEBELUM INTO, jadi LIMIT di ujung pernyataan selalu
+/// galat sintaks. Yang diuji di server asli: pernyataannya tidak dipaginasi, dan
+/// galat yang muncul (kalau ada, mis. karena hak berkas) bukan galat sintaks
+/// akibat LIMIT kita.
+async fn into_outfile_tanpa_limit(env: &str, tag: &str) {
+    let Some(ctx) = setup(env, tag).await else {
+        return;
+    };
+    let opts = query::QueryOptions {
+        key: String::new(),
+        page: 1,
+        page_size: 5,
+        max_rows: 1000,
+    };
+    let path = std::env::temp_dir().join(format!("sqlsan_outfile_{}.txt", std::process::id()));
+    let sql = format!(
+        "SELECT nama FROM `{}`.`barang` INTO OUTFILE '{}'",
+        ctx.db,
+        path.to_string_lossy().replace('\\', "/")
+    );
+    let hasil = query::run(&ctx.s, &sql, &opts, true).await;
+    match hasil {
+        Ok(rs) => assert!(
+            !rs.pageable,
+            "INTO OUTFILE tidak boleh dianggap bisa dipaginasi"
+        ),
+        Err(e) => {
+            let pesan = e.to_string();
+            assert!(
+                !pesan.contains("1064"),
+                "galat sintaks berarti LIMIT masih ditempelkan: {pesan}"
+            );
+        }
+    }
+    let _ = std::fs::remove_file(&path);
+    ctx.s.close().await;
+}
+
+#[tokio::test]
+async fn mysql8_into_outfile_tanpa_limit() {
+    into_outfile_tanpa_limit("SQLSAN_TEST_MYSQL", "out_my").await;
+}
+
+#[tokio::test]
+async fn mariadb_into_outfile_tanpa_limit() {
+    into_outfile_tanpa_limit("SQLSAN_TEST_MARIADB", "out_ma").await;
+}
