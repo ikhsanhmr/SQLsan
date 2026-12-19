@@ -32,7 +32,14 @@ export function isNull(c: Cell): boolean {
 /** Tinggi baris grid, satu-satunya sumber (dipakai CSS lewat --row-h). */
 export const ROW_HEIGHT = 26;
 
-export type ColumnMeta = { name: string; type_name: string; nullable: boolean; table: string; org_table: string };
+export type ColumnMeta = {
+  name: string;
+  type_name: string;
+  server_type?: string;
+  nullable: boolean;
+  table: string;
+  org_table: string;
+};
 
 /**
  * Tabel asal hasil query, hanya kalau semua kolom berasal dari satu tabel yang sama.

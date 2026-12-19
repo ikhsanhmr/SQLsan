@@ -13,6 +13,14 @@ import { hasZeroDate, ZERO_DATE_NOTICE } from "./zero-date";
 
 export { ROW_HEIGHT };
 
+/// Keterangan kolom di kepala grid: nama, label tipe, dan tipe persis server
+/// bila berbeda. P3-14: hasil ekspresi memakai label keluarga (number/text/...),
+/// jadi tipe aslinya ditampilkan di sini supaya informasinya tidak hilang.
+export function columnTooltip(c: { name: string; type_name: string; server_type?: string }): string {
+  const asli = c.server_type && c.server_type !== c.type_name ? ` (${c.server_type})` : "";
+  return `${c.name} · ${c.type_name}${asli}`;
+}
+
 /** Lebar bilah sempit: jsdom tidak punya matchMedia, jadi harus dijaga. */
 function isNarrowViewport(): boolean {
   const mm = typeof window !== "undefined" ? window.matchMedia : undefined;
@@ -371,7 +379,7 @@ export class ResultGrid {
         class: "grid-cell",
         role: "columnheader",
         tabindex: "0",
-        title: `${c.name} · ${c.type_name}`,
+        title: columnTooltip(c),
         "aria-sort": "none",
       });
       cell.dataset.col = String(i);
