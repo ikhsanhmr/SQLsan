@@ -1672,6 +1672,29 @@ async fn transaksi_menempel_di_tab_yang_sama() {
         &c.s,
         &format!(
             "INSERT INTO `{}`.`barang` (`nama`,`harga`) VALUES ('uji transaksi', 1)",
+}
+
+/// P1-2: batas baris tidak boleh meninggalkan koneksi dalam keadaan kotor.
+///
+/// Dulu fetch_rows berhenti (`break`) begitu batas baris tercapai, sehingga sisa
+/// hasil tertinggal di koneksi: SHOW WARNINGS sesudahnya gagal, dan pernyataan
+/// berikutnya di skrip yang sama menerima galat "commands out of sync". Sekarang
+/// sisa hasil dibuang sampai habis, jadi pernyataan berikutnya tetap jalan.
+#[tokio::test]
+async fn setelah_batas_baris_koneksi_tetap_bisa_dipakai() {
+    let Some(c) = setup("SQLSAN_TEST_MYSQL", "drain").await else {
+        return;
+    };
+    let opts = query::QueryOptions {
+        key: String::new(),
+        page: 0,
+        page_size: 0,
+        max_rows: 2,
+    };
+    let hasil = query::run_all(
+        &c.s,
+        &format!(
+            "SELECT id FROM `{}`.`barang` ORDER BY id;\nSELECT 1 AS satu",
             c.db
         ),
         &opts,
@@ -1695,6 +1718,85 @@ async fn transaksi_menempel_di_tab_yang_sama() {
         cell_of(&hitung, 0, "n").to_display(),
         "3",
         "ROLLBACK harus membatalkan INSERT: transaksi harus berjalan di satu koneksi"
+
+    .expect("skrip dua pernyataan gagal");
+    assert_eq!(
+        hasil.len(),
+        2,
+        "dua pernyataan harus menghasilkan dua hasil"
+    );
+    assert_eq!(hasil[0].rows.len(), 2, "batas baris harus dipatuhi");
+    assert!(hasil[0].truncated, "hasil pertama harus ditandai terpotong");
+    assert_eq!(
+        hasil[1].rows.len(),
+        1,
+        "pernyataan sesudah hasil terpotong harus tetap berjalan"
+    );
+    c.s.close().await;
+}
+
+/// P2-8: dump yang memuat tanggal nol harus bisa dipulihkan, dan berkasnya
+/// sendiri harus melaporkan baris itu.
+///
+/// MariaDB menyimpan 0000-00-00; MySQL 8 menolaknya saat NO_ZERO_DATE aktif.
+/// Dump sekarang mematikan pemeriksaan itu untuk sesi restore dan mencatat
+/// berapa baris yang terkena.
+#[tokio::test]
+async fn mariadb_dump_tanggal_nol_dilaporkan_dan_bisa_dipulihkan() {
+    let Some(c) = setup("SQLSAN_TEST_MARIADB", "zero").await else {
+        return;
+    };
+    let t = format!("`{}`.`tanggal_nol`", c.db);
+    c.s.exec_admin(&format!("CREATE TABLE {} (id INT PRIMARY KEY, dt DATE)", t))
+        .await
+        .unwrap();
+    c.s.exec_admin(&format!("INSERT INTO {} VALUES (1, '0000-00-00')", t))
+        .await
+        .unwrap();
+
+    let mut buf: Vec<u8> = Vec::new();
+    let opts = dump::DumpOptions::new(&c.db);
+    let stats = dump::dump(&c.s, &opts, &mut buf, &mut |_, _, _| {})
+        .await
+        .unwrap();
+    assert_eq!(
+        stats.zero_date_rows, 1,
+        "satu baris bertanggal nol harus dilaporkan di statistik"
+    );
+    let script = String::from_utf8(buf).unwrap();
+    assert!(
+        script.contains("NO_ZERO_DATE"),
+        "dump harus mematikan NO_ZERO_DATE supaya bisa dipulihkan ke MySQL"
+    );
+    assert!(
+        script.contains("1 row(s) contain a zero date"),
+        "dump harus melaporkan barisnya di berkas"
+    );
+
+    // Pulihkan ke database kosong, lalu tanggalnya harus kembali apa adanya.
+    c.s.exec_admin(&format!("DROP DATABASE `{}`", c.db))
+        .await
+        .unwrap();
+    c.s.exec_admin(&format!("CREATE DATABASE `{}` CHARACTER SET utf8mb4", c.db))
+        .await
+        .unwrap();
+    let mut reader = Cursor::new(script.into_bytes());
+    dump::restore(&c.s, &mut reader, true, &mut |_, _| {})
+        .await
+        .unwrap();
+    let opts_q = query::QueryOptions {
+        key: String::new(),
+        page: 1,
+        page_size: 10,
+        max_rows: 100,
+    };
+    let rs = query::run(&c.s, &format!("SELECT dt FROM {}", t), &opts_q, true)
+        .await
+        .expect("SELECT setelah restore gagal");
+    assert_eq!(
+        cell_of(&rs, 0, "dt").to_display(),
+        "0000-00-00",
+        "tanggal nol harus kembali apa adanya"
     );
     c.s.close().await;
 }

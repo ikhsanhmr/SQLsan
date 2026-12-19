@@ -42,12 +42,31 @@ pub struct DumpStats {
     pub rows: u64,
     pub bytes: u64,
     pub elapsed_ms: u64,
+    /// Baris yang memuat tanggal nol (0000-00-00). MySQL 8 menolaknya saat
+    /// restore kalau NO_ZERO_DATE masih aktif, jadi angka ini dilaporkan ke
+    /// pengguna dan berkas dump menonaktifkannya di bagian atas.
+    pub zero_date_rows: u64,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct RestoreStats {
     pub statements: u64,
     pub elapsed_ms: u64,
+}
+
+/// Apakah teks ini tanggal nol, mis. "0000-00-00" atau "0000-00-00 00:00:00"?
+///
+/// Dipakai untuk melaporkan baris yang tidak portabel: MariaDB menyimpannya,
+/// MySQL 8 menolaknya saat restore.
+pub fn is_zero_date(v: &str) -> bool {
+    let v = v.trim();
+    if !v.starts_with("0000-00-00") {
+        return false;
+    }
+    match v[10..].chars().next() {
+        None => true,
+        Some(c) => c == ' ' || c == 'T',
+    }
 }
 
 const OBJ_BEGIN: &str = "-- SQLSAN-OBJECT-BEGIN";
@@ -80,7 +99,7 @@ pub async fn dump<W: Write>(
 
     writeln!(
         writer,
-        "-- SQLsan dump\n-- Database: {}\n-- Server: {} {}\n-- Time: {}\n-- Note: procedures/functions/events are not included in version 0.1\nSET NAMES utf8mb4;\nUSE {};\nSET FOREIGN_KEY_CHECKS=0;\n",
+        "-- SQLsan dump\n-- Database: {}\n-- Server: {} {}\n-- Time: {}\n-- Note: procedures/functions/events are not included in version 0.1\nSET NAMES utf8mb4;\nUSE {};\nSET FOREIGN_KEY_CHECKS=0;\n-- MariaDB menerima tanggal nol (0000-00-00), MySQL 8 menolaknya saat NO_ZERO_DATE aktif.\n-- Baris berikut mematikan pemeriksaan itu untuk sesi restore, supaya dump dari MariaDB\n-- tetap bisa dipulihkan ke MySQL.\nSET SESSION sql_mode = REPLACE(REPLACE(@@SESSION.sql_mode, 'NO_ZERO_DATE', ''), 'NO_ZERO_IN_DATE', '');\n",
         opts.database,
         session.info().flavor_label(),
         session.info().version,
@@ -137,6 +156,9 @@ pub async fn dump<W: Write>(
             let batch_size = opts.row_batch.max(1);
             let mut io_err: Option<std::io::Error> = None;
             let rows = crate::query::run_stream(session, &sql, |_c, row| {
+                if row.iter().any(|cell| is_zero_date(&cell.to_display())) {
+                    stats.zero_date_rows += 1;
+                }
                 let vals = row
                     .iter()
                     .map(|cell| cell.to_sql_literal())
@@ -201,6 +223,18 @@ pub async fn dump<W: Write>(
     }
 
     writeln!(writer, "\nSET FOREIGN_KEY_CHECKS=1;")?;
+    if stats.zero_date_rows > 0 {
+        // Dilaporkan di berkasnya sendiri, bukan hanya di UI: dump sering
+        // dipindahkan ke mesin lain, dan yang membacanya perlu tahu kenapa ada
+        // peringatan saat restore ke MySQL.
+        writeln!(
+            writer,
+            "-- SQLsan: {} row(s) contain a zero date (0000-00-00). MariaDB accepts them;\n\
+             -- MySQL 8 only accepts them with NO_ZERO_DATE off, which this file sets at the top.\n\
+             -- A server that still enforces it will report the failing INSERT during restore.",
+            stats.zero_date_rows
+        )?;
+    }
     writer.flush()?;
     stats.elapsed_ms = start.elapsed().as_millis() as u64;
     progress("Done", total, total);
@@ -833,6 +867,19 @@ mod tests {
     fn csv_parser_skips_blank_lines() {
         let rows = parse_csv("a,b\n\n1,2\n\n");
         assert_eq!(rows.len(), 2);
+    }
+
+    #[test]
+    fn tanggal_nol_dikenali_dari_bentuknya() {
+        assert!(is_zero_date("0000-00-00"));
+        assert!(is_zero_date("0000-00-00 00:00:00"));
+        assert!(is_zero_date(" 0000-00-00 "));
+        // Bukan tanggal nol: tanggal biasa, teks yang kebetulan berawalan sama,
+        // dan angka nol biasa.
+        assert!(!is_zero_date("2026-01-01"));
+        assert!(!is_zero_date("0000-00-000"));
+        assert!(!is_zero_date("0"));
+        assert!(!is_zero_date(""));
     }
 
     #[test]
