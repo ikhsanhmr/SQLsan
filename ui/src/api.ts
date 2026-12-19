@@ -7,6 +7,9 @@ export type SshConfig = {
   host: string;
   port: number;
   user: string;
+  /// "key" (bawaan) atau "password". Password-nya sendiri disimpan di Credential
+  /// Manager, bukan di berkas koneksi.
+  auth?: "key" | "password";
   private_key_path: string;
   remote_host: string;
   remote_port: number;
@@ -403,6 +406,9 @@ export const api = {
       revoke,
     }),
   applyPrivileges: (sql: string) => call<void>("db_apply_privileges", { sql, confirmed: true }),
+  /// Password SSH disimpan di Credential Manager, terpisah dari password database.
+  saveSshPassword: (id: string, password: string) =>
+    call<void>("app_save_ssh_password", { id, password }),
 
   // klasifikasi guard (satu sumber aturan dengan backend)
   classify: (sql: string) =>
