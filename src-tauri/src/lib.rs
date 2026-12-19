@@ -585,6 +585,27 @@ async fn app_pick_save_path(
     }
 }
 
+/// Tulis teks ke path yang SUDAH dipilih pengguna lewat dialog simpan.
+///
+/// Dipakai ekspor diagram ER sebagai SVG. Path diperiksa lewat daftar path yang
+/// disetujui, jadi perintah ini tidak bisa dipakai webview untuk menulis berkas
+/// di tempat lain. Batas 5 MB cukup untuk diagram database besar dan mencegah
+/// satu panggilan yang tidak sengaja menulis berkas raksasa.
+#[tauri::command]
+async fn app_write_text_file(
+    state: State<'_, Arc<AppState>>,
+    path: String,
+    text: String,
+) -> CmdResult<usize> {
+    const MAX_BYTES: usize = 5 * 1024 * 1024;
+    if text.len() > MAX_BYTES {
+        return Err("the file is larger than 5 MB; save the diagram of a smaller database".into());
+    }
+    let target = state.paths.require(&path)?;
+    std::fs::write(&target, text.as_bytes()).map_err(err)?;
+    Ok(text.len())
+}
+
 /// Dialog folder dari sisi Rust. Dipakai backup terjadwal: yang disimpan adalah
 /// foldernya, dan folder itu yang masuk daftar path yang disetujui.
 #[tauri::command]
@@ -1926,6 +1947,7 @@ pub fn run(startup: Option<cli::StartupArgs>) {
             app_startup_request,
             app_startup_connect,
             app_pick_save_path,
+            app_write_text_file,
             app_pick_open_path,
             app_pick_folder,
             app_list_backup_jobs,

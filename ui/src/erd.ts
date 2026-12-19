@@ -1,0 +1,366 @@
+// Diagram ER: penataan tabel dan gambar SVG.
+//
+// Satu database, baca-saja. Yang dihitung di sini murni geometri dan teks, jadi
+// bisa diuji tanpa backend dan tanpa jendela.
+//
+// Penataan lama memakai jarak baris tetap 120 px padahal tinggi kotak tabel bisa
+// 136 px (judul + enam kolom), jadi kotak tabel bertumpuk begitu satu tabel punya
+// banyak kolom. Di sini tinggi baris dihitung dari kotak tertinggi di baris itu.
+
+export type ErdTableIn = { name: string; columns: string[] };
+export type ErdFkIn = { table: string; ref_table: string; columns: string[] };
+
+export const ERD_NODE_WIDTH = 200;
+export const ERD_HEADER = 26;
+export const ERD_ROW = 16;
+export const ERD_MAX_COLUMNS = 8;
+export const ERD_GAP_X = 200;
+export const ERD_GAP_Y = 40;
+export const ERD_MARGIN = 40;
+/** Jarak jalur belok dari tepi atas kotak teratas, dan jarak antar-jalur. */
+export const ERD_LANE_TOP = 28;
+export const ERD_LANE_GAP = 14;
+
+export type ErdNode = {
+  name: string;
+  x: number;
+  y: number;
+  columns: string[];
+  /** Kolom yang tidak digambar karena melebihi batas; 0 kalau semua tampil. */
+  hidden: number;
+  height: number;
+};
+
+export type ErdEdge = {
+  from: string;
+  to: string;
+  label: string;
+  /** true kalau tabel tujuan bukan bagian dari database ini. */
+  external: boolean;
+};
+
+/** Tinggi kotak: judul, kolom yang tampil, satu baris "+N more" kalau perlu. */
+export function erdNodeHeight(columnCount: number): number {
+  const shown = Math.min(columnCount, ERD_MAX_COLUMNS);
+  const more = columnCount > ERD_MAX_COLUMNS ? 1 : 0;
+  return ERD_HEADER + (shown + more) * ERD_ROW + 8;
+}
+
+/**
+ * Susun tabel ke baris-baris. Tabel yang punya relasi lebih banyak diletakkan
+ * lebih dulu supaya pusat hubungan tidak tersebar ke ujung diagram; urutan
+ * sisanya menurut nama, jadi hasilnya sama setiap kali dibuka.
+ */
+export function layoutErd(
+  tables: ErdTableIn[],
+  fks: ErdFkIn[],
+  options: { columns?: number } = {},
+): { nodes: ErdNode[]; edges: ErdEdge[]; external: ErdEdge[] } {
+  const known = new Set(tables.map((t) => t.name));
+  const degree = new Map<string, number>();
+  for (const t of tables) degree.set(t.name, 0);
+  for (const fk of fks) {
+    if (degree.has(fk.table)) degree.set(fk.table, (degree.get(fk.table) ?? 0) + 1);
+    if (degree.has(fk.ref_table)) degree.set(fk.ref_table, (degree.get(fk.ref_table) ?? 0) + 1);
+  }
+  const ordered = [...tables].sort((a, b) => {
+    const d = (degree.get(b.name) ?? 0) - (degree.get(a.name) ?? 0);
+    return d !== 0 ? d : a.name.localeCompare(b.name);
+  });
+
+  const cols = Math.max(1, options.columns ?? Math.ceil(Math.sqrt(Math.max(1, ordered.length))));
+  const nodes: ErdNode[] = [];
+  // Ruang di atas baris pertama dipakai jalur belok relasi yang tidak bisa lurus.
+  let y = ERD_MARGIN + ERD_LANE_TOP + fks.length * ERD_LANE_GAP;
+  for (let start = 0; start < ordered.length; start += cols) {
+    const row = ordered.slice(start, start + cols);
+    const rowHeight = Math.max(...row.map((t) => erdNodeHeight(t.columns.length)));
+    row.forEach((t, i) => {
+      nodes.push({
+        name: t.name,
+        x: ERD_MARGIN + i * (ERD_NODE_WIDTH + ERD_GAP_X),
+        y,
+        columns: t.columns.slice(0, ERD_MAX_COLUMNS),
+        hidden: Math.max(0, t.columns.length - ERD_MAX_COLUMNS),
+        height: erdNodeHeight(t.columns.length),
+      });
+    });
+    y += rowHeight + ERD_GAP_Y;
+  }
+
+  const edges: ErdEdge[] = [];
+  const external: ErdEdge[] = [];
+  for (const fk of fks) {
+    const edge: ErdEdge = {
+      from: fk.table,
+      to: fk.ref_table,
+      label: fk.columns.join(","),
+      external: !known.has(fk.ref_table),
+    };
+    if (edge.external) external.push(edge);
+    else edges.push(edge);
+  }
+  return { nodes, edges, external };
+}
+
+export function erdSize(nodes: ErdNode[]): { width: number; height: number } {
+  let w = 0;
+  let h = 0;
+  for (const n of nodes) {
+    w = Math.max(w, n.x + ERD_NODE_WIDTH);
+    h = Math.max(h, n.y + n.height);
+  }
+  return { width: w + ERD_MARGIN, height: h + ERD_MARGIN };
+}
+
+/** Apakah kotak label beririsan dengan salah satu segmen rute? */
+export function kotakBeririsan(
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  segs: [number, number, number, number][],
+): boolean {
+  return segs.some(([ax, ay, bx, by]) => {
+    const lo = Math.min(ax, bx);
+    const hi = Math.max(ax, bx);
+    const top = Math.min(ay, by);
+    const bottom = Math.max(ay, by);
+    return lo < x + w && hi > x && top < y + h && bottom > y;
+  });
+}
+
+/** Lebar perkiraan satu karakter label, dalam px (font mono 10,5 px). */
+export const ERD_CHAR_W = 6.3;
+
+/** Lebar kotak label untuk teks tertentu; dipakai untuk latar dan untuk uji. */
+export function labelWidth(text: string): number {
+  return Math.ceil(text.length * ERD_CHAR_W);
+}
+
+/** Lebar label maksimum dalam karakter: kolom antar-tabel harus cukup. */
+const LABEL_MAX_CHARS = 28;
+
+/**
+ * Pendekkan label yang lebih panjang dari ruang antar-kolom. Label yang
+ * menembus kotak tabel berikutnya membuat namanya terpotong tanpa tanda, jadi
+ * dipotong di sini dengan "…" supaya jelas bahwa namanya diringkas.
+ */
+export function fitLabel(text: string): string {
+  return text.length <= LABEL_MAX_CHARS ? text : `${text.slice(0, LABEL_MAX_CHARS - 1)}…`;
+}
+
+/**
+ * Kalimat untuk relasi yang menunjuk ke luar database. Bentuk tunggal dan jamak
+ * mengikuti jumlahnya, dan kalimatnya tidak mengaku ada daftar di layar: yang
+ * ada hanya kalimat ini, jadi ia menyebut nama tabelnya sendiri.
+ */
+export function externalRelationNote(external: ErdEdge[]): string {
+  if (external.length === 0) return "";
+  const names = [...new Set(external.map((e) => e.to))].sort();
+  const daftar = names.join(", ");
+  if (external.length === 1) {
+    return `1 relation points outside this database: ${daftar}. It is not drawn.`;
+  }
+  return `${external.length} relations point outside this database: ${daftar}. They are not drawn.`;
+}
+
+/**
+ * Apakah garis mendatar dari (x1) ke (x2) pada ketinggian `y` melintasi kotak
+ * tabel lain? Kotak sumber dan tujuan dikecualikan.
+ */
+export function blocked(
+  nodes: { name: string; x: number; y: number; height: number }[],
+  from: string,
+  to: string,
+  y: number,
+  x1: number,
+  x2: number,
+): boolean {
+  const lo = Math.min(x1, x2);
+  const hi = Math.max(x1, x2);
+  return nodes.some(
+    (n) =>
+      n.name !== from &&
+      n.name !== to &&
+      y > n.y &&
+      y < n.y + n.height &&
+      n.x < hi &&
+      n.x + ERD_NODE_WIDTH > lo,
+  );
+}
+
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+/**
+ * Gambar diagram. Garis relasi berarah (panah ke tabel yang dirujuk) dan
+ * diberi nama kolomnya, supaya arah dan kolom penghubung terbaca tanpa
+ * menebak. Relasi ke luar database tidak digambar sebagai garis, karena
+ * tabelnya tidak ada di kanvas; daftarnya dikembalikan terpisah untuk
+ * ditampilkan sebagai catatan.
+ */
+export function renderErdSvg(nodes: ErdNode[], edges: ErdEdge[]): SVGSVGElement {
+  const size = erdSize(nodes);
+  const svg = document.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("xmlns", SVG_NS);
+  svg.setAttribute("width", String(size.width));
+  svg.setAttribute("height", String(size.height));
+  svg.setAttribute("viewBox", `0 0 ${size.width} ${size.height}`);
+  svg.setAttribute("class", "erd");
+
+  const defs = document.createElementNS(SVG_NS, "defs");
+  const marker = document.createElementNS(SVG_NS, "marker");
+  marker.setAttribute("id", "erd-arrow");
+  marker.setAttribute("viewBox", "0 0 10 10");
+  marker.setAttribute("refX", "9");
+  marker.setAttribute("refY", "5");
+  marker.setAttribute("markerWidth", "7");
+  marker.setAttribute("markerHeight", "7");
+  marker.setAttribute("orient", "auto-start-reverse");
+  const arrow = document.createElementNS(SVG_NS, "path");
+  arrow.setAttribute("d", "M 0 0 L 10 5 L 0 10 z");
+  arrow.setAttribute("class", "erd-arrow");
+  marker.append(arrow);
+  defs.append(marker);
+  svg.append(defs);
+
+  const pos = new Map(nodes.map((n) => [n.name, n]));
+  const topLane = Math.min(...nodes.map((n) => n.y)) - ERD_LANE_TOP;
+
+  // Dua lintasan: pertama hitung dan gambar semua rute, lalu tempatkan label
+  // pada ruang yang tidak dilewati segmen mana pun. Kalau label diletakkan
+  // sambil menggambar, label satu rute bisa tertimpa segmen tegak rute lain.
+  type Rute = { edge: ErdEdge; segs: [number, number, number, number][]; laneY: number | null; x1: number; x2: number; y1: number };
+  const rute: Rute[] = [];
+  let lane = 0;
+  for (const e of edges) {
+    const a = pos.get(e.from);
+    const b = pos.get(e.to);
+    if (!a || !b || a === b) continue;
+    const fromRight = a.x <= b.x;
+    const x1 = fromRight ? a.x + ERD_NODE_WIDTH : a.x;
+    const y1 = a.y + ERD_HEADER - 6;
+    const x2 = fromRight ? b.x : b.x + ERD_NODE_WIDTH;
+    const y2 = b.y + ERD_HEADER - 6;
+
+    // Rute lurus hanya dipakai kalau benar-benar tidak ada kotak tabel lain di
+    // antaranya. Tanpa pemeriksaan ini, garis pesanan->kurir melintas di
+    // belakang kotak kategori dan mata membacanya sebagai kategori->kurir.
+    const lurus = Math.abs(y1 - y2) < 1 && !blocked(nodes, e.from, e.to, y1, x1, x2);
+    const path = document.createElementNS(SVG_NS, "path");
+    path.setAttribute("fill", "none");
+    path.setAttribute("class", "erd-edge");
+    path.setAttribute("marker-end", "url(#erd-arrow)");
+    let segs: [number, number, number, number][];
+    let laneY: number | null = null;
+    if (lurus) {
+      path.setAttribute("d", `M ${x1} ${y1} H ${x2}`);
+      segs = [[x1, y1, x2, y1]];
+    } else {
+      // Jalur belok: keluar dari sisi kotak sumber, naik ke jalurnya sendiri di
+      // atas kotak teratas, menyusur di jalur itu, lalu turun ke sisi kotak
+      // tujuan. Tiap relasi memakai jalur berbeda, jadi garisnya tidak saling
+      // menimpa.
+      lane += 1;
+      laneY = topLane - lane * ERD_LANE_GAP;
+      const chX = fromRight ? x1 + 14 + lane * 6 : x1 - 14 - lane * 6;
+      const tX = fromRight ? x2 - 14 - lane * 6 : x2 + 14 + lane * 6;
+      path.setAttribute("d", `M ${x1} ${y1} H ${chX} V ${laneY} H ${tX} V ${y2} H ${x2}`);
+      segs = [
+        [x1, y1, chX, y1],
+        [chX, y1, chX, laneY],
+        [chX, laneY, tX, laneY],
+        [tX, laneY, tX, y2],
+        [tX, y2, x2, y2],
+      ];
+    }
+    svg.append(path);
+    rute.push({ edge: e, segs, laneY, x1, x2, y1 });
+  }
+
+  const semuaSegs = rute.flatMap((r) => r.segs);
+  for (const r of rute) {
+    const teks = fitLabel(`${r.edge.to}.${r.edge.label}`);
+    const lebar = labelWidth(teks);
+    const tinggi = 13;
+    // Label rute lurus duduk DI ATAS garisnya; label jalur belok duduk di atas
+    // jalurnya. Sisanya: cari posisi mendatar terdekat yang tidak dilewati
+    // segmen mana pun.
+    const yLabel = (r.laneY ?? r.y1) - 7;
+    const kotakY = yLabel - 10;
+    const lo = Math.min(r.x1, r.x2) + 2;
+    const hi = Math.max(r.x1, r.x2) - lebar - 2;
+    const tengah = r.laneY === null ? lo : (r.x1 + r.x2) / 2 - lebar / 2;
+    let xLabel = Math.max(lo, Math.min(tengah, Math.max(lo, hi)));
+    if (kotakBeririsan(xLabel, kotakY, lebar, tinggi, semuaSegs)) {
+      for (let geser = 12; geser <= Math.max(12, hi - lo); geser += 12) {
+        const kanan = Math.min(hi, xLabel + geser);
+        if (!kotakBeririsan(kanan, kotakY, lebar, tinggi, semuaSegs)) {
+          xLabel = kanan;
+          break;
+        }
+        const kiri = Math.max(lo, xLabel - geser);
+        if (!kotakBeririsan(kiri, kotakY, lebar, tinggi, semuaSegs)) {
+          xLabel = kiri;
+          break;
+        }
+      }
+    }
+    const rect = document.createElementNS(SVG_NS, "rect");
+    rect.setAttribute("x", String(xLabel - 2));
+    rect.setAttribute("y", String(kotakY));
+    rect.setAttribute("width", String(lebar + 4));
+    rect.setAttribute("height", String(tinggi));
+    rect.setAttribute("class", "erd-label-bg");
+    const label = document.createElementNS(SVG_NS, "text");
+    label.setAttribute("x", String(xLabel));
+    label.setAttribute("y", String(yLabel));
+    label.setAttribute("text-anchor", "start");
+    label.setAttribute("class", "erd-edge-label");
+    // Nama tabel tujuan ikut ditulis: label tanpa nama tujuan tidak bisa
+    // dipastikan milik garis yang mana.
+    label.textContent = teks;
+    svg.append(rect, label);
+  }
+
+  for (const n of nodes) {
+    const g = document.createElementNS(SVG_NS, "g");
+    const rect = document.createElementNS(SVG_NS, "rect");
+    rect.setAttribute("x", String(n.x));
+    rect.setAttribute("y", String(n.y));
+    rect.setAttribute("width", String(ERD_NODE_WIDTH));
+    rect.setAttribute("height", String(n.height));
+    rect.setAttribute("rx", "6");
+    rect.setAttribute("class", "erd-node");
+    const title = document.createElementNS(SVG_NS, "text");
+    title.setAttribute("x", String(n.x + 10));
+    title.setAttribute("y", String(n.y + 18));
+    title.setAttribute("class", "erd-title");
+    title.textContent = n.name;
+    g.append(rect, title);
+    n.columns.forEach((c, i) => {
+      const t = document.createElementNS(SVG_NS, "text");
+      t.setAttribute("x", String(n.x + 10));
+      t.setAttribute("y", String(n.y + ERD_HEADER + 8 + i * ERD_ROW));
+      t.setAttribute("class", "erd-col");
+      t.textContent = c;
+      g.append(t);
+    });
+    if (n.hidden > 0) {
+      const more = document.createElementNS(SVG_NS, "text");
+      more.setAttribute("x", String(n.x + 10));
+      more.setAttribute("y", String(n.y + ERD_HEADER + 8 + n.columns.length * ERD_ROW));
+      more.setAttribute("class", "erd-col");
+      more.textContent = `+${n.hidden} more`;
+      g.append(more);
+    }
+    svg.append(g);
+  }
+  return svg;
+}
+
+/** Teks berkas .svg yang bisa disimpan atau dibuka di aplikasi lain. */
+export function erdSvgText(svg: SVGSVGElement): string {
+  const body = new XMLSerializer().serializeToString(svg);
+  return `<?xml version="1.0" encoding="UTF-8"?>\n${body}\n`;
+}

@@ -274,6 +274,9 @@ export const api = {
   // path yang boleh dipakai perintah ekspor/dump/restore/impor.
   pickSavePath: (title: string, defaultName: string) =>
     call<string | null>("app_pick_save_path", { title, defaultName }),
+  /** Tulis teks ke path yang sudah dipilih lewat pickSavePath; path lain ditolak backend. */
+  writeTextFile: (path: string, text: string) =>
+    call<number>("app_write_text_file", { path, text }),
   pickOpenPath: (title: string) => call<string | null>("app_pick_open_path", { title }),
   pickFolder: (title: string) => call<string | null>("app_pick_folder", { title }),
 

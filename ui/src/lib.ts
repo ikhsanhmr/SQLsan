@@ -175,37 +175,9 @@ export function needsConfirmation(sql: string): string[] {
   return Array.from(new Set(reasons));
 }
 
-export type ErdNode = { name: string; x: number; y: number; columns: string[] };
-export type ErdEdge = { from: string; to: string; label: string };
+// Penataan dan penggambaran diagram ER pindah ke erd.ts; di sini hanya
+// diteruskan supaya pemanggil lama (dan ujinya) tetap bekerja.
+export type { ErdEdge, ErdNode } from "./erd";
+export { layoutErd as buildErd } from "./erd";
 
-/** Susun diagram ER sederhana dari daftar tabel dan foreign key. */
-export function buildErd(
-  tables: { name: string; columns: string[] }[],
-  fks: { table: string; ref_table: string; columns: string[] }[],
-  width = 240,
-  height = 120,
-): { nodes: ErdNode[]; edges: ErdEdge[] } {
-  const cols = Math.max(1, Math.ceil(Math.sqrt(tables.length)));
-  const nodes = tables.map((t, i) => ({
-    name: t.name,
-    x: 40 + (i % cols) * width,
-    y: 40 + Math.floor(i / cols) * height,
-    columns: t.columns,
-  }));
-  const edges = fks.map((f) => ({
-    from: f.table,
-    to: f.ref_table,
-    label: f.columns.join(","),
-  }));
-  return { nodes, edges };
-}
 
-export function erdSize(nodes: ErdNode[]): { width: number; height: number } {
-  let w = 0;
-  let h = 0;
-  for (const n of nodes) {
-    w = Math.max(w, n.x + 200);
-    h = Math.max(h, n.y + 90);
-  }
-  return { width: w + 40, height: h + 40 };
-}

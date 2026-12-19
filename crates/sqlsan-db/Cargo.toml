@@ -7,7 +7,10 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "mysql", "chrono", "tls-rustls-ring"] }
+# mysql-rsa: login tanpa TLS ke MySQL 8 dengan caching_sha2_password. Tanpa fitur
+# ini sqlx menolak dengan "RSA auth backend disabled", dan plugin itu adalah
+# bawaan MySQL 8, jadi mematikan SSL berarti tidak bisa masuk sama sekali.
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "mysql", "mysql-rsa", "chrono", "tls-rustls-ring"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "io-util"] }
 futures-util = "0.3"
 serde = { version = "1", features = ["derive"] }

@@ -44,6 +44,10 @@ const RULES: Rule[] = [
   // aslinya tetap disimpan untuk detail.
   { re: /expected to read .* (at eof|bytes)|got \d+ bytes at eof/i, kind: "connection-lost", settings: true, suggestion: "The connection stopped in the middle of a reply from the server, so the result was incomplete. SQLsan reconnects and retries the query once; if it happens again, check the network, VPN or proxy between you and the server." },
   { re: /packets? out of order|malformed packet|protocol error|unexpected packet/i, kind: "connection-lost", settings: true, suggestion: "The reply from the server was not a valid MySQL reply, which usually means a proxy, VPN or load balancer is rewriting traffic. SQLsan reconnects and retries once; if it repeats, connect directly without the proxy." },
+  // MySQL 8 memakai caching_sha2_password sebagai plugin bawaan. Kalau jalur
+  // amannya tidak bisa diselesaikan, pesannya harus menyebut dua jalan keluar
+  // yang bisa ditempuh pengguna, dan tombol pengaturan koneksi ikut muncul.
+  { re: /secure login|caching_sha2|mysql_native_password/i, kind: "auth", settings: true, suggestion: "The server asked for a secure login that could not be completed on this connection. Turn on SSL in the connection settings, or ask the database administrator for a user with the mysql_native_password plugin." },
   { re: /\b1045\b|access denied for user/i, kind: "auth", settings: true, suggestion: "Access denied: the user name, password, or host is wrong. Check them in the connection settings and reconnect." },
   { re: /\b1130\b|is not allowed to connect/i, kind: "auth", settings: true, suggestion: "The server does not allow this host. Grant access for this host or connect from an allowed one." },
   { re: /\b1044\b|access denied for database/i, kind: "auth", settings: true, suggestion: "The user has no rights on that database. Pick another database or grant the privilege." },

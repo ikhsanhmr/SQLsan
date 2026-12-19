@@ -67,6 +67,53 @@ fn describe_sqlx(e: &sqlx::Error) -> String {
         sqlx::Error::PoolTimedOut => "connection timed out (pool timeout)".to_string(),
         sqlx::Error::Io(io) => format!("connection failed: {}", io),
         sqlx::Error::Tls(t) => format!("TLS failed: {}", t),
-        other => other.to_string(),
+        other => {
+            let text = other.to_string();
+            // Pesan internal crate: "RSA auth backend disabled; enable feature
+            // `mysql-rsa`". Itu instruksi untuk pengembang, bukan untuk pengguna
+            // aplikasi desktop, dan pengguna tidak bisa berbuat apa pun dengan
+            // nama fitur Cargo. Sebab yang bisa dipahami: server meminta
+            // autentikasi aman yang tidak bisa diselesaikan di jalur ini, dan ada
+            // dua jalan keluar yang benar-benar bisa ditempuh pengguna.
+            let lower = text.to_lowercase();
+            if lower.contains("rsa auth backend") || lower.contains("mysql-rsa") {
+                return "The server asked for a secure login (caching_sha2_password) that could not be completed on this connection. Turn on SSL in the connection settings and reconnect, or ask the database administrator for a user with the mysql_native_password plugin.".to_string();
+            }
+            text
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pesan_rsa_untuk_pengembang_diganti_kalimat_pengguna() {
+        // Pesan asli sqlx: "error with configuration: RSA auth backend disabled;
+        // enable feature `mysql-rsa` ...". Pengguna aplikasi desktop tidak bisa
+        // mengaktifkan fitur Cargo, jadi kalimatnya harus menyebut dua jalan
+        // keluar yang benar-benar bisa ditempuh.
+        let e = sqlx::Error::Configuration(
+            "RSA auth backend disabled; enable feature `mysql-rsa` (or `rsa` if using sqlx-mysql directly) or use TLS."
+                .to_string()
+                .into(),
+        );
+        let pesan = DbError::Sqlx(e).to_string();
+        assert!(pesan.contains("secure login"), "pesan: {pesan}");
+        assert!(pesan.contains("Turn on SSL"), "pesan: {pesan}");
+        assert!(pesan.contains("mysql_native_password"), "pesan: {pesan}");
+        // Nama fitur Cargo tidak boleh sampai ke layar pengguna.
+        assert!(!pesan.contains("mysql-rsa"), "pesan: {pesan}");
+        assert!(!pesan.to_lowercase().contains("cargo"), "pesan: {pesan}");
+    }
+
+    #[test]
+    fn galat_konfigurasi_lain_tidak_diterjemahkan() {
+        let e = sqlx::Error::Configuration("invalid port".to_string().into());
+        assert_eq!(
+            DbError::Sqlx(e).to_string(),
+            "error with configuration: invalid port"
+        );
     }
 }
