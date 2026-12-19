@@ -119,9 +119,9 @@ teruji ditandai, bukan disembunyikan.
 | Edit baris + pratinjau SQL, tolak tabel tanpa primary key | lengkap | ya, kedua server |
 | Ekspor CSV / JSON / SQL | lengkap | ya, kedua server |
 | Desain tabel visual (kolom, index, FK, pratinjau ALTER) | lengkap | ya, kedua server |
-| Backup (SQL dump) + restore | lengkap | ya (dump → database dihapus → restore → isi sama) |
+| Backup (SQL dump) + restore | lengkap untuk tabel, view, dan trigger | ya (dump → database dihapus → restore → isi sama). **Procedure, function, dan event tidak ikut di dump** |
 | Impor CSV | lengkap | ya |
-| Manajemen user + hak akses | lengkap | ya (daftar user + grants) |
+| Manajemen user + hak akses | sebagian: daftar user, lihat grants, buat user | ya (daftar user + grants). **Hapus user dan ubah hak akses (GRANT/REVOKE) belum ada**; `crates/sqlsan-db/src/admin.rs` hanya punya list_users, grants, create_user, dan run_admin_sql untuk SQL manual |
 | Process list + KILL | lengkap | ya |
 | Variabel server (lihat/ubah) | lengkap | ya |
 | EXPLAIN + EXPLAIN ANALYZE | lengkap | ya (MariaDB pakai `ANALYZE FORMAT=JSON`) |
