@@ -3001,7 +3001,6 @@ async fn mysql8_into_outfile_tanpa_limit() {
 #[tokio::test]
 async fn mariadb_into_outfile_tanpa_limit() {
     into_outfile_tanpa_limit("SQLSAN_TEST_MARIADB", "out_ma").await;
-}
 
 /// P2-8: dump yang memuat tanggal nol harus bisa dipulihkan, dan berkasnya
 /// sendiri harus melaporkan baris itu.
@@ -3389,4 +3388,6 @@ async fn label_ekspresi(env: &str, tag: &str) {
         kolom.server_type, kolom.type_name
     );
     c.s.close().await;
+}
+
 }
