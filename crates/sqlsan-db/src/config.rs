@@ -236,6 +236,99 @@ impl ConnectionConfig {
         Ok(())
     }
 
+    /// Pastikan setiap id unik dan tidak kosong. Id kembar membuat sunting dan
+    /// hapus mengenai koneksi yang salah, karena keduanya mencari lewat id.
+    pub fn dedupe_ids(list: &mut [ConnectionConfig], notes: &mut Vec<String>) {
+        let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+        for cfg in list.iter_mut() {
+            if cfg.id.trim().is_empty() {
+                cfg.id = format!("conn-recovered-{}", chrono::Utc::now().timestamp_millis());
+                notes.push(format!("{}: empty id replaced with {}", cfg.name, cfg.id));
+            }
+            if !seen.insert(cfg.id.clone()) {
+                let mut n = 2;
+                loop {
+                    let candidate = format!("{}-{}", cfg.id, n);
+                    if seen.insert(candidate.clone()) {
+                        notes.push(format!(
+                            "{}: duplicate id {} renamed to {}",
+                            cfg.name, cfg.id, candidate
+                        ));
+                        cfg.id = candidate;
+                        break;
+                    }
+                    n += 1;
+                }
+            }
+        }
+    }
+
+    /// Perbaiki nilai yang tidak masuk akal pada satu entri JSON sebelum entri
+    /// itu diurai, dan catat setiap perubahan. Dipakai saat memuat
+    /// connections.json: berkas yang disunting tangan atau rusak sebagian tidak
+    /// boleh membatalkan seluruh daftar koneksi.
+    pub fn fix_json_entry(entry: &mut serde_json::Value, notes: &mut Vec<String>) {
+        let Some(obj) = entry.as_object_mut() else {
+            notes.push("an entry that is not an object was skipped".to_string());
+            return;
+        };
+        let label = obj
+            .get("name")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("(unnamed)")
+            .to_string();
+        // Port: nilai di luar 1..=65535 dijepit ke 3306, bukan dibiarkan gagal
+        // di dalam driver dengan pesan yang tidak menyebut kolom.
+        let key = "port";
+        {
+            if let Some(v) = obj.get_mut(key) {
+                let fixed = match v.as_i64() {
+                    Some(n) if (1..=65535).contains(&n) => Some(n),
+                    Some(n) => {
+                        notes.push(format!(
+                            "{label}: {key} {n} is outside 1-65535, set to 3306"
+                        ));
+                        Some(3306)
+                    }
+                    None => match v.as_str().map(|s| s.trim().parse::<i64>()) {
+                        Some(Ok(n)) if (1..=65535).contains(&n) => Some(n),
+                        Some(_) => {
+                            notes.push(format!("{label}: {key} is not a valid port, set to 3306"));
+                            Some(3306)
+                        }
+                        None => None,
+                    },
+                };
+                if let Some(n) = fixed {
+                    *v = serde_json::Value::from(n);
+                }
+            }
+        }
+        // Batas waktu: 0 berarti "tanpa batas" di beberapa tempat, jadi dijepit.
+        if let Some(v) = obj.get_mut("connect_timeout_secs") {
+            let n = v.as_u64().unwrap_or(0);
+            if !(1..=3600).contains(&n) {
+                notes.push(format!(
+                    "{label}: connect_timeout_secs {n} is outside 1-3600, set to 10"
+                ));
+                *v = serde_json::Value::from(10u64);
+            }
+        }
+        // Id kosong atau kembar membuat sunting dan hapus mengenai koneksi yang
+        // salah, jadi id yang kosong diisi dan yang kembar diberi akhiran.
+        let id = obj
+            .get("id")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_string();
+        if id.trim().is_empty() {
+            let new_id = format!("conn-recovered-{}", chrono::Utc::now().timestamp_millis());
+            notes.push(format!("{label}: empty id replaced with {new_id}"));
+            obj.insert("id".to_string(), serde_json::Value::from(new_id));
+        }
+    }
+
     /// URL koneksi tanpa password, untuk log dan pesan galat.
     pub fn describe(&self) -> String {
         format!("{}@{}:{}", self.user, self.host, self.port)

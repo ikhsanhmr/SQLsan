@@ -136,8 +136,20 @@ impl AppState {
     /// salinannya disimpan sebagai .rusak-<timestamp> dan galatnya dikembalikan,
     /// supaya penyimpanan berikutnya tidak menimpa konfigurasi pengguna.
     fn load_connections(&self) -> CmdResult<Vec<ConnectionConfig>> {
-        match store::read_json::<Vec<ConnectionConfig>>(&self.connections_path()) {
-            Ok(list) => Ok(list),
+        // Toleran per entri: satu port yang di luar jangkauan tidak boleh
+        // membatalkan seluruh daftar koneksi. Setiap nilai yang diperbaiki
+        // dicatat, tidak ada entri yang dibuang diam-diam.
+        match store::read_connections_lenient::<ConnectionConfig>(
+            &self.connections_path(),
+            ConnectionConfig::fix_json_entry,
+        ) {
+            Ok((mut list, mut notes)) => {
+                ConnectionConfig::dedupe_ids(&mut list, &mut notes);
+                for note in &notes {
+                    eprintln!("sqlsan: connections.json: {note}");
+                }
+                Ok(list)
+            }
             Err(e) if e == "missing" => Ok(Vec::new()),
             Err(e) => Err(e),
         }
