@@ -3,6 +3,7 @@ import { applyPickedFolder } from "../backup-folder";
 import { api, type BackupJob, type DatabaseInfo, type QuerySpec, type SchemaDiff } from "../api";
 import { confirmDialog, describeError, el, errorModal, modal, toast } from "../dialogs";
 import { buildErd, destructiveSql, erdSize, needsConfirmation } from "../lib";
+import { buildSpec, type BuilderFilterRow, type BuilderJoinRow, type BuilderOrderRow } from "./builder-spec";
 
 export async function explainDialog(sql: string) {
   const pre = el("pre", { class: "code" });
@@ -63,32 +64,139 @@ export function builderDialog(databases: DatabaseInfo[], db: string, onSql: (sql
   const dbSel = el("select") as HTMLSelectElement;
   for (const d of databases) dbSel.append(el("option", { value: d.name, text: d.name }) as HTMLOptionElement);
   dbSel.value = db;
-  const table = el("input", { type: "text", placeholder: "table name" }) as HTMLInputElement;
+
+  // Tabel dipilih dari daftar tabel database, bukan diketik: nama tabel yang
+  // salah ketik hanya akan terlihat sebagai galat SQL dari server.
+  const tableSel = el("select") as HTMLSelectElement;
+  tableSel.append(el("option", { value: "", text: "Pick a table…" }) as HTMLOptionElement);
+  let tableNames: string[] = [];
+
   const columns = el("input", { type: "text", placeholder: "col1,col2 (empty = *)" }) as HTMLInputElement;
-  const filterCol = el("input", { type: "text", placeholder: "filter column" }) as HTMLInputElement;
-  const filterOp = el("select") as HTMLSelectElement;
-  for (const [v, l] of [
+  const distinct = el("input", { type: "checkbox" }) as HTMLInputElement;
+  const errorLine = el("p", { class: "danger" });
+
+  const ops: [string, string][] = [
     ["eq", "equals"], ["ne", "not equal"], ["gt", "greater than"], ["gte", ">="],
-    ["lt", "<"], ["lte", "<="], ["like", "contains"], ["in", "one of"],
+    ["lt", "<"], ["lte", "<="], ["like", "matches pattern (LIKE)"], ["in", "one of"],
     ["is_null", "NULL"], ["is_not_null", "not NULL"],
-  ]) filterOp.append(el("option", { value: v, text: l }) as HTMLOptionElement);
-  const filterVal = el("input", { type: "text", placeholder: "value" }) as HTMLInputElement;
-  const raw = el("input", { type: "checkbox" }) as HTMLInputElement;
-  const order = el("input", { type: "text", placeholder: "order by column" }) as HTMLInputElement;
-  const desc = el("input", { type: "checkbox" }) as HTMLInputElement;
-  const limit = el("input", { type: "number", value: "100" }) as HTMLInputElement;
+  ];
+  const opOptions = (): HTMLSelectElement => {
+    const sel = el("select") as HTMLSelectElement;
+    for (const [v, l] of ops) sel.append(el("option", { value: v, text: l }) as HTMLOptionElement);
+    return sel;
+  };
+
+  const filterHost = el("div", { class: "rows" });
+  const joinHost = el("div", { class: "rows" });
+  const orderHost = el("div", { class: "rows" });
+  const filters: { row: HTMLElement; read: () => BuilderFilterRow }[] = [];
+  const joins: { row: HTMLElement; read: () => BuilderJoinRow }[] = [];
+  const orders: { row: HTMLElement; read: () => BuilderOrderRow }[] = [];
+
+  const removeBtn = (host: HTMLElement, row: HTMLElement, list: { row: HTMLElement }[]) => {
+    const btn = el("button", { type: "button", class: "icon", title: "Remove", text: "🗑" });
+    btn.onclick = () => {
+      const i = list.findIndex((x) => x.row === row);
+      if (i >= 0) list.splice(i, 1);
+      row.remove();
+      void host;
+    };
+    return btn;
+  };
+
+  const addFilter = () => {
+    const col = el("input", { type: "text", placeholder: "filter column" }) as HTMLInputElement;
+    const op = opOptions();
+    const value = el("input", { type: "text", placeholder: "value" }) as HTMLInputElement;
+    const raw = el("input", { type: "checkbox" }) as HTMLInputElement;
+    const row = el("div", { class: "drow" });
+    const entry = { row, read: () => ({ column: col.value, op: op.value, value: value.value, value2: "", raw: raw.checked }) };
+    filters.push(entry);
+    row.append(col, op, value, el("label", { class: "check" }, [raw, el("span", { text: "raw" })]), removeBtn(filterHost, row, filters));
+    filterHost.append(row);
+  };
+
+  const addJoin = () => {
+    const table = el("select") as HTMLSelectElement;
+    table.append(el("option", { value: "", text: "join table…" }) as HTMLOptionElement);
+    for (const name of tableNames) table.append(el("option", { value: name, text: name }) as HTMLOptionElement);
+    const kind = el("select") as HTMLSelectElement;
+    for (const [v, l] of [["inner", "INNER JOIN"], ["left", "LEFT JOIN"]]) {
+      kind.append(el("option", { value: v, text: l }) as HTMLOptionElement);
+    }
+    const left = el("input", { type: "text", placeholder: "this table's column" }) as HTMLInputElement;
+    const right = el("input", { type: "text", placeholder: "joined table's column" }) as HTMLInputElement;
+    const row = el("div", { class: "drow" });
+    const entry = {
+      row,
+      read: () => ({
+        table: table.value,
+        left_column: left.value,
+        right_column: right.value,
+        kind: kind.value === "left" ? ("left" as const) : ("inner" as const),
+      }),
+    };
+    joins.push(entry);
+    row.append(kind, table, left, right, removeBtn(joinHost, row, joins));
+    joinHost.append(row);
+  };
+
+  const addOrder = () => {
+    const col = el("input", { type: "text", placeholder: "order by column" }) as HTMLInputElement;
+    const desc = el("input", { type: "checkbox" }) as HTMLInputElement;
+    const row = el("div", { class: "drow" });
+    const entry = { row, read: () => ({ column: col.value, descending: desc.checked }) };
+    orders.push(entry);
+    row.append(col, el("label", { class: "check" }, [desc, el("span", { text: "descending" })]), removeBtn(orderHost, row, orders));
+    orderHost.append(row);
+  };
+
+  const limit = el("input", { type: "number", value: "100", min: "0" }) as HTMLInputElement;
+  const offset = el("input", { type: "number", placeholder: "0", min: "0" }) as HTMLInputElement;
+
+  // Daftar tabel mengikuti database yang dipilih; JOIN memakai daftar yang sama.
+  const loadTables = async () => {
+    tableSel.length = 1;
+    try {
+      const objs = await api.loadObjects(dbSel.value);
+      tableNames = objs.tables.map((t) => t.name);
+    } catch (e) {
+      tableNames = [];
+      errorLine.textContent = describeError(e);
+    }
+    for (const name of tableNames) tableSel.append(el("option", { value: name, text: name }) as HTMLOptionElement);
+  };
+  dbSel.onchange = () => void loadTables();
+  void loadTables();
+
+  const addRow = (label: string, host: HTMLElement, add: () => void) => {
+    const btn = el("button", { type: "button", class: "page-results-btn", text: `+ ${label}` });
+    btn.onclick = add;
+    const section = el("div", { class: "form" }, [el("div", { class: "hint", text: label }), host, btn]);
+    return section;
+  };
+
+  addFilter();
+  addOrder();
+
   modal({
     title: "Query builder",
     wide: true,
     body: el("div", { class: "form" }, [
       el("label", { class: "field" }, [el("span", { text: "Database" }), dbSel]),
-      el("label", { class: "field" }, [el("span", { text: "Table" }), table]),
+      el("label", { class: "field" }, [el("span", { text: "Table" }), tableSel]),
       el("label", { class: "field" }, [el("span", { text: "Columns" }), columns]),
-      el("div", { class: "toolbar" }, [filterCol, filterOp, filterVal]),
-      el("label", { class: "check" }, [raw, el("span", { text: "Raw value (number/function)" })]),
-      el("label", { class: "field" }, [el("span", { text: "Order by" }), order]),
-      el("label", { class: "check" }, [desc, el("span", { text: "Descending" })]),
+      el("label", { class: "check" }, [distinct, el("span", { text: "Distinct rows (DISTINCT)" })]),
+      el("p", {
+        class: "hint",
+        text: "LIKE takes a pattern: use % for any number of characters, for example an%.",
+      }),
+      addRow("Filters", filterHost, addFilter),
+      addRow("Joins", joinHost, addJoin),
+      addRow("Order by", orderHost, addOrder),
       el("label", { class: "field" }, [el("span", { text: "LIMIT" }), limit]),
+      el("label", { class: "field" }, [el("span", { text: "OFFSET" }), offset]),
+      errorLine,
     ]),
     buttons: [
       { label: "Cancel" },
@@ -96,24 +204,31 @@ export function builderDialog(databases: DatabaseInfo[], db: string, onSql: (sql
         label: "Build SQL",
         primary: true,
         onClick: async () => {
-          const spec: QuerySpec = {
+          const built = buildSpec({
             database: dbSel.value,
-            table: table.value.trim(),
-            columns: columns.value.split(",").map((s) => s.trim()).filter(Boolean),
-            distinct: false,
-            filters: filterCol.value.trim()
-              ? [{ column: filterCol.value.trim(), op: filterOp.value, value: filterVal.value, value2: "", raw: raw.checked }]
-              : [],
-            joins: [],
-            order: order.value.trim() ? [{ column: order.value.trim(), descending: desc.checked }] : [],
-            limit: Number(limit.value) || null,
-            offset: null,
-          };
-          try {
-            onSql(await api.buildQuery(spec));
-          } catch (e) {
-            errorModal("Failed to build SQL", e);
+            table: tableSel.value,
+            columns: columns.value,
+            distinct: distinct.checked,
+            filters: filters.map((f) => f.read()),
+            joins: joins.map((j) => j.read()),
+            order: orders.map((o) => o.read()),
+            limit: limit.value,
+            offset: offset.value,
+          });
+          if (built.error !== undefined) {
+            // Isian yang belum lengkap disebut di dalam dialog; dialognya tetap
+            // terbuka supaya yang kurang bisa langsung diperbaiki.
+            errorLine.textContent = built.error;
+            return false;
           }
+          errorLine.textContent = "";
+          try {
+            onSql(await api.buildQuery(built.spec));
+          } catch (e) {
+            errorLine.textContent = describeError(e);
+            return false;
+          }
+          return true;
         },
       },
     ],

@@ -380,4 +380,46 @@ mod tests {
             sql.contains("LEFT JOIN `toko`.`kategori` ON `barang`.`kategori_id` = `kategori`.`id`")
         );
     }
+
+    #[test]
+    fn banyak_filter_banyak_order_dan_offset() {
+        // Isian dialog builder mengirim banyak filter, banyak kolom order, dan
+        // OFFSET sekaligus; susunan SQL-nya diuji di sini supaya UI hanya perlu
+        // membuktikan spec-nya benar.
+        let mut s = spec();
+        s.filters.push(Filter {
+            column: "nama".into(),
+            op: FilterOp::Like,
+            value: "an".into(),
+            value2: String::new(),
+            raw: false,
+        });
+        s.filters.push(Filter {
+            column: "harga".into(),
+            op: FilterOp::Gte,
+            value: "1000".into(),
+            value2: String::new(),
+            raw: true,
+        });
+        s.order.push(OrderTerm {
+            column: "harga".into(),
+            descending: true,
+        });
+        s.order.push(OrderTerm {
+            column: "nama".into(),
+            descending: false,
+        });
+        s.limit = Some(50);
+        s.offset = Some(100);
+        let sql = build(&s).unwrap();
+        assert!(
+            sql.contains("WHERE `nama` LIKE 'an' AND `harga` >= 1000"),
+            "sql: {sql}"
+        );
+        assert!(
+            sql.contains("ORDER BY `harga` DESC, `nama` ASC"),
+            "sql: {sql}"
+        );
+        assert!(sql.ends_with("LIMIT 50 OFFSET 100;"), "sql: {sql}");
+    }
 }
