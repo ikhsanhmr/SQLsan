@@ -206,9 +206,16 @@ for (const name of menuNames) {
 }
 
 const dbCombo = el("select", { class: "db-combo", title: "Active database" }) as HTMLSelectElement;
+/** Tooltip kombo database selalu menyebut nama penuh pilihan aktif: kombo
+ *  memotong nama panjang, dan tanpa tooltip namanya tidak bisa dibaca utuh. */
+function syncDbComboTitle() {
+  const label = dbCombo.selectedOptions[0]?.text ?? "";
+  dbCombo.title = label ? `Active database: ${label}` : "Active database";
+}
 dbCombo.onchange = () => {
   const previous = state.currentDb;
   const next = dbCombo.value;
+  syncDbComboTitle();
   state.currentDb = next;
   state.currentTable = "";
   refreshTree(filterInput.value);
@@ -229,6 +236,7 @@ async function switchDatabase(next: string, previous: string): Promise<boolean> 
   } catch (e) {
     state.currentDb = previous;
     applyDatabaseSelection(dbCombo, previous);
+  syncDbComboTitle();
     state.currentTable = "";
     refreshTree(filterInput.value);
     updateTitle();
@@ -565,6 +573,8 @@ setDebugBarMounter((on) => {
 
 function setStatus(text: string) {
   statusMessage.textContent = text;
+  // Status dipotong elipsis kalau panjang; tooltip menjaga teks utuhnya terbaca.
+  statusMessage.title = text;
 }
 
 /// Versi aplikasi dari backend (env CARGO_PKG_VERSION); satu-satunya sumber.
@@ -856,6 +866,7 @@ function applyConnected(
   // gagal, inilah keadaan yang benar: kombo kembali ke sini, bukan ke nilai kosong.
   state.sessionDb = cfg?.default_database ?? "";
   applyDatabaseSelection(dbCombo, state.currentDb);
+  syncDbComboTitle();
   refreshTree(filterInput.value);
   renderConnTabs();
   updateTitle();

@@ -28,7 +28,11 @@ export function renderTree(host: HTMLElement, databases: string[], actions: Brow
   for (const db of databases) {
     const wrap = el("div", { class: "tree-db", role: "treeitem", "aria-expanded": "false" });
     const caret = el("span", { class: "caret", text: "▸" });
-    const header = el("div", { class: "tree-row db", tabindex: "0" }, [caret, el("span", { text: db })]);
+    // Nama database panjang: satu baris dengan elipsis, nama penuh di tooltip.
+    const header = el("div", { class: "tree-row db", tabindex: "0", title: db }, [
+      caret,
+      el("span", { class: "db-name", text: db, title: db }),
+    ]);
     const body = el("div", { class: "tree-body", role: "group" });
     body.style.display = "none";
     let loaded = false;

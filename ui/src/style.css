@@ -206,6 +206,7 @@ body {
 .tree-row.section:hover { background: transparent; }
 .tree-row.item { padding-left: 24px; }
 .tree-row.item .obj { overflow: hidden; text-overflow: ellipsis; }
+.tree-row.db .db-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tree-row.item .hint { margin-left: auto; color: var(--muted); font-size: var(--fs-105); }
 .tree-body { border-left: 1px solid var(--border-soft); margin-left: 14px; padding-left: 2px; }
 .caret { width: 10px; display: inline-block; color: var(--caret-text); }
