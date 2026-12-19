@@ -155,7 +155,10 @@ describe("rute relasi tidak melewati kotak tabel", () => {
         { name: "kurir", columns: ["id"] },
       ],
       [
-        { table: "pesanan", ref_table: "kategori", columns: ["kategori_id"] },
+        // Sejak rute berangkat dari baris kolom FK-nya, yang menentukan lurus
+        // atau tidak adalah kesejajaran baris: "id" ada di baris pertama kedua
+        // kotak, jadi rute ini boleh lurus.
+        { table: "pesanan", ref_table: "kategori", columns: ["id"] },
         { table: "pesanan", ref_table: "kurir", columns: ["kurir_id"] },
       ],
       { columns: 3 },
@@ -353,5 +356,17 @@ describe("renderErdSvg", () => {
     const size = erdSize(nodes);
     expect(size.height).toBeGreaterThan(nodes[1].y);
     expect(size.width).toBeGreaterThanOrEqual(nodes[0].x + ERD_NODE_WIDTH);
+  });
+});
+
+describe("label kolom yang disembunyikan (P7)", () => {
+  it("menyebut nama kolomnya, bukan hanya jumlahnya", async () => {
+    const { ringkas } = await import("../erd");
+    expect(ringkas(["status", "catatan"])).toBe("status, catatan");
+  });
+
+  it("meringkas daftar yang panjang", async () => {
+    const { ringkas } = await import("../erd");
+    expect(ringkas(["a", "b", "c", "d"])).toBe("a, b, c…");
   });
 });

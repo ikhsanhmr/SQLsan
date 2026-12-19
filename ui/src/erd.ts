@@ -41,10 +41,23 @@ export type ErdNode = {
   height: number;
 };
 
+/// Daftar nama kolom yang ringkas untuk label "+N more": paling banyak tiga nama,
+/// dan sisanya diringkas dengan "…".
+export function ringkas(names: string[], maks = 3): string {
+  if (names.length <= maks) return names.join(", ");
+  return `${names.slice(0, maks).join(", ")}…`;
+}
+
 export type ErdEdge = {
   from: string;
   to: string;
   label: string;
+  /// Kolom FK di tabel sumber. Rute berangkat dari baris kolom ini, supaya
+  /// garis keluar tepat di kolom yang menghubungkan. Opsional: relasi di luar
+  /// database hanya dipakai untuk catatan, bukan digambar.
+  column?: string;
+  /// Kolom yang dirujuk di tabel tujuan; panah masuk di baris kolom itu.
+  refColumn?: string;
   /** true kalau tabel tujuan bukan bagian dari database ini. */
   external: boolean;
 };
@@ -110,12 +123,29 @@ export function layoutErd(
       from: fk.table,
       to: fk.ref_table,
       label: `${fk.columns.join(",")} → ${fk.ref_table}.${tujuan}`,
+      column: fk.columns[0] ?? "",
+      refColumn: (fk.ref_columns && fk.ref_columns[0]) || "id",
       external: !known.has(fk.ref_table),
     };
     if (edge.external) external.push(edge);
     else edges.push(edge);
   }
   return { nodes, edges, external };
+}
+
+/// Ketinggian baris kolom di dalam kotak tabel, atau null kalau kolom itu tidak
+/// tergambar (bukan bagian dari tabel ini).
+///
+/// Kolom yang tersembunyi di balik "+N more" tetap punya baris: baris "+N more"
+/// itu sendiri. Dengan begitu relasinya tidak pernah kehilangan titik keluar,
+/// dan labelnya tetap menyebut nama kolomnya.
+export function barisKeluar(n: ErdNode, kolom: string): number | null {
+  const i = n.columns.indexOf(kolom);
+  if (i >= 0) return n.y + ERD_HEADER + 8 + i * ERD_ROW;
+  if (n.hidden > 0 && n.hiddenNames.includes(kolom)) {
+    return n.y + ERD_HEADER + 8 + n.columns.length * ERD_ROW;
+  }
+  return null;
 }
 
 export function erdSize(nodes: ErdNode[]): { width: number; height: number } {
@@ -265,9 +295,14 @@ export function renderErdSvg(nodes: ErdNode[], edges: ErdEdge[]): SVGSVGElement 
     const keluar = exits.get(e.from) ?? 0;
     exits.set(e.from, keluar + 1);
     const x1 = fromRight ? a.x + ERD_NODE_WIDTH : a.x;
-    const y1 = a.y + ERD_HEADER - 6 + keluar * ERD_EXIT_GAP;
+    // Keluar dari baris kolom FK-nya sendiri. ERD_EXIT_GAP hanya cadangan untuk
+    // kolom yang tidak ditemukan di kotak tabel, supaya relasinya tidak hilang.
+    const y1 =
+      (e.column ? barisKeluar(a, e.column) : null) ?? a.y + ERD_HEADER - 6 + keluar * ERD_EXIT_GAP;
     const x2 = fromRight ? b.x : b.x + ERD_NODE_WIDTH;
-    const y2 = b.y + ERD_HEADER - 6;
+    // Panah masuk di baris kolom yang dirujuk, bukan di kepala kotak: pembaca
+    // melihat kolom mana yang menjadi tujuan relasi.
+    const y2 = barisKeluar(b, e.refColumn ?? "id") ?? b.y + ERD_HEADER - 6;
 
     // Rute lurus hanya dipakai kalau benar-benar tidak ada kotak tabel lain di
     // antaranya. Tanpa pemeriksaan ini, garis pesanan->kurir melintas di
@@ -381,7 +416,9 @@ export function renderErdSvg(nodes: ErdNode[], edges: ErdEdge[]): SVGSVGElement 
       more.setAttribute("x", String(n.x + 10));
       more.setAttribute("y", String(n.y + ERD_HEADER + 8 + n.columns.length * ERD_ROW));
       more.setAttribute("class", "erd-col");
-      more.textContent = `+${n.hidden} more`;
+      // P7: "+2 more" menyebut kolomnya, bukan hanya jumlahnya. Nama yang
+      // panjang dipotong supaya label tetap di dalam kotak selebar 200 px.
+      more.textContent = `+${n.hidden} more: ${ringkas(n.hiddenNames)}`;
       // Nama kolom yang disembunyikan ikut disimpan sebagai tooltip: "+2 more"
       // tanpa daftar memaksa pembaca membuka tabelnya untuk tahu apa yang hilang.
       const tip = document.createElementNS(SVG_NS, "title");
