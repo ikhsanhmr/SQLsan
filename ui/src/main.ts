@@ -278,6 +278,14 @@ const stopBtn = tbBtn(
       // Permintaan pembatalan bukan hasil: server bisa butuh waktu menghentikan
       // kueri, jadi jangan mengaku sudah berhenti.
       setStatus("Cancelling… asked the server to stop the query; it may take a moment.");
+      // Kalau server tidak menjawab, Stop tidak boleh mati selamanya: pengguna
+      // harus bisa meminta batal lagi, bukan terjebak menunggu kueri yang tidak
+      // berhenti.
+      window.setTimeout(() => {
+        if (!queryRunning) return;
+        stopBtn.disabled = false;
+        setStatus("Cancel requested. The server has not answered yet; press Stop again to ask again.");
+      }, 5000);
     } catch (e) {
       cancelRequested.delete(key);
       stopBtn.disabled = false;
@@ -289,7 +297,10 @@ const stopBtn = tbBtn(
 );
 /// Tombol yang hanya berguna saat ada kueri berjalan. Stop selalu aktif adalah
 /// cacat keadaan: pengguna menekannya dan tidak terjadi apa pun.
+let queryRunning = false;
+
 function setQueryRunning(running: boolean) {
+  queryRunning = running;
   stopBtn.disabled = !running;
   runBtn.disabled = running;
 }
