@@ -83,8 +83,9 @@ pub fn read_json<T: DeserializeOwned>(path: &Path) -> Result<T, String> {
 /// angka di mana seharusnya teks) tidak lagi membatalkan seluruh berkas: entri
 /// itu diperbaiki di tempat, dan setiap perubahan dicatat di daftar `notes` yang
 /// dikembalikan. Data pengguna tidak pernah dibuang.
-pub fn read_connections_lenient<T>(
+pub fn read_entries_lenient<T>(
     path: &Path,
+    key: Option<&str>,
     fix: impl Fn(&mut serde_json::Value, &mut Vec<String>),
 ) -> Result<(Vec<T>, Vec<String>), String>
 where
@@ -117,11 +118,16 @@ where
             ));
         }
     };
-    let entries = match value.as_array_mut() {
+    let mut empty = serde_json::Value::Null;
+    let container = match key {
+        Some(k) => value.get_mut(k).unwrap_or(&mut empty),
+        None => &mut value,
+    };
+    let entries = match container.as_array_mut() {
         Some(a) => a,
         None => {
             return Err(format!(
-                "file {} does not contain a list of connections",
+                "file {} does not contain a list of entries",
                 path.display()
             ))
         }
@@ -212,7 +218,7 @@ mod tests {
         )
         .unwrap();
         let (list, notes) =
-            read_connections_lenient::<ConnectionConfig>(&f, ConnectionConfig::fix_json_entry)
+            read_entries_lenient::<ConnectionConfig>(&f, None, ConnectionConfig::fix_json_entry)
                 .unwrap();
         assert_eq!(list.len(), 4, "tidak ada entri yang hilang");
         assert!(
@@ -237,7 +243,7 @@ mod tests {
         )
         .unwrap();
         let (mut list, mut notes) =
-            read_connections_lenient::<ConnectionConfig>(&f, ConnectionConfig::fix_json_entry)
+            read_entries_lenient::<ConnectionConfig>(&f, None, ConnectionConfig::fix_json_entry)
                 .unwrap();
         ConnectionConfig::dedupe_ids(&mut list, &mut notes);
         let ids: Vec<&str> = list.iter().map(|c| c.id.as_str()).collect();

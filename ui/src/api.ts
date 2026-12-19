@@ -245,6 +245,9 @@ export const api = {
   cancelClose: () => call<void>("app_cancel_close"),
   // Kegagalan pembaruan dicatat ke <data_dir>/logs/update.log.
   logUpdate: (line: string) => call<void>("app_log_update", { line }),
+  // Catatan perbaikan pengaturan saat memuat (mis. port yang dijepit). Ditampilkan
+  // sekali sebagai peringatan, bukan dialog modal.
+  loadNotes: () => call<string[]>("app_load_notes"),
   // Pembaruan yang sudah terunduh disimpan di <data_dir>/updates/ dan dipakai
   // lagi pada pembukaan berikutnya, tanpa mengunduh dari nol.
   updateFetch: () => call<{ version: string; bytes: number } | null>("app_update_fetch"),

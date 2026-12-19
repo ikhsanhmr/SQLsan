@@ -44,6 +44,9 @@ pub struct AppState {
     /// impor hanya menerima path di daftar ini, jadi webview tidak bisa meminta
     /// SQLsan menulis atau membaca berkas sembarang.
     paths: paths::ApprovedPaths,
+    /// Catatan perbaikan yang lahir saat memuat berkas pengaturan (mis. port
+    /// yang dijepit). Ditampilkan sekali di UI, bukan hanya di stderr.
+    load_notes: std::sync::Mutex<Vec<String>>,
 }
 
 impl AppState {
@@ -56,6 +59,7 @@ impl AppState {
             close_answered: std::sync::atomic::AtomicBool::new(true),
             startup,
             paths: paths::ApprovedPaths::new(),
+            load_notes: std::sync::Mutex::new(Vec::new()),
         };
         // SEED DAFTAR FOLDER BACKUP DARI JOB TERSIMPAN. Alasan lengkapnya:
         //
@@ -139,14 +143,20 @@ impl AppState {
         // Toleran per entri: satu port yang di luar jangkauan tidak boleh
         // membatalkan seluruh daftar koneksi. Setiap nilai yang diperbaiki
         // dicatat, tidak ada entri yang dibuang diam-diam.
-        match store::read_connections_lenient::<ConnectionConfig>(
+        match store::read_entries_lenient::<ConnectionConfig>(
             &self.connections_path(),
+            None,
             ConnectionConfig::fix_json_entry,
         ) {
             Ok((mut list, mut notes)) => {
                 ConnectionConfig::dedupe_ids(&mut list, &mut notes);
                 for note in &notes {
                     eprintln!("sqlsan: connections.json: {note}");
+                }
+                if !notes.is_empty() {
+                    if let Ok(mut store) = self.load_notes.lock() {
+                        store.extend(notes);
+                    }
                 }
                 Ok(list)
             }
@@ -390,6 +400,17 @@ impl JobInput {
 #[tauri::command]
 async fn app_list_connections(state: State<'_, Arc<AppState>>) -> CmdResult<Vec<ConnectionConfig>> {
     state.load_connections()
+}
+
+/// Catatan perbaikan pengaturan yang lahir saat memuat. UI menampilkannya satu
+/// kali sebagai peringatan supaya pengguna tahu aplikasi mengubah nilainya.
+#[tauri::command]
+async fn app_load_notes(state: State<'_, Arc<AppState>>) -> CmdResult<Vec<String>> {
+    Ok(state
+        .load_notes
+        .lock()
+        .map(|n| n.clone())
+        .unwrap_or_default())
 }
 
 #[tauri::command]
@@ -1715,6 +1736,7 @@ pub fn run(startup: Option<cli::StartupArgs>) {
         })
         .invoke_handler(tauri::generate_handler![
             app_list_connections,
+            app_load_notes,
             app_save_connection,
             app_delete_connection,
             app_test_connection,

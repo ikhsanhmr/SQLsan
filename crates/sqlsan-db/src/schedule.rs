@@ -51,6 +51,38 @@ impl BackupJob {
         }
     }
 
+    /// Perbaiki satu entri JSON job sebelum diurai. Dipakai saat memuat
+    /// backup-jobs.json: satu kolom rusak tidak boleh menghilangkan semua jadwal.
+    pub fn fix_json_entry(entry: &mut serde_json::Value, notes: &mut Vec<String>) {
+        let Some(obj) = entry.as_object_mut() else {
+            notes.push("a backup job entry that is not an object was skipped".to_string());
+            return;
+        };
+        let label = obj
+            .get("name")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("(unnamed job)")
+            .to_string();
+        if let Some(v) = obj.get_mut("every_minutes") {
+            let n = v.as_i64().unwrap_or(0);
+            if n < 5 {
+                notes.push(format!("{label}: every_minutes {n} is below 5, set to 5"));
+                *v = serde_json::Value::from(5u32);
+            }
+        }
+        let id = obj
+            .get("id")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_string();
+        if id.trim().is_empty() {
+            let new_id = format!("job-recovered-{}", Utc::now().timestamp_millis());
+            notes.push(format!("{label}: empty id replaced with {new_id}"));
+            obj.insert("id".to_string(), serde_json::Value::from(new_id));
+        }
+    }
+
     pub fn interval(&self) -> Duration {
         Duration::minutes(self.every_minutes.max(5) as i64)
     }
@@ -118,11 +150,22 @@ impl JobStore {
         if !path.exists() {
             return Ok(JobStore::default());
         }
-        let text = std::fs::read_to_string(path)?;
-        if text.trim().is_empty() {
-            return Ok(JobStore::default());
+        // Toleran per entri: satu kolom rusak (mis. every_minutes negatif)
+        // tidak boleh menghilangkan semua jadwal. Setiap perbaikan dicatat.
+        match crate::store::read_entries_lenient::<BackupJob>(
+            path,
+            Some("jobs"),
+            BackupJob::fix_json_entry,
+        ) {
+            Ok((jobs, notes)) => {
+                for note in &notes {
+                    eprintln!("sqlsan: backup-jobs.json: {note}");
+                }
+                Ok(JobStore { jobs })
+            }
+            Err(e) if e == "missing" => Ok(JobStore::default()),
+            Err(e) => Err(crate::DbError::Msg(e)),
         }
-        Ok(serde_json::from_str(&text)?)
     }
 
     pub fn save(&self, path: &Path) -> DbResult<()> {

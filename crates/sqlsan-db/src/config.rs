@@ -236,6 +236,60 @@ impl ConnectionConfig {
         Ok(())
     }
 
+    /// Periksa berkas yang dirujuk konfigurasi, saat menyambung.
+    ///
+    /// Sengaja TIDAK dipanggil saat menyimpan: pengguna sering menyiapkan
+    /// koneksi sebelum berkas kuncinya ada. Pesannya menyebut path persis dan
+    /// apa yang salah, bukan meneruskan galat dari driver atau ssh.
+    pub fn check_files(&self) -> crate::DbResult<()> {
+        use crate::DbError;
+        if matches!(self.ssl_mode, SslMode::VerifyCa | SslMode::VerifyIdentity) {
+            let ca = self
+                .ssl_ca_path
+                .as_deref()
+                .map(|p| p.trim())
+                .filter(|p| !p.is_empty());
+            match ca {
+                None => {
+                    return Err(DbError::Msg(format!(
+                        "SSL mode \"{}\" needs a CA file. Choose one in the connection settings.",
+                        self.ssl_mode.label()
+                    )))
+                }
+                Some(path) => {
+                    let p = std::path::Path::new(path);
+                    if !p.exists() {
+                        return Err(DbError::Msg(format!(
+                            "SSL CA file not found: {path}. Check the path in the connection settings."
+                        )));
+                    }
+                    if p.is_dir() {
+                        return Err(DbError::Msg(format!(
+                            "SSL CA path is a folder, not a file: {path}. Choose the certificate file itself."
+                        )));
+                    }
+                }
+            }
+        }
+        if let Some(ssh) = &self.ssh {
+            let path = ssh.private_key_path.trim();
+            if !path.is_empty() {
+                let p = std::path::Path::new(path);
+                if !p.exists() {
+                    return Err(DbError::Msg(format!(
+                        "SSH private key file not found: {path}. Check the path in the connection settings."
+                    )));
+                }
+                if p.is_dir() {
+                    return Err(DbError::Msg(format!(
+                        "SSH private key path is a folder, not a file: {path}. Choose the key file itself."
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Pastikan setiap id unik dan tidak kosong. Id kembar membuat sunting dan
     /// hapus mengenai koneksi yang salah, karena keduanya mencari lewat id.
     pub fn dedupe_ids(list: &mut [ConnectionConfig], notes: &mut Vec<String>) {
@@ -483,6 +537,51 @@ mod tests {
                 "pesan harus menyebut kolom untuk {remote}: {msg}"
             );
         }
+    }
+
+    #[test]
+    fn berkas_ssl_dan_kunci_ssh_diperiksa_saat_menyambung() {
+        let dir = std::env::temp_dir().join(format!("sqlsan-files-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let ca = dir.join("ca.pem");
+        std::fs::write(&ca, b"x").unwrap();
+
+        // VerifyCa tanpa path: ditolak dengan pesan yang menyebut mode.
+        let mut cfg = ConnectionConfig::new("demo", "127.0.0.1", 3306, "demo");
+        cfg.ssl_mode = SslMode::VerifyCa;
+        let err = cfg.check_files().unwrap_err().to_string();
+        assert!(err.contains("needs a CA file"), "pesan: {err}");
+
+        // path tidak ada
+        cfg.ssl_ca_path = Some(dir.join("tidak-ada.pem").to_string_lossy().to_string());
+        let err = cfg.check_files().unwrap_err().to_string();
+        assert!(err.contains("SSL CA file not found"), "pesan: {err}");
+
+        // path menunjuk folder
+        cfg.ssl_ca_path = Some(dir.to_string_lossy().to_string());
+        let err = cfg.check_files().unwrap_err().to_string();
+        assert!(err.contains("folder, not a file"), "pesan: {err}");
+
+        // path benar
+        cfg.ssl_ca_path = Some(ca.to_string_lossy().to_string());
+        assert!(cfg.check_files().is_ok());
+
+        // kunci SSH tidak ada
+        let mut ssh_cfg = ConnectionConfig::new("demo", "127.0.0.1", 3306, "demo");
+        let ssh = SshConfig {
+            host: "jump".into(),
+            user: "deploy".into(),
+            private_key_path: dir.join("id_tidak_ada").to_string_lossy().to_string(),
+            ..SshConfig::default()
+        };
+        ssh_cfg.ssh = Some(ssh);
+        let err = ssh_cfg.check_files().unwrap_err().to_string();
+        assert!(
+            err.contains("SSH private key file not found"),
+            "pesan: {err}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

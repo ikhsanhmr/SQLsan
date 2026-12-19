@@ -40,7 +40,7 @@ const toolsMod = () => import("./features/tools");
 const prefsMod = () => import("./features/preferences");
 
 import { filterTree, renderTree, showDdl } from "./features/browse";
-import { connectionDialog, emptyConnection, renderConnectionList } from "./features/connections";
+import { connectionDialog, emptyConnection, renderConnectionList, setLoadNotes } from "./features/connections";
 import { formatSql, statementCount } from "./format";
 import { ResultGrid } from "./grid";
 import { addEntry, clearHistory, listEntries } from "./history";
@@ -2024,6 +2024,21 @@ async function bootstrap() {
   // Keadaan 1 katalog dipasang setelah semua percobaan sambung selesai, supaya
   // sesi yang berhasil tidak tertimpa "Not connected".
   if (!state.connected) showNotConnectedState();
+  // Pengaturan yang diperbaiki saat memuat diberitahukan sekali, sebagai toast:
+  // pengguna yang koneksinya tiba-tiba memakai port lain berhak tahu.
+  if (inTauri()) {
+    try {
+      const notes = await api.loadNotes();
+      setLoadNotes(notes);
+      if (notes.length > 0) {
+        const shown = notes.slice(0, 3).join("; ");
+        const rest = notes.length > 3 ? ` (+${notes.length - 3} more)` : "";
+        toast(`Connection settings were repaired: ${shown}${rest}`, "err");
+      }
+    } catch {
+      // Catatan hanya keterangan; kegagalannya tidak boleh menghalangi start.
+    }
+  }
 }
 
 /// Kembalikan susunan kerja: database, tab, tinggi panel hasil, lebar kolom.

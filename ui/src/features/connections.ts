@@ -2,6 +2,15 @@
 import { api, type ConnectionConfig, type SslMode } from "../api";
 import { describeError, el, errorModal, modal, toast } from "../dialogs";
 
+/// Catatan perbaikan pengaturan yang lahir saat memuat connections.json.
+/// Ditampilkan sebagai satu baris peringatan di dialog, bukan dialog modal:
+/// pengguna yang koneksinya tiba-tiba memakai port lain berhak tahu sebabnya.
+let loadNotes: string[] = [];
+
+export function setLoadNotes(notes: string[]): void {
+  loadNotes = notes;
+}
+
 export function emptyConnection(): ConnectionConfig {
   return {
     id: "",
@@ -195,6 +204,14 @@ export function connectionDialog(
     return problems.length === 0;
   };
 
+  if (loadNotes.length > 0) {
+    body.prepend(
+      el("p", {
+        class: "field-error",
+        text: `Some saved values were repaired when the settings were loaded: ${loadNotes.join("; ")}`,
+      }),
+    );
+  }
   modal({
     title: existing ? `Edit connection: ${existing.name}` : "New connection",
     body,
