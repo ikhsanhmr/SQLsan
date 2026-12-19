@@ -967,11 +967,22 @@ async fn db_drop_user(
 fn db_privilege_preview(
     user: String,
     host: String,
-    database: String,
+    scope: String,
+    database: Option<String>,
+    table: Option<String>,
     grant: Vec<String>,
     revoke: Vec<String>,
 ) -> CmdResult<String> {
-    sqlsan_db::admin::privilege_sql(&user, &host, &database, &grant, &revoke).map_err(err)
+    use sqlsan_db::admin::PrivilegeScope;
+    let db = database.unwrap_or_default();
+    let tabel = table.unwrap_or_default();
+    let cakupan = match scope.as_str() {
+        "global" => PrivilegeScope::Global,
+        "database" => PrivilegeScope::Database(&db),
+        "table" => PrivilegeScope::Table(&db, &tabel),
+        other => return Err(format!("unknown privilege scope: {other}")),
+    };
+    sqlsan_db::admin::privilege_sql(&user, &host, cakupan, &grant, &revoke).map_err(err)
 }
 
 /// Jalankan perubahan hak akses setelah pengguna melihat SQL-nya.

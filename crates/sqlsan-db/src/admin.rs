@@ -94,10 +94,45 @@ pub fn drop_user_sql(user: &str, host: &str) -> String {
 ///
 /// `grant` dan `revoke` berisi nama hak dari PRIVILEGES; nama lain ditolak,
 /// karena nama hak masuk ke SQL apa adanya.
+pub enum PrivilegeScope<'a> {
+    /// Seluruh server: *.*
+    Global,
+    /// Satu database: `db`.*
+    Database(&'a str),
+    /// Satu tabel: `db`.`tabel`
+    Table(&'a str, &'a str),
+}
+
+impl PrivilegeScope<'_> {
+    fn target(&self) -> DbResult<String> {
+        match self {
+            PrivilegeScope::Global => Ok("*.*".to_string()),
+            PrivilegeScope::Database(db) => {
+                if db.trim().is_empty() {
+                    return Err(DbError::Msg("a database name is required".into()));
+                }
+                Ok(format!("{}.*", crate::sqltext::quote_ident(db)))
+            }
+            PrivilegeScope::Table(db, tabel) => {
+                if db.trim().is_empty() || tabel.trim().is_empty() {
+                    return Err(DbError::Msg(
+                        "a database name and a table name are required".into(),
+                    ));
+                }
+                Ok(format!(
+                    "{}.{}",
+                    crate::sqltext::quote_ident(db),
+                    crate::sqltext::quote_ident(tabel)
+                ))
+            }
+        }
+    }
+}
+
 pub fn privilege_sql(
     user: &str,
     host: &str,
-    database: &str,
+    scope: PrivilegeScope<'_>,
     grant: &[String],
     revoke: &[String],
 ) -> DbResult<String> {
@@ -125,22 +160,22 @@ pub fn privilege_sql(
     if beri.is_empty() && cabut.is_empty() {
         return Err(DbError::Msg("no privilege change was chosen".into()));
     }
-    let db = crate::sqltext::quote_ident(database);
+    let target = scope.target()?;
     let siapa = format!("{}@{}", quote_string(user), quote_string(host));
     let mut lines = Vec::new();
     if !beri.is_empty() {
         lines.push(format!(
-            "GRANT {} ON {}.* TO {};",
+            "GRANT {} ON {} TO {};",
             beri.join(", "),
-            db,
+            target,
             siapa
         ));
     }
     if !cabut.is_empty() {
         lines.push(format!(
-            "REVOKE {} ON {}.* FROM {};",
+            "REVOKE {} ON {} FROM {};",
             cabut.join(", "),
-            db,
+            target,
             siapa
         ));
     }
@@ -360,11 +395,47 @@ mod tests {
     }
 
     #[test]
+    fn cakupan_hak_akses_global_database_dan_tabel() {
+        let s = |scope: PrivilegeScope<'_>| {
+            privilege_sql("budi", "%", scope, &["SELECT".to_string()], &[]).unwrap()
+        };
+        assert_eq!(
+            s(PrivilegeScope::Global),
+            "GRANT SELECT ON *.* TO 'budi'@'%';"
+        );
+        assert_eq!(
+            s(PrivilegeScope::Database("toko")),
+            "GRANT SELECT ON `toko`.* TO 'budi'@'%';"
+        );
+        assert_eq!(
+            s(PrivilegeScope::Table("toko", "barang")),
+            "GRANT SELECT ON `toko`.`barang` TO 'budi'@'%';"
+        );
+        // Nama kosong ditolak, bukan menghasilkan "*.*" yang tidak diminta.
+        assert!(privilege_sql(
+            "budi",
+            "%",
+            PrivilegeScope::Database("  "),
+            &["SELECT".to_string()],
+            &[]
+        )
+        .is_err());
+        assert!(privilege_sql(
+            "budi",
+            "%",
+            PrivilegeScope::Table("toko", ""),
+            &["SELECT".to_string()],
+            &[]
+        )
+        .is_err());
+    }
+
+    #[test]
     fn hak_akses_disusun_dari_daftar_tertutup() {
         let sql = privilege_sql(
             "budi",
             "localhost",
-            "toko",
+            PrivilegeScope::Database("toko"),
             &["select".to_string(), "INSERT".to_string()],
             &["DELETE".to_string()],
         )
@@ -382,14 +453,21 @@ mod tests {
         assert!(privilege_sql(
             "budi",
             "localhost",
-            "toko",
+            PrivilegeScope::Database("toko"),
             &["ALL PRIVILEGES; DROP".to_string()],
             &[]
         )
         .is_err());
 
         // Tidak ada perubahan bukan perintah kosong yang diam-diam dijalankan.
-        assert!(privilege_sql("budi", "localhost", "toko", &[], &[]).is_err());
+        assert!(privilege_sql(
+            "budi",
+            "localhost",
+            PrivilegeScope::Database("toko"),
+            &[],
+            &[]
+        )
+        .is_err());
     }
 
     #[test]

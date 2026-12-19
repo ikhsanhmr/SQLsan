@@ -83,7 +83,21 @@ export async function usersDialog() {
 /// Ubah hak akses satu user pada satu database. SQL-nya ditampilkan lebih dulu;
 /// tidak ada jalur yang mencabut atau memberi hak tanpa pratinjau.
 async function privilegeDialog(user: string, host: string, setelah: () => void) {
+  const cakupan = el("select", { "aria-label": "Scope" }) as HTMLSelectElement;
+  cakupan.append(
+    el("option", { value: "database", text: "This database (db.*)" }) as HTMLOptionElement,
+    el("option", { value: "table", text: "One table (db.table)" }) as HTMLOptionElement,
+    el("option", { value: "global", text: "Entire server (*.*)" }) as HTMLOptionElement,
+  );
   const database = el("input", { type: "text", placeholder: "database" }) as HTMLInputElement;
+  const tabel = el("input", { type: "text", placeholder: "table" }) as HTMLInputElement;
+  const syncCakupan = () => {
+    const v = cakupan.value;
+    database.disabled = v === "global";
+    tabel.disabled = v !== "table";
+  };
+  cakupan.onchange = syncCakupan;
+  syncCakupan();
   const daftar = await api.privileges();
   const pilih = (judul: string) => {
     const sel = el("select", { multiple: "multiple", size: "8", "aria-label": judul }) as HTMLSelectElement;
@@ -98,7 +112,9 @@ async function privilegeDialog(user: string, host: string, setelah: () => void) 
   modal({
     title: `Privileges · ${user}@${host}`,
     body: el("div", { class: "form" }, [
+      el("label", { class: "field" }, [el("span", { text: "Scope" }), cakupan]),
       el("label", { class: "field" }, [el("span", { text: "Database" }), database]),
+      el("label", { class: "field" }, [el("span", { text: "Table" }), tabel]),
       el("label", { class: "field" }, [el("span", { text: "Grant" }), beri]),
       el("label", { class: "field" }, [el("span", { text: "Revoke" }), cabut]),
       el("p", { class: "hint", text: "The GRANT/REVOKE statements are shown before anything runs." }),
@@ -109,14 +125,20 @@ async function privilegeDialog(user: string, host: string, setelah: () => void) 
         label: "Review SQL",
         primary: true,
         onClick: async () => {
+          const scope = cakupan.value as "global" | "database" | "table";
           const db = database.value.trim();
-          if (!db) {
+          const tb = tabel.value.trim();
+          if (scope !== "global" && !db) {
             toast("Enter the database first.", "err");
+            return false;
+          }
+          if (scope === "table" && !tb) {
+            toast("Enter the table name first.", "err");
             return false;
           }
           let sql = "";
           try {
-            sql = await api.privilegePreview(user, host, db, pilihan(beri), pilihan(cabut));
+            sql = await api.privilegePreview(user, host, scope, db, tb, pilihan(beri), pilihan(cabut));
           } catch (e) {
             errorModal("Failed to prepare the statements", e);
             return false;

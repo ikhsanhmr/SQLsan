@@ -1754,14 +1754,28 @@ async fn mysql_buat_beri_hak_cabut_hak_dan_hapus_user() {
         .await
         .expect("CREATE USER harus berhasil");
 
-    let sql = admin::privilege_sql(&user, host, &c.db, &["SELECT".to_string()], &[]).unwrap();
+    let sql = admin::privilege_sql(
+        &user,
+        host,
+        admin::PrivilegeScope::Database(&c.db),
+        &["SELECT".to_string()],
+        &[],
+    )
+    .unwrap();
     admin::apply_privileges(&c.s, &sql, true)
         .await
         .expect("GRANT harus berhasil");
     let grants = admin::grants(&c.s, &user, host).await.unwrap().join("\n");
     assert!(grants.contains("SELECT"), "grants setelah GRANT: {grants}");
 
-    let sql = admin::privilege_sql(&user, host, &c.db, &[], &["SELECT".to_string()]).unwrap();
+    let sql = admin::privilege_sql(
+        &user,
+        host,
+        admin::PrivilegeScope::Database(&c.db),
+        &[],
+        &["SELECT".to_string()],
+    )
+    .unwrap();
     admin::apply_privileges(&c.s, &sql, true)
         .await
         .expect("REVOKE harus berhasil");
