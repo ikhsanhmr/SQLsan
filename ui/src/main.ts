@@ -1056,6 +1056,7 @@ function refreshTree(filter = "") {
     openTable: (db, table) => void openTable(db, table),
     showDdl: (db, name, kind) => void showDdl(db, name, kind),
     designTable: (db, table) => void designerMod().then((m) => m.designTableDialog(db, table, () => refreshTree())),
+    newTable: (db) => void designerMod().then((m) => m.designTableDialog(db, null, () => refreshTree())),
     exportTable: (db, table) => void exportTable(db, table),
     importCsv: (db, table) => openImportCsv(state.databases, db, table),
   });

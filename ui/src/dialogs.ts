@@ -41,7 +41,7 @@ export type ModalButton = {
   onClick?: (close: () => void) => unknown;
 };
 
-export type ModalOptions = { title: string; body: Node; buttons?: ModalButton[]; wide?: boolean };
+export type ModalOptions = { title: string; body: Node; buttons?: ModalButton[]; wide?: boolean; tone?: "danger" };
 
 /** Tumpukan overlay yang terbuka; yang terakhir adalah dialog teratas. */
 const openOverlays: HTMLElement[] = [];
@@ -92,7 +92,9 @@ export function modal(opts: ModalOptions): () => void {
     }
   };
   document.addEventListener("keydown", onKey, true);
-  const head = el("div", { class: "modal-head" }, [el("strong", { id: titleId, text: opts.title })]);
+  const head = el("div", { class: `modal-head${opts.tone === "danger" ? " modal-head-danger" : ""}` }, [
+    el("strong", { id: titleId, text: opts.title }),
+  ]);
   const body = el("div", { class: "modal-body" }, [opts.body]);
   const foot = el("div", { class: "modal-foot" });
   // Satu aksi utama per dialog: tombol primary kedua dan seterusnya diturunkan
@@ -334,7 +336,8 @@ export function errorModal(title: string, err: unknown, opts: ErrorModalOptions 
     buttons.splice(buttons.indexOf(accent), 1);
     buttons.push(accent);
   }
-  modal({ title, body, wide: true, buttons });
+  modal({
+    tone: "danger", title, body, wide: true, buttons });
 }
 
 /** Pesan singkat di bawah tengah jendela. `ms` memperpanjang waktu tampil untuk

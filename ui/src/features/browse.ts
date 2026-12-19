@@ -1,6 +1,7 @@
 // Object browser: database → tabel/view/procedure/function/trigger/event.
 import { api, type DatabaseObjects, type ObjectInfo } from "../api";
-import { el, errorModal, menuKeyboard, modal, placeMenu } from "../dialogs";
+import { copyText } from "../copy";
+import { el, errorModal, menuKeyboard, modal, placeMenu, toast } from "../dialogs";
 
 export type BrowseActions = {
   openTable: (db: string, table: string) => void;
@@ -8,6 +9,7 @@ export type BrowseActions = {
   designTable: (db: string, table: string) => void;
   exportTable: (db: string, table: string) => void;
   importCsv: (db: string, table: string) => void;
+  newTable: (db: string) => void;
 };
 
 const sections: { key: keyof DatabaseObjects; label: string; kind: string }[] = [
@@ -36,6 +38,52 @@ export function renderTree(host: HTMLElement, databases: string[], actions: Brow
     const body = el("div", { class: "tree-body", role: "group" });
     body.style.display = "none";
     let loaded = false;
+    // Menu baris database: tiga butir, karena di sinilah orang paling sering
+    // ingin menyegarkan daftar objek atau menyalin nama database.
+    const openDbMenu = (ev: MouseEvent | null) => {
+      document.querySelectorAll(".ctxmenu").forEach((n) => n.remove());
+      const menu = el("div", { class: "ctxmenu" });
+      const item = (label: string, run: () => void) => {
+        const b = el("button", { type: "button", text: label });
+        b.onclick = () => {
+          menu.remove();
+          run();
+        };
+        menu.append(b);
+      };
+      item("Refresh", () => {
+        // Tutup dulu lalu klik: klik berikutnya membuka dan memuat ulang objek.
+        loaded = false;
+        body.innerHTML = "";
+        body.style.display = "none";
+        caret.textContent = "▸";
+        wrap.setAttribute("aria-expanded", "false");
+        header.click();
+      });
+      item("Copy name", () => {
+        void copyText(db).then((ok) => toast(ok ? "Database name copied." : "Could not copy the name.", ok ? "ok" : "err"));
+      });
+      item("New table…", () => void actions.newTable(db));
+      const rect = header.getBoundingClientRect();
+      placeMenu(menu, ev ? ev.clientX : rect.left + 24, ev ? ev.clientY : rect.bottom);
+      const close = () => {
+        menu.remove();
+        document.removeEventListener("click", close);
+        header.focus();
+      };
+      menuKeyboard(menu, header, close);
+      setTimeout(() => document.addEventListener("click", close), 0);
+    };
+    header.oncontextmenu = (ev) => {
+      ev.preventDefault();
+      openDbMenu(ev);
+    };
+    header.onkeydown = (ev) => {
+      if (ev.key === "ContextMenu" || (ev.shiftKey && ev.key === "F10")) {
+        ev.preventDefault();
+        openDbMenu(null);
+      }
+    };
     header.onclick = async () => {
       const open = body.style.display !== "none";
       body.style.display = open ? "none" : "block";

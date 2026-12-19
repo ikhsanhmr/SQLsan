@@ -25,6 +25,10 @@
   --head-b: #ffffff;
   --titlebar-text: #2b3440;
   --grid-even: #fbfcfd;
+  /* Sorotan kursor baris: harus terlihat di atas baris ganjil (#ffffff) DAN
+     baris genap (#fbfcfd). --surface-sunken (#fafbfc) hanya 4/255 di atas baris
+     genap, jadi nilainya dipisah ke token ini. */
+  --grid-hover: #e8edf5;
   --pop-head: #1f2a37;
   --pop-border: #d7dce3;
   --code-bg: #f7f8fa;
@@ -150,7 +154,7 @@ body {
      minimum panel lebih penting daripada memaksa semuanya muat. */
   overflow: auto;
 }
-#app { display: flex; flex-direction: column; min-height: 100vh; }
+#app { display: flex; flex-direction: column; height: 100vh; min-height: 0; overflow: hidden; }
 
 /* judul + menu + alat */
 .titlebar {
@@ -181,7 +185,11 @@ body {
 
 /* bilah alat: label kelompok di atas, tombol berlabel di bawah */
 .toolbar {
-  display: flex; align-items: flex-end; flex-wrap: wrap; gap: 10px 16px; padding: 6px 12px 8px;
+  /* Satu baris: bilah alat yang membungkus jadi dua baris memakan 84 px pada
+     lebar 900 dan mendorong panel hasil keluar jendela. Label grup dipakai
+     selama ada ruang; di bawah 1100 px labelnya disembunyikan (lihat @media). */
+  display: flex; align-items: flex-end; flex-wrap: nowrap; gap: 10px 12px; padding: 6px 12px 8px;
+  overflow-x: auto; scrollbar-width: thin;
   background: var(--surface); border-bottom: 1px solid var(--border);
 }
 /* panel kiri: daftar koneksi + pohon objek */
@@ -226,17 +234,17 @@ body {
 .ico { width: 13px; height: 13px; display: inline-block; flex: 0 0 13px; }
 
 /* isi: kiri pohon, kanan editor+hasil */
-.body { flex: 1; display: flex; min-height: 420px; }
+.body { flex: 1; display: flex; min-height: 0; overflow: hidden; }
 .main { flex: 1; display: flex; flex-direction: column; min-width: 0; background: var(--chrome); }
-.split { display: flex; flex-direction: column; flex: 1; min-height: 360px; gap: var(--sp-3); padding: var(--sp-3); }
+.split { display: flex; flex-direction: column; flex: 1; min-height: 0; gap: var(--sp-3); padding: var(--sp-3); }
 .pane {
   display: flex; flex-direction: column; min-height: 0; position: relative;
   background: var(--surface); border: 1px solid var(--border-soft); border-radius: 10px; overflow: hidden;
 }
 /* Tinggi minimum nyata: tanpa ini flex mengecilkan panel sampai 0 px pada zoom
    besar, dan tab hasil serta kepala tabel menjadi tak terjangkau. */
-.pane-top { flex: 1 1 auto; overflow: hidden; min-height: 120px; }
-.pane-bottom { height: 46%; flex: 0 0 auto; min-height: 220px; }
+.pane-top { flex: 1 1 auto; overflow: hidden; min-height: 90px; }
+.pane-bottom { height: 46%; flex: 0 0 auto; min-height: 180px; }
 .splitter {
   height: 6px; background: transparent; cursor: row-resize; flex: 0 0 auto; border-radius: 3px;
 }
@@ -395,7 +403,11 @@ body {
    yang sama, dan ruangnya dibutuhkan pemberitahuan pemotongan hasil. */
 @media (max-width: 1100px) { .result-toolbar .rt-num { display: none; } }
 .grid-body .grid-row:nth-child(even) { background: var(--grid-even); }
-.grid-row:hover { background: var(--surface-sunken); }
+/* Urutan penting: baris genap punya selektor yang lebih spesifik daripada
+   :hover biasa, sehingga sorotan kursor tidak pernah terlihat di baris genap.
+   Ketiganya ditulis dengan spesifisitas sama, dan baris terpilih menang. */
+.grid-body .grid-row:hover { background: var(--grid-hover); }
+.grid-body .grid-row.selected, .grid-body .grid-row.selected:hover { background: var(--grid-selected); }
 .grid-row.selected { background: var(--grid-selected); }
 /* S17: kolom yang disortir sementara paging hidup — penandanya di kepala kolom */
 .grid-cell.sorted-paged { text-decoration: underline dotted; text-underline-offset: 2px; }
@@ -569,6 +581,9 @@ fieldset.sub { border: 1px solid var(--border-soft); border-radius: 10px; paddin
 .banner { background: var(--banner-bg); color: var(--banner-text); padding: 5px 10px; font-weight: 600; text-align: center; }
 
 /* galat: pesan asli, saran tindakan, lalu tombol aksi */
+/* Judul dialog galat memakai warna galat: dialog galat yang berjudul dengan
+   warna teks biasa terbaca seperti peringatan, bukan kegagalan. */
+.modal-head-danger strong { color: var(--danger); }
 .err-body { display: flex; flex-direction: column; gap: var(--sp-4); }
 .err-context { margin: 0; color: var(--muted); font-size: var(--fs-115); }
 /* Akibat kegagalan: satu tingkat di bawah pesan server, tetapi tetap terbaca. */
@@ -578,7 +593,9 @@ fieldset.sub { border: 1px solid var(--border-soft); border-radius: 10px; paddin
 }
 /* Kutipan pesan server: garis kiri tipis, tanpa latar dan tanpa bingkai penuh,
    supaya tidak tampak seperti kolom isian. */
-.err-summary { margin: 0; font-weight: 600; font-size: var(--fs-125); color: var(--text); }
+/* Ringkasan galat memakai warna galat supaya terbaca sebagai galat, bukan teks
+   biasa. Kutipan backend tetap netral: itu kutipan, bukan penilaian. */
+.err-summary { margin: 0; font-weight: 600; font-size: var(--fs-125); color: var(--danger); }
 /* Penjelasan saat pencarian pohon tidak menemukan objek. */
 .tree-nomatch { margin: 0; padding: 6px 8px; }
 .err-quote {
@@ -685,6 +702,7 @@ table.preview td.num { color: var(--muted); text-align: right; }
   --head-b: #1c1f24;
   --titlebar-text: #d8dbe0;
   --grid-even: #1e2127;
+  --grid-hover: #2b313b;
   --pop-head: #c7d2fe;
   --pop-border: #3a4150;
   --code-bg: #191c20;
@@ -772,6 +790,7 @@ table.preview td.num { color: var(--muted); text-align: right; }
   --head-b: #fbfdff;
   --titlebar-text: #14263d;
   --grid-even: #f6faff;
+  --grid-hover: #dfe8f6;
   --pop-head: #1c2f4a;
   --pop-border: #b7c8dd;
   --code-bg: #eef4fb;
@@ -904,6 +923,13 @@ input:disabled, select:disabled, textarea:disabled, button:disabled {
 }
 
 .tb-group { display: flex; flex-direction: column; gap: var(--sp-2); padding-right: 16px; border-right: 1px solid var(--border-soft); flex: 0 0 auto; }
+/* Lebar 900-1099 px: label grup dan jarak dirapatkan supaya bilah alat tetap
+   satu baris tanpa menggulir. Ikon dan tooltip tetap memberi nama aksinya. */
+@media (max-width: 1099px) {
+  .tb-group-label { display: none; }
+  .tb-group { padding-right: 8px; gap: 0; }
+  .toolbar { gap: 6px 8px; padding: 4px 8px 6px; }
+}
 .tb-group:last-child { border-right: none; padding-right: 0; }
 .tb-group-end { margin-left: auto; flex-direction: row; align-items: center; gap: var(--sp-3); }
 /* Di layar sempit grup turun ke baris kedua; kombo database tidak boleh hilang.
