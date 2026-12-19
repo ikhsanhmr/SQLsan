@@ -133,7 +133,16 @@ export function modal(opts: ModalOptions): () => void {
   document.body.append(overlay);
   openOverlays.push(overlay);
   // fokuskan tombol utama (atau kontrol pertama) supaya pembaca layar langsung membacanya
-  const primary = box.querySelector<HTMLElement>(".modal-foot button.primary") ?? focusables()[0];
+  // Fokus awal: isian pertama kalau ada (pengguna datang untuk mengetik), lalu
+  // tombol aksi utama, baru kontrol pertama. Fokus di tombol tutup membuat
+  // dialog yang punya isian terasa seperti meminta pengguna menutupnya.
+  const firstField = box.querySelector<HTMLElement>(
+    '.modal-body input:not([type="checkbox"]):not([disabled]), .modal-body select:not([disabled]), .modal-body textarea:not([disabled])',
+  );
+  const primary =
+    firstField ??
+    box.querySelector<HTMLElement>(".modal-foot button.primary") ??
+    focusables()[0];
   setTimeout(() => primary?.focus?.(), 0);
   return close;
 }
