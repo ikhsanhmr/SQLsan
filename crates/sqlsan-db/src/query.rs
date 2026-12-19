@@ -531,9 +531,7 @@ pub async fn run(
             Err(_) => return Err(DbError::Msg(unterminated_comment_msg())),
         }
     }
-    // Satu tab memakai satu koneksi tetap, supaya SET SESSION, @variabel, tabel
-    // sementara, dan transaksi tidak hilang di antara perintah.
-    let mut conn = session.tab_conn(&opts.key).await?;
+    let mut conn = session.work_conn().await?;
     let id = connection_id(&mut conn).await.ok();
     // Penjaga: slot dibersihkan juga kalau fetch_rows galat atau dibatalkan.
     let _slot = session.hold_query_slot(&opts.key, id);
@@ -571,7 +569,7 @@ pub async fn run_all(
     guard::enforce_read_only(&session.cfg, script)?;
     guard::enforce_confirmation(script, confirmed)?;
     let mut out = Vec::new();
-    let mut conn = session.tab_conn(&opts.key).await?;
+    let mut conn = session.work_conn().await?;
     let id = connection_id(&mut conn).await.ok();
     session.set_current_query(&opts.key, id);
     let mut result: DbResult<()> = Ok(());
