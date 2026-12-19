@@ -81,6 +81,11 @@
   --syn-operator: #64748b;
   /* --sqlsan-fokus dari daftar token final. */
   --focus-ring: #4F5AD6;
+  /* Teks aksen di atas permukaan tab (--tab-bg / --conn-tab-bg). Di tema gelap
+     aksen biasa #747DDF hanya 4,10:1 di atas #23272d; nilai gelap token ini
+     #929AF0 memberi 5,79:1. Nama mengikuti daftar token agen UX
+     (--sqlsan-aksen-tab-gelap) supaya bisa dilacak. */
+  --accent-tab-text: #4F5AD6;
   --overlay-bg: rgba(17, 24, 39, .32);
   --debug-bg: #111827;
   --debug-text: #e5e7eb;
@@ -276,7 +281,7 @@ body {
   flex: 0 0 auto; min-width: 108px; max-width: 360px;
 }
 .qtab:hover { background: var(--surface-sunken); }
-.qtab.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; border-color: var(--accent-line); }
+.qtab.active { background: var(--accent-soft); color: var(--accent-tab-text); font-weight: 600; border-color: var(--accent-line); }
 .qtab .label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .qtab .x { border: none; background: transparent; font-size: var(--fs-100); padding: 0 1px; color: var(--tab-x-text); flex: 0 0 auto; }
 /* Tombol tutup hanya tampil pada tab aktif atau yang disorot: tab lain memakai
@@ -288,7 +293,7 @@ body {
   width: 22px; height: 22px; padding: 0; border-radius: 7px; flex: 0 0 22px;
 }
 .qtab-tool { margin-left: 2px; }
-.qtab-add:hover, .qtab-tool:hover { background: var(--accent-soft); color: var(--accent); }
+.qtab-add:hover, .qtab-tool:hover { background: var(--accent-soft); color: var(--accent-tab-text); }
 .editor { flex: 1; display: flex; flex-direction: column; min-height: 0; }
 .editor .editor-empty { display: none; }
 .editor.is-empty .editor-empty { display: flex; }
@@ -328,8 +333,8 @@ body {
   display: flex; align-items: center; gap: var(--sp-3); padding: 5px 10px; background: transparent; color: var(--tab-text);
   border: none; border-bottom: 2px solid transparent; font-size: var(--fs-120); cursor: pointer;
 }
-.rtab:hover { color: var(--accent); }
-.rtab.active { color: var(--accent); font-weight: 600; border-bottom-color: var(--accent); }
+.rtab:hover { color: var(--accent-tab-text); }
+.rtab.active { color: var(--accent-tab-text); font-weight: 600; border-bottom-color: var(--accent-tab-text); }
 .rtab .num {
   width: 15px; height: 15px; display: grid; place-items: center; border-radius: 4px;
   background: var(--tab-num-bg); color: var(--tab-num-text); font-size: var(--fs-90);
@@ -664,6 +669,7 @@ table.preview td.num { color: var(--muted); text-align: right; }
   --text: #e8eaee;
   --muted: #9AA2AD;
   --accent: #747DDF;
+  --accent-tab-text: #929AF0;
   --accent-hover: #929AF0;
   /* Lebih gelap dari sebelumnya (#262b3d): aksen #747DDF di atasnya 3.84:1,
      sekarang 4.61:1. */

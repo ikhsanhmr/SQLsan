@@ -272,6 +272,7 @@ const stopBtn = tbBtn(
   async () => {
     const key = editor.activeTab()?.id ?? "";
     cancelRequested.add(key);
+    stopBtn.disabled = true;
     try {
       await api.cancelQuery(editor.activeTab()?.id);
       // Permintaan pembatalan bukan hasil: server bisa butuh waktu menghentikan
@@ -279,11 +280,21 @@ const stopBtn = tbBtn(
       setStatus("Cancelling… asked the server to stop the query; it may take a moment.");
     } catch (e) {
       cancelRequested.delete(key);
+      stopBtn.disabled = false;
+      setStatus("Cancel failed.");
       errorModal("Cannot cancel", e);
     }
   },
   "Stop",
 );
+/// Tombol yang hanya berguna saat ada kueri berjalan. Stop selalu aktif adalah
+/// cacat keadaan: pengguna menekannya dan tidak terjadi apa pun.
+function setQueryRunning(running: boolean) {
+  stopBtn.disabled = !running;
+  runBtn.disabled = running;
+}
+setQueryRunning(false);
+
 const formatBtn = tbBtn("format", "Format SQL in the active tab", () => {
   const sql = editor.activeSql();
   if (!sql.trim()) return toast("Editor is empty.", "err");
@@ -988,8 +999,15 @@ async function disconnect() {
     errorModal("Disconnect failed", e);
   }
   clearConnectionView();
+  grid.showNotice({
+    title: "Not connected",
+    body: "Choose a connection on the left, or create one. Rows appear here after you run a query.",
+    status: "No connection.",
+    actionLabel: "New connection…",
+    onAction: () => connectionDialog(null, refreshConnections),
+  });
   await refreshConnections();
-  setStatus("Disconnected.");
+  setStatus("No connection.");
 }
 
 async function refreshDatabases() {
@@ -1115,6 +1133,7 @@ async function runSql(sql: string, db?: string, table?: string) {
   const targetTable = table ?? "";
   if (targetTable) state.currentTable = targetTable;
   const started = performance.now();
+  setQueryRunning(true);
   try {
     // SQL-09: lebih dari satu pernyataan dijalankan berurutan lewat run_script;
     // MySQL menolak beberapa pernyataan dalam satu eksekusi biasa.
@@ -1149,10 +1168,18 @@ async function runSql(sql: string, db?: string, table?: string) {
     addEntry(state.connectionId || "no-connection", { sql, at: Date.now(), ok: true, ms: rs.elapsed_ms });
     const total = performance.now() - started;
     if (takeCancel(editor.activeTab()?.id)) {
-      setStatus("Query cancelled. Nothing is left running on the server.");
-    } else {
-      setStatus(`Query finished in ${(total / 1000).toFixed(2)} s.`);
+      hideTruncation();
+      grid.showNotice({
+        title: "Query cancelled.",
+        body: "No rows are shown. The statement was stopped before it finished.",
+        status: "Cancelled.",
+        actionLabel: "Run the query again",
+        onAction: () => void runSql(sql, db, table),
+      });
+      setStatus("Cancelled.");
+      return;
     }
+    setStatus(`Query finished in ${(total / 1000).toFixed(2)} s.`);
     showTruncation(rs);
     // Panel hasil baru saja mendapat kepala kolom, bilah filter, dan chip
     // peringatan; tinggi tetapnya berubah, jadi anggaran panel dihitung ulang
@@ -1162,12 +1189,19 @@ async function runSql(sql: string, db?: string, table?: string) {
     editor.markClean();
     renderResultTabs();
   } catch (e) {
-    // Pembatalan bukan kegagalan: MariaDB mengembalikan galat 1317, MySQL 8
-    // tidak mengembalikan apa pun. Keduanya harus berbunyi sama bagi pengguna.
+    // Pembatalan punya jalurnya sendiri: tidak ada dialog galat, karena pengguna
+    // sendiri yang meminta kueri berhenti. MariaDB mengembalikan galat 1317,
+    // MySQL 8 tidak mengembalikan apa pun; keduanya harus berbunyi sama.
     if (takeCancel(editor.activeTab()?.id)) {
-      grid.markStale("query cancelled");
       hideTruncation();
-      setStatus("Query cancelled. Nothing is left running on the server.");
+      grid.showNotice({
+        title: "Query cancelled.",
+        body: "No rows are shown. The statement was stopped before it finished.",
+        status: "Cancelled.",
+        actionLabel: "Run the query again",
+        onAction: () => void runSql(sql, db, table),
+      });
+      setStatus("Cancelled.");
       return;
     }
     // S6: hasil lama tidak boleh tampak seperti hasil query yang baru gagal.
@@ -1184,6 +1218,21 @@ async function runSql(sql: string, db?: string, table?: string) {
         : "The rows still shown are from an earlier query, not from this one.",
       retry: () => void runSql(sql, db, table),
     });
+    // Koneksi terputus dan sambung ulang gagal: keadaan ini punya tombolnya sendiri.
+    if (isConnectionLost(e)) {
+      grid.showNotice({
+        title: "Connection lost. No rows are shown.",
+        body: "The rows you saw before came from an earlier query and were cleared. Reconnect, then run the query again.",
+        status: "Connection lost.",
+        actionLabel: "Reconnect",
+        onAction: () => {
+          if (state.connectionId) void connect(state.connectionId, { keepDatabase: true });
+        },
+      });
+      setStatus("Connection lost.");
+    }
+  } finally {
+    setQueryRunning(false);
   }
 }
 

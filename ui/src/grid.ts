@@ -924,12 +924,24 @@ export class ResultGrid {
     placeMenu(menu, ev.clientX, ev.clientY);
     // Pembuka menu adalah baris yang diklik (sel sendiri tidak bisa difokus), jadi
     // Escape mengembalikan fokus ke baris itu.
-    const opener = (ev.target as HTMLElement | null)?.closest<HTMLElement>(".grid-row") ?? null;
+    // Pembuka menu untuk Escape: baris yang diklik, atau baris terpilih saat menu
+    // dibuka dengan papan ketik (event sintetis tidak punya target).
+    const opener =
+      (ev.target as HTMLElement | null)?.closest<HTMLElement>(".grid-row") ??
+      this.body.querySelector<HTMLElement>(".grid-row.selected") ??
+      this.body.querySelector<HTMLElement>(".grid-row");
     const close = () => {
       menu.remove();
       document.removeEventListener("click", close);
+      // Fokus kembali ke baris yang MASIH ada: baris pembuka bisa sudah dibangun
+      // ulang, dan memfokuskan elemen yang sudah lepas dari dokumen tidak
+      // melakukan apa pun (fokus jatuh ke body).
+      const back =
+        this.body.querySelector<HTMLElement>(".grid-row.selected") ??
+        this.body.querySelector<HTMLElement>(".grid-row");
+      back?.focus?.();
     };
-    menuKeyboard(menu, opener, close);
+    menuKeyboard(menu, null, close);
     setTimeout(() => document.addEventListener("click", close), 0);
   }
 
@@ -1135,6 +1147,33 @@ export class ResultGrid {
 
   /// Tandai hasil di grid sebagai basi (mis. query terakhir gagal atau dibatalkan).
   /// Baris lama dibuang supaya tidak disangka hasil query yang baru.
+  /// Keadaan grid yang bukan hasil kueri: satu judul, satu kalimat sebab, satu
+  /// tombol tindakan. Hasil lama dibuang lebih dulu supaya tidak ada baris yang
+  /// tampak seperti hasil keadaan baru.
+  showNotice(notice: {
+    title: string;
+    body: string;
+    status: string;
+    actionLabel?: string;
+    onAction?: () => void;
+  }) {
+    this.rs = null;
+    this.resetSelection();
+    this.renderEmpty();
+    this.emptyState.replaceChildren();
+    this.emptyState.append(
+      el("strong", { text: notice.title }),
+      el("span", { text: notice.body }),
+    );
+    if (notice.actionLabel && notice.onAction) {
+      const action = el("button", { type: "button", class: "empty-action", text: notice.actionLabel });
+      action.onclick = () => notice.onAction?.();
+      this.emptyState.append(action);
+    }
+    this.emptyState.style.display = "flex";
+    this.statusText.textContent = notice.status;
+  }
+
   markStale(reason: string) {
     this.rs = null;
     this.resetSelection();
