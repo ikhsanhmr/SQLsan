@@ -2493,6 +2493,7 @@ async fn mysql_single_table_of_propagates_prepare_errors() {
     );
 }
 
+
 /// MySQL 8 dengan `caching_sha2_password` harus bisa masuk TANPA TLS.
 ///
 /// Plugin itu bawaan MySQL 8, jadi mematikan SSL tidak boleh membuat akun biasa
@@ -2590,6 +2591,39 @@ async fn collation_dipatok(env: &str, tag: &str) {
         &format!(
             "SELECT TABLE_COLLATION FROM information_schema.TABLES \
              WHERE TABLE_SCHEMA = '{}' AND TABLE_NAME = 'collate_check'",
+}
+
+/// P1-2: peringatan server benar-benar dikembalikan SHOW WARNINGS di server asli,
+/// dan peringatan itu milik pernyataan yang benar.
+///
+/// Dua hal yang dibuktikan sekaligus:
+/// 1. GROUP_CONCAT yang melewati group_concat_max_len memunculkan peringatan 1260
+///    yang menyebut pemotongan (di MySQL 8 dan MariaDB 10.11).
+/// 2. Peringatan TIDAK menempel ke hasil berikutnya: kueri kedua yang bersih
+///    harus kembali tanpa peringatan, walaupun koneksinya diambil dari pool yang
+///    sama. Urutannya dijamin karena collect_warnings membaca SHOW WARNINGS pada
+///    koneksi yang sama, segera setelah fetch_rows, sebelum koneksi itu kembali
+///    ke pool.
+async fn peringatan_group_concat(env: &str, tag: &str) {
+    let Some(ctx) = setup(env, tag).await else {
+        return;
+    };
+    let opts = query::QueryOptions {
+        key: String::new(),
+        page: 1,
+        page_size: 10,
+        max_rows: 1000,
+    };
+    // Batas sesi dikecilkan supaya pemotongan pasti terjadi tanpa data besar.
+    ctx.s
+        .exec_admin("SET SESSION group_concat_max_len = 64")
+        .await
+        .unwrap();
+
+    let rs = query::run(
+        &ctx.s,
+        &format!(
+            "SELECT GROUP_CONCAT(nama ORDER BY id SEPARATOR ',') AS daftar FROM `{}`.`barang`",
             ctx.db
         ),
         &opts,
@@ -2607,6 +2641,27 @@ async fn collation_dipatok(env: &str, tag: &str) {
         ddl::DEFAULT_COLLATION,
         "collation tabel harus {} di server ini, dapat: {got}",
         ddl::DEFAULT_COLLATION
+
+    .expect("kueri GROUP_CONCAT gagal");
+
+    let ada_pemotongan = rs
+        .warnings
+        .iter()
+        .any(|w| w.code == 1260 || w.message.to_lowercase().contains("group_concat"));
+    assert!(
+        ada_pemotongan,
+        "GROUP_CONCAT yang dipotong harus memunculkan peringatan, dapat: {:?}",
+        rs.warnings
+    );
+
+    // Kueri berikutnya bersih: peringatan lama tidak boleh ikut.
+    let bersih = query::run(&ctx.s, "SELECT 1", &opts, true)
+        .await
+        .expect("kueri bersih gagal");
+    assert!(
+        bersih.warnings.is_empty(),
+        "hasil kedua tidak boleh membawa peringatan hasil pertama: {:?}",
+        bersih.warnings
     );
     ctx.s.close().await;
 }
@@ -2619,4 +2674,13 @@ async fn mysql8_collation_tabel_dipatok() {
 #[tokio::test]
 async fn mariadb_collation_tabel_dipatok() {
     collation_dipatok("SQLSAN_TEST_MARIADB", "col_ma").await;
+}
+
+async fn mysql8_peringatan_group_concat_dan_urutan_peringatan() {
+    peringatan_group_concat("SQLSAN_TEST_MYSQL", "warn_my").await;
+}
+
+#[tokio::test]
+async fn mariadb_peringatan_group_concat_dan_urutan_peringatan() {
+    peringatan_group_concat("SQLSAN_TEST_MARIADB", "warn_ma").await;
 }
