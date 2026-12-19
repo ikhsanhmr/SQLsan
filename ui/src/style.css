@@ -93,7 +93,7 @@
   --fs-body: 12.5px;
   --fs-meta: 11px;
   --fs-title: 13px;
-  --fs-code: 12px;
+  --fs-ui: 12px;
   --fs-dialog: 11.5px;
   --fs-tree: 10.5px;
   --fs-chip: 10px;
@@ -183,7 +183,7 @@ body {
   padding: 0 9px; background: var(--surface-sunken); color: var(--text);
 }
 .filter-row input:focus { outline: 2px solid var(--focus-ring); outline-offset: -1px; background: var(--surface); }
-.tree { flex: 1; overflow: auto; padding: 6px 6px 12px; font-size: var(--fs-code); }
+.tree { flex: 1; overflow: auto; padding: 6px 6px 12px; font-size: var(--fs-ui); }
 .tree-db { display: block; }
 .tree-section { display: block; }
 .tree-row { display: flex; align-items: center; gap: 6px; padding: 3px 8px; cursor: pointer; white-space: nowrap; border-radius: 7px; }
@@ -243,7 +243,7 @@ body {
 .qtabs-scroll::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
 .qtab {
   display: flex; align-items: center; gap: 6px; padding: 4px 9px; background: transparent; color: var(--tab-text);
-  border: 1px solid transparent; border-radius: 7px; font-size: var(--fs-code); cursor: pointer;
+  border: 1px solid transparent; border-radius: 7px; font-size: var(--fs-ui); cursor: pointer;
   /* Bilahnya sudah menggulir, jadi tab tidak perlu menyusut: lebarnya mengikuti
      judulnya supaya label tidak terpotong ("Pelanggan per kota Januari 2026").
      Batas atas 360 px hanya untuk judul yang sangat panjang; di atas itu label
@@ -287,7 +287,7 @@ body {
 /* panel kosong */
 .empty-state {
   flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
-  gap: 6px; padding: 24px; text-align: center; color: var(--muted); font-size: var(--fs-code);
+  gap: 6px; padding: 24px; text-align: center; color: var(--muted); font-size: var(--fs-ui);
 }
 .empty-state strong { color: var(--text); font-size: var(--fs-panel); }
 .empty-action {
@@ -301,7 +301,7 @@ body {
 .rtabs { display: flex; align-items: center; gap: 4px; background: var(--surface); padding: 6px 8px 0; border-bottom: 1px solid var(--border-soft); }
 .rtab {
   display: flex; align-items: center; gap: 6px; padding: 5px 10px; background: transparent; color: var(--tab-text);
-  border: none; border-bottom: 2px solid transparent; font-size: var(--fs-code); cursor: pointer;
+  border: none; border-bottom: 2px solid transparent; font-size: var(--fs-ui); cursor: pointer;
 }
 .rtab:hover { color: var(--accent); }
 .rtab.active { color: var(--accent); font-weight: 600; border-bottom-color: var(--accent); }
@@ -372,7 +372,7 @@ body {
 .grid-row:focus-visible, .grid-cell:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
 .grid-cell {
   flex: 0 0 150px; padding: 0 8px; border-bottom: 1px solid var(--grid-line-soft);
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-code);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-ui);
   line-height: calc(var(--row-h) - 1px); position: relative;
 }
 .grid-row.head-row .grid-cell {
@@ -401,7 +401,7 @@ body {
 .grid-norows {
   position: sticky; left: 0; display: none; flex-direction: column; align-items: center; justify-content: center;
   gap: 6px; width: 100%; min-height: 120px; padding: 18px; text-align: center;
-  color: var(--muted); font-size: var(--fs-code); pointer-events: none;
+  color: var(--muted); font-size: var(--fs-ui); pointer-events: none;
 }
 .grid-norows strong { color: var(--text); font-size: var(--fs-title); }
 .grid-status {
@@ -488,7 +488,7 @@ fieldset.sub { border: 1px solid var(--border-soft); border-radius: 10px; paddin
 .hint { color: var(--muted); font-size: var(--fs-meta); }
 .danger { color: var(--danger); }
 .code {
-  font-family: var(--mono); font-size: var(--fs-code); background: var(--code-bg); color: var(--code-text);
+  font-family: var(--mono); font-size: var(--fs-ui); background: var(--code-bg); color: var(--code-text);
   border: 1px solid var(--code-border); border-radius: 8px; padding: 10px 12px; overflow: auto;
   max-height: 56vh; white-space: pre-wrap; margin: 0;
 }
@@ -504,7 +504,7 @@ fieldset.sub { border: 1px solid var(--border-soft); border-radius: 10px; paddin
 .toast {
   position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%);
   background: var(--toast-bg); color: var(--toast-text); padding: 8px 14px; border-radius: 9px;
-  z-index: 100; font-size: var(--fs-code); box-shadow: 0 8px 20px var(--shadow);
+  z-index: 100; font-size: var(--fs-ui); box-shadow: 0 8px 20px var(--shadow);
 }
 .toast.err { background: var(--toast-err-bg); color: var(--toast-err-text); }
 .ctxmenu {
@@ -523,7 +523,7 @@ fieldset.sub { border: 1px solid var(--border-soft); border-radius: 10px; paddin
 /* Akibat kegagalan: satu tingkat di bawah pesan server, tetapi tetap terbaca. */
 .err-consequence {
   margin: 0; padding: 6px 8px; border-left: 2px solid var(--warn-border);
-  background: var(--warn-bg); color: var(--warn-text); font-size: var(--fs-code); border-radius: 0 6px 6px 0;
+  background: var(--warn-bg); color: var(--warn-text); font-size: var(--fs-ui); border-radius: 0 6px 6px 0;
 }
 /* Kutipan pesan server: garis kiri tipis, tanpa latar dan tanpa bingkai penuh,
    supaya tidak tampak seperti kolom isian. */
@@ -533,7 +533,7 @@ fieldset.sub { border: 1px solid var(--border-soft); border-radius: 10px; paddin
 .err-quote {
   margin: 0; padding: 6px 0 6px 12px; border-left: 3px solid var(--border);
   background: transparent; color: var(--muted);
-  font-family: var(--mono); font-size: var(--fs-code); white-space: pre-wrap;
+  font-family: var(--mono); font-size: var(--fs-ui); white-space: pre-wrap;
   max-height: 30vh; overflow: auto;
 }
 .err-next {
@@ -541,7 +541,7 @@ fieldset.sub { border: 1px solid var(--border-soft); border-radius: 10px; paddin
   border: 1px solid var(--warn-border); border-radius: 8px; background: var(--warn-bg); color: var(--warn-text);
 }
 .err-next strong { font-size: var(--fs-dialog); }
-.err-next p { margin: 0; font-size: var(--fs-code); }
+.err-next p { margin: 0; font-size: var(--fs-ui); }
 
 /* preferensi */
 .stack { display: flex; flex-direction: column; gap: 10px; }
@@ -579,7 +579,7 @@ table.preview td.num { color: var(--muted); text-align: right; }
 .erd-wrap { overflow: auto; background: var(--surface); border: 1px solid var(--border-soft); border-radius: 10px; }
 .erd { background: var(--surface); }
 .erd-node { fill: var(--erd-fill); stroke: var(--erd-stroke); }
-.erd-title { font: 600 var(--fs-code) "Segoe UI", sans-serif; fill: var(--erd-title); }
+.erd-title { font: 600 var(--fs-ui) "Segoe UI", sans-serif; fill: var(--erd-title); }
 .erd-col { font: var(--fs-section) var(--mono); fill: var(--titlebar-text); }
 .erd-edge { stroke: var(--erd-stroke); stroke-width: 1.4; }
 
@@ -879,7 +879,7 @@ input:disabled, select:disabled, textarea:disabled, button:disabled {
 @media (max-height: 560px) {
   .empty-state { padding: 2px 8px; gap: 2px; }
   .empty-state span { display: none; }
-  .empty-state strong { font-size: var(--fs-code); }
+  .empty-state strong { font-size: var(--fs-ui); }
   .empty-state .empty-action { margin-top: 2px; padding: 3px 10px; }
   .grid.no-result .grid-head { display: none; }
   /* Baris filter kolom dikorbankan di tinggi ini supaya minimal dua baris data

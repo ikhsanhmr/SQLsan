@@ -107,13 +107,13 @@ describe("log pembaruan", () => {
   it("pesan galat pembaruan memetakan sebabnya, bukan teks HTTP mentah", async () => {
     const { explainUpdateFailure } = await import("../features/updater");
     expect(explainUpdateFailure("Download request failed with status: 404 Not Found")).toContain(
-      "tidak ditemukan di server",
+      "was not found on the server",
     );
     expect(explainUpdateFailure("error sending request for url (https://x)")).toContain(
-      "Koneksi ke server pembaruan terputus",
+      "Could not reach the update server",
     );
-    expect(explainUpdateFailure("No space left on device")).toContain("Ruang penyimpanan");
-    expect(explainUpdateFailure("something odd")).toContain("log pembaruan");
+    expect(explainUpdateFailure("No space left on device")).toContain("Not enough disk space");
+    expect(explainUpdateFailure("something odd")).toContain("update log");
     // Teks mentah tidak pernah diteruskan ke jendela.
     for (const raw of ["404 Not Found", "error sending request for url", "No space left on device"]) {
       expect(explainUpdateFailure(raw)).not.toContain(raw);

@@ -318,7 +318,13 @@ export function errorModal(title: string, err: unknown, opts: ErrorModalOptions 
     buttons.find((b) => b.label === "Try again") ??
     buttons.find((b) => b.label === "Open log") ??
     buttons.find((b) => b.label === "Open connection settings");
-  if (accent) accent.primary = true;
+  if (accent) {
+    accent.primary = true;
+    // Tombol utama paling kanan, seperti di dialog lain: satu posisi untuk satu
+    // peran, supaya tangan tidak mencari tempat berbeda tiap dialog.
+    buttons.splice(buttons.indexOf(accent), 1);
+    buttons.push(accent);
+  }
   modal({ title, body, wide: true, buttons });
 }
 

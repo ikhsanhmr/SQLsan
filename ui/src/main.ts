@@ -261,7 +261,7 @@ const designerBtn = tbBtn("table", "Table designer", () => {
   void designerMod().then((m) => m.designTableDialog(state.currentDb, state.currentTable || null, () => refreshTree()));
 });
 const backupBtn = tbBtn("backup", "Backup (SQL dump)", () => void backupMod().then((m) => m.dumpDialog(state.databases)));
-const restoreBtn = tbBtn("restore", "Restore / execute script", () =>
+const restoreBtn = tbBtn("restore", "Run script", () =>
   void backupMod().then((m) => m.restoreDialog(() => refreshTree())),
 );
 const importBtn = tbBtn("import", "Import CSV", () => openImportCsv(state.databases, state.currentDb, state.currentTable));
@@ -716,7 +716,7 @@ function openMenu(name: string) {
   } else if (name === "Database") {
     item("Create table…", () => void designerMod().then((m) => m.designTableDialog(state.currentDb, null, () => refreshTree())));
     item("Backup database…", () => void backupMod().then((m) => m.dumpDialog(state.databases)));
-    item("Restore…", () => void backupMod().then((m) => m.restoreDialog(() => refreshTree())));
+    item("Run script…", () => void backupMod().then((m) => m.restoreDialog(() => refreshTree())));
   } else if (name === "Table") {
     item("Table designer…", () => void designerMod().then((m) => m.designTableDialog(state.currentDb, state.currentTable || null, () => refreshTree())));
     item("Export table…", () => void exportTable(state.currentDb, state.currentTable));

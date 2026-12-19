@@ -33,7 +33,7 @@ describe("skala tipe", () => {
   });
 
   it("setiap token tipe dipakai di aturan lain", () => {
-    for (const token of ["--fs-panel", "--fs-title", "--fs-body", "--fs-code", "--fs-dialog", "--fs-section", "--fs-tree", "--fs-chip", "--fs-group", "--fs-badge"]) {
+    for (const token of ["--fs-panel", "--fs-title", "--fs-body", "--fs-ui", "--fs-dialog", "--fs-section", "--fs-tree", "--fs-chip", "--fs-group", "--fs-badge"]) {
       expect(css).toContain(`${token}:`);
       expect(css).toContain(`var(${token})`);
     }

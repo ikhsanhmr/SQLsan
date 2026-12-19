@@ -25,7 +25,7 @@ export type UpdaterControl = {
 export function explainUpdateFailure(raw: string): string {
   const t = (raw || "").toLowerCase();
   if (t.includes("404") || t.includes("not found")) {
-    return "Berkas pembaruan tidak ditemukan di server. Coba lagi nanti; kalau tetap gagal, unduh pembaruannya dari halaman rilis.";
+    return "The update file was not found on the server. Try again later; if it keeps failing, download the update from the releases page.";
   }
   if (
     t.includes("no space") ||
@@ -33,7 +33,7 @@ export function explainUpdateFailure(raw: string): string {
     t.includes("storage") ||
     t.includes("quota")
   ) {
-    return "Ruang penyimpanan tidak cukup untuk mengunduh pembaruan. Kosongkan sebagian ruang, lalu coba lagi.";
+    return "Not enough disk space to download the update. Free some space, then try again.";
   }
   if (
     t.includes("connect") ||
@@ -44,9 +44,9 @@ export function explainUpdateFailure(raw: string): string {
     t.includes("network") ||
     t.includes("offline")
   ) {
-    return "Koneksi ke server pembaruan terputus. Periksa jaringan, lalu coba lagi.";
+    return "Could not reach the update server. Check your connection, then try again.";
   }
-  return "Pembaruan tidak bisa diambil. Coba lagi; teks aslinya tercatat di log pembaruan.";
+  return "The update could not be fetched. Try again; the raw message is in the update log.";
 }
 
 export function createUpdaterControl(updater: AutoUpdater): UpdaterControl {
@@ -132,9 +132,9 @@ export function createUpdaterControl(updater: AutoUpdater): UpdaterControl {
       case "failed":
         // Satu kalimat untuk pengguna, satu baris mentah di log - bukan dua
         // pesan berbeda untuk kegagalan yang sama.
-        status.textContent = "Pembaruan gagal diambil.";
+        status.textContent = "Update failed.";
         detail.textContent = explainUpdateFailure(snapshot.error ?? "");
-        setActions([{ label: "Coba lagi", onClick: () => void updater.download() }]);
+        setActions([{ label: "Try again", onClick: () => void updater.download() }]);
         return;
       default:
         status.textContent = "Updates are checked automatically after the app starts.";
@@ -165,7 +165,7 @@ export function createUpdaterControl(updater: AutoUpdater): UpdaterControl {
       return;
     }
     if (outcome.reason === "failed") {
-      status.textContent = "Pembaruan gagal dipasang.";
+      status.textContent = "The update could not be installed.";
       detail.textContent = explainUpdateFailure(outcome.message ?? "");
       setActions([{ label: "Check now", onClick: () => void updater.download() }]);
       return;
