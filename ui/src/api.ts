@@ -7,6 +7,9 @@ export type SshConfig = {
   host: string;
   port: number;
   user: string;
+  /// "key" (bawaan) atau "password". Password-nya sendiri disimpan di Credential
+  /// Manager, bukan di berkas koneksi.
+  auth?: "key" | "password";
   private_key_path: string;
   remote_host: string;
   remote_port: number;
@@ -201,6 +204,8 @@ export type BackupJob = {
   include_data: boolean;
   last_run: string | null;
   last_result: string | null;
+  last_success: string | null;
+  keep: number;
   /** False: folder tujuan perlu dipilih ulang lewat dialog sebelum jadwal jalan. */
   folder_approved?: boolean;
 };
@@ -403,6 +408,11 @@ export const api = {
       revoke,
     }),
   applyPrivileges: (sql: string) => call<void>("db_apply_privileges", { sql, confirmed: true }),
+  /// Password SSH disimpan di Credential Manager, terpisah dari password database.
+  saveSshPassword: (id: string, password: string) =>
+    call<void>("app_save_ssh_password", { id, password }),
+  /// Hapus kata sandi SSH tersimpan. Kunci yang tidak ada bukan galat.
+  deleteSshPassword: (id: string) => call<void>("app_delete_ssh_password", { id }),
 
   // klasifikasi guard (satu sumber aturan dengan backend)
   classify: (sql: string) =>

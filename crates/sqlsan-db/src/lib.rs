@@ -5,6 +5,7 @@
 
 pub mod admin;
 pub mod builder;
+pub mod cfg_parity;
 pub mod config;
 pub mod ddl;
 pub mod dump;

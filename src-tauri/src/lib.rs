@@ -47,6 +47,10 @@ pub struct AppState {
     /// Catatan perbaikan yang lahir saat memuat berkas pengaturan (mis. port
     /// yang dijepit). Ditampilkan sekali di UI, bukan hanya di stderr.
     load_notes: std::sync::Mutex<Vec<String>>,
+    /// Job backup yang sedang berjalan. Penjadwal dan tombol "Run now" memakai
+    /// jalur yang sama, jadi tanpa penanda ini job yang lambat bisa dijalankan
+    /// dua kali sekaligus dan dua backup bisa menulis berkas yang sama.
+    running_jobs: schedule::Running,
 }
 
 impl AppState {
@@ -60,6 +64,7 @@ impl AppState {
             startup,
             paths: paths::ApprovedPaths::new(),
             load_notes: std::sync::Mutex::new(Vec::new()),
+            running_jobs: schedule::Running::default(),
         };
         // SEED DAFTAR FOLDER BACKUP DARI JOB TERSIMPAN. Alasan lengkapnya:
         //
@@ -200,7 +205,7 @@ impl AppState {
             .find(|c| c.id == id)
             .ok_or_else(|| format!("Connection {} not found", id))?;
         let pw = credential::get(&cfg.id)?;
-        Ok(Some(Session::connect(&cfg, &pw).await.map_err(err)?))
+        Ok(Some(connect_session(&cfg, &pw).await?))
     }
 }
 
@@ -232,6 +237,24 @@ mod credential {
 
     pub fn delete(id: &str) -> Result<(), String> {
         let entry = keyring::Entry::new(SERVICE, id).map_err(|e| e.to_string())?;
+        let _ = entry.delete_credential();
+        Ok(())
+    }
+
+    /// Password SSH disimpan terpisah dari password database, dengan kunci
+    /// "ssh:<id koneksi>", supaya menghapus salah satu tidak menghapus lainnya.
+    pub fn save_ssh(id: &str, password: &str) -> Result<(), String> {
+        let entry = keyring::Entry::new(SERVICE, &format!("ssh:{id}")).map_err(|e| e.to_string())?;
+        entry.set_password(password).map_err(|e| e.to_string())
+    }
+
+    pub fn get_ssh(id: &str) -> Result<String, String> {
+        let entry = keyring::Entry::new(SERVICE, &format!("ssh:{id}")).map_err(|e| e.to_string())?;
+        entry.get_password().map_err(|e| e.to_string())
+    }
+
+    pub fn delete_ssh(id: &str) -> Result<(), String> {
+        let entry = keyring::Entry::new(SERVICE, &format!("ssh:{id}")).map_err(|e| e.to_string())?;
         let _ = entry.delete_credential();
         Ok(())
     }
@@ -270,6 +293,22 @@ mod credential {
             m.remove(id);
         }
         Ok(())
+    }
+
+    // Varian yang sama untuk password SSH: di luar Windows ia hanya bertahan
+    // selama aplikasi berjalan, sama seperti password database. Kedua varian
+    // `credential` WAJIB punya fungsi yang sama, kalau tidak build non-Windows
+    // (termasuk CI di Linux) gagal dengan "cannot find function get_ssh".
+    pub fn save_ssh(id: &str, password: &str) -> Result<(), String> {
+        save(&format!("ssh:{id}"), password)
+    }
+
+    pub fn get_ssh(id: &str) -> Result<String, String> {
+        get(&format!("ssh:{id}"))
+    }
+
+    pub fn delete_ssh(id: &str) -> Result<(), String> {
+        delete(&format!("ssh:{id}"))
     }
 }
 
@@ -340,6 +379,8 @@ pub struct JobDto {
     include_data: bool,
     last_run: Option<String>,
     last_result: Option<String>,
+    last_success: Option<String>,
+    keep: u32,
     /// False berarti folder tujuan perlu dipilih ulang lewat dialog.
     folder_approved: bool,
 }
@@ -358,6 +399,8 @@ impl From<schedule::BackupJob> for JobDto {
             include_data: j.include_data,
             last_run: j.last_run.map(|d| d.to_rfc3339()),
             last_result: j.last_result,
+            last_success: j.last_success.map(|d| d.to_rfc3339()),
+            keep: j.keep,
             folder_approved: j.folder_approved,
         }
     }
@@ -372,6 +415,10 @@ pub struct JobInput {
     database: String,
     output_dir: String,
     every_minutes: u32,
+    /// Job lama yang disimpan sebelum retensi ada tidak punya kolom ini; nilai
+    /// bawaannya 7, sama seperti job baru.
+    #[serde(default = "sqlsan_db::schedule::keep_bawaan")]
+    keep: u32,
     enabled: bool,
     include_data: bool,
 }
@@ -394,6 +441,8 @@ impl JobInput {
             include_data: self.include_data,
             last_run: None,
             last_result: None,
+            last_success: None,
+            keep: self.keep,
             folder_approved: false,
         }
     }
@@ -463,9 +512,46 @@ async fn app_test_connection(
     password: Option<String>,
 ) -> CmdResult<sqlsan_db::session::ServerInfo> {
     let pw = password_for(&cfg.id, password)?;
-    let session = Session::connect(&cfg, &pw).await.map_err(err)?;
+    let session = connect_session(&cfg, &pw).await?;
     session.ping().await.map_err(err)?;
     Ok(session.info().clone())
+}
+
+#[tauri::command]
+/// Sambung ke server, menyertakan password SSH bila konfigurasinya memakai itu.
+/// Program askpass adalah biner aplikasi ini sendiri (mode --ssh-askpass), jadi
+/// tidak ada skrip sementara dan tidak ada kata sandi yang menyentuh disk.
+async fn connect_session(cfg: &sqlsan_db::config::ConnectionConfig, pw: &str) -> Result<Session, String> {
+    let pakai_password_ssh = cfg
+        .ssh
+        .as_ref()
+        .map(|s| s.auth == sqlsan_db::config::SshAuth::Password)
+        .unwrap_or(false);
+    let ssh_pw = if pakai_password_ssh {
+        credential::get_ssh(&cfg.id).ok()
+    } else {
+        None
+    };
+    let askpass = std::env::current_exe().ok();
+    Session::connect_with_ssh_password(cfg, pw, ssh_pw, askpass)
+        .await
+        .map_err(err)
+}
+
+#[tauri::command]
+async fn app_save_ssh_password(id: String, password: String) -> CmdResult<()> {
+    credential::save_ssh(&id, &password)
+}
+
+/// Hapus kata sandi SSH yang tersimpan untuk satu koneksi.
+///
+/// Menyimpan rahasia tanpa jalan menghapusnya adalah cacat: pengguna yang
+/// berpindah dari kata sandi ke kunci privat harus bisa membersihkan yang lama.
+/// Menghapus kunci yang tidak ada bukan galat - hasilnya sama saja, tidak ada
+/// kata sandi tersimpan.
+#[tauri::command]
+async fn app_delete_ssh_password(id: String) -> CmdResult<()> {
+    credential::delete_ssh(&id)
 }
 
 #[tauri::command]
@@ -476,7 +562,7 @@ async fn app_connect(state: State<'_, Arc<AppState>>, id: String) -> CmdResult<C
         .find(|c| c.id == id)
         .ok_or_else(|| format!("Connection {} not found", id))?;
     let pw = credential::get(&cfg.id)?;
-    let session = Session::connect(&cfg, &pw).await.map_err(err)?;
+    let session = connect_session(&cfg, &pw).await?;
     let databases = introspect::list_databases(&session).await.map_err(err)?;
     let info = session.info().clone();
     let mut guard = state.session.lock().await;
@@ -550,7 +636,7 @@ async fn app_startup_connect(state: State<'_, Arc<AppState>>) -> CmdResult<Conne
     let mut cfg = ConnectionConfig::new("Command line", &args.host, args.port, &args.user);
     cfg.id = "cli".to_string();
     cfg.default_database = args.database.clone().unwrap_or_default();
-    let session = Session::connect(&cfg, &pw.password).await.map_err(err)?;
+    let session = connect_session(&cfg, &pw.password).await?;
     let databases = introspect::list_databases(&session).await.map_err(err)?;
     let info = session.info().clone();
     {
@@ -1388,7 +1474,11 @@ async fn app_list_backup_jobs(state: State<'_, Arc<AppState>>) -> CmdResult<Vec<
 async fn app_save_backup_job(state: State<'_, Arc<AppState>>, job: JobInput) -> CmdResult<()> {
     let path = state.jobs_path();
     let mut store = schedule::JobStore::load(&path).map_err(err)?;
+    // Angka "simpan berapa berkas" diperiksa sebelum apa pun disimpan: 0 berarti
+    // pengguna akan kehilangan semua backup lamanya, jadi ditolak dengan pesan.
+    let keep = job.keep;
     let mut new_job = job.into_job();
+    new_job.keep = schedule::validate_keep(keep).map_err(err)?;
     // WAJIB: folder tujuan harus berasal dari dialog. Tanpa ini webview bisa
     // menyimpan job yang menulis dump ke folder mana pun. Pesannya menyebut nama
     // job supaya pengguna tahu job mana yang perlu diperbaiki.
@@ -1399,6 +1489,24 @@ async fn app_save_backup_job(state: State<'_, Arc<AppState>>, job: JobInput) -> 
     if let Some(old) = store.jobs.iter().find(|j| j.id == new_job.id) {
         new_job.last_run = old.last_run;
         new_job.last_result = old.last_result.clone();
+        // Waktu berhasil ikut dipertahankan: menyunting nama atau folder tidak
+        // boleh membuat riwayat "terakhir berhasil" tampak kosong.
+        new_job.last_success = old.last_success;
+        // Folder tujuan berubah: berkas di folder LAMA tidak dihapus dan tidak
+        // dipangkas. Berkas itu adalah cadangan database pengguna, dan SQLsan
+        // tidak boleh memutuskan sendiri bahwa salinan lama tidak berharga
+        // (folder lama bisa jadi satu-satunya salinan, mis. setelah pindah ke
+        // drive eksternal). Pengguna diberi tahu lewat catatan pemuatan, bukan
+        // dibiarkan menebak.
+        if schedule::folder_berubah(Some(&old.output_dir), &new_job.output_dir) {
+            let pesan = format!(
+                "Backup job \"{}\" now saves to {}. Files in the old folder {} were NOT deleted; they are still there and will not be pruned by this job.",
+                new_job.name, new_job.output_dir, old.output_dir
+            );
+            if let Ok(mut notes) = state.load_notes.lock() {
+                notes.push(pesan);
+            }
+        }
     }
     store.upsert(new_job);
     store.save(&path).map_err(err)
@@ -1412,7 +1520,27 @@ async fn app_delete_backup_job(state: State<'_, Arc<AppState>>, id: String) -> C
     store.save(&path).map_err(err)
 }
 
+/// Melepas penanda "job sedang berjalan" pada setiap jalur keluar, termasuk
+/// saat fungsi kembali lebih awal karena galat.
+struct JobRunGuard<'a> {
+    running: &'a schedule::Running,
+    id: String,
+}
+
+impl Drop for JobRunGuard<'_> {
+    fn drop(&mut self) {
+        self.running.end(&self.id);
+    }
+}
+
 async fn run_job(state: &AppState, id: &str) -> CmdResult<String> {
+    if !state.running_jobs.begin(id) {
+        return Err(format!("backup job {id} is already running"));
+    }
+    let _guard = JobRunGuard {
+        running: &state.running_jobs,
+        id: id.to_string(),
+    };
     let path = state.jobs_path();
     let mut store = schedule::JobStore::load(&path).map_err(err)?;
     let job = store
@@ -1434,6 +1562,26 @@ async fn run_job(state: &AppState, id: &str) -> CmdResult<String> {
     if let Some(j) = store.jobs.iter_mut().find(|j| j.id == id) {
         schedule::record_run(j, chrono::Utc::now(), &status);
     }
+    // Pemangkasan HANYA sesudah backup berhasil: kalau backup baru gagal, berkas
+    // lama adalah satu-satunya salinan yang dimiliki pengguna.
+    if outcome.is_ok() {
+        match schedule::prune_dir(
+            std::path::Path::new(&job.output_dir),
+            &job.name,
+            job.keep,
+        ) {
+            Ok(hapus) if !hapus.is_empty() => eprintln!(
+                "sqlsan: pruned {} old backup file(s) for job \"{}\"",
+                hapus.len(),
+                job.name
+            ),
+            Ok(_) => {}
+            Err(e) => eprintln!(
+                "sqlsan: could not prune old backups for job \"{}\": {}",
+                job.name, e
+            ),
+        }
+    }
     store.save(&path).map_err(err)?;
     outcome
 }
@@ -1447,9 +1595,7 @@ async fn perform_backup(job: &schedule::BackupJob, state: &AppState) -> Result<S
         .find(|c| c.id == job.connection_id)
         .ok_or_else(|| "the connection for this schedule is missing".to_string())?;
     let pw = credential::get(&cfg.id).map_err(|e| e.to_string())?;
-    let session = Session::connect(&cfg, &pw)
-        .await
-        .map_err(|e| e.to_string())?;
+    let session = connect_session(&cfg, &pw).await?;
     // Folder tujuan diperiksa lagi DI SINI, bukan hanya saat job disimpan: berkas
     // jobs.json bisa berubah di luar aplikasi (disunting tangan, disalin dari mesin
     // lain), dan pemeriksaan saat simpan saja tidak menutup jalur itu. Daftar yang
@@ -1993,6 +2139,16 @@ pub fn run(startup: Option<cli::StartupArgs>) {
                         Ok(s) => s,
                         Err(_) => continue,
                     };
+                    // Pekerjaan database lain (restore, dump, impor, kueri tab)
+                    // membuat putaran ini DILEWATI, bukan diantrekan: backup di
+                    // tengah restore menyalin data yang sedang berubah.
+                    let sibuk = {
+                        let sesi = scheduler_state.session.lock().await;
+                        sesi.as_ref().map(|s| s.is_busy()).unwrap_or(false)
+                    };
+                    if sibuk {
+                        continue;
+                    }
                     for job in schedule::due_jobs(&store.jobs, chrono::Utc::now()) {
                         // Job yang foldernya belum disetujui di sesi ini tidak
                         // dijalankan; pengguna melihat tandanya di daftar job.
@@ -2005,9 +2161,18 @@ pub fn run(startup: Option<cli::StartupArgs>) {
                             );
                             continue;
                         }
-                        if let Err(e) = run_job(&scheduler_state, &job.id).await {
-                            eprintln!("sqlsan: backup job \"{}\" failed: {}", job.name, e);
-                        }
+                        // Job dijalankan sebagai tugas terpisah: satu backup
+                        // besar tidak boleh menahan tick berikutnya, dan job lain
+                        // yang sudah jatuh tempo tidak ikut menunggu. Penjaga
+                        // `running_jobs` di run_job mencegah salinan ganda kalau
+                        // job yang sama masih berjalan saat tick berikutnya tiba.
+                        let st = scheduler_state.clone();
+                        let nama = job.name.clone();
+                        tauri::async_runtime::spawn(async move {
+                            if let Err(e) = run_job(&st, &job.id).await {
+                                eprintln!("sqlsan: backup job \"{nama}\" failed: {}", e);
+                            }
+                        });
                     }
                 }
             });
@@ -2020,6 +2185,8 @@ pub fn run(startup: Option<cli::StartupArgs>) {
             app_delete_connection,
             app_test_connection,
             app_connect,
+            app_save_ssh_password,
+            app_delete_ssh_password,
             app_disconnect,
             app_session_info,
             app_info,
