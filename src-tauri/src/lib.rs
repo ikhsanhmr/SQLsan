@@ -200,7 +200,7 @@ impl AppState {
             .find(|c| c.id == id)
             .ok_or_else(|| format!("Connection {} not found", id))?;
         let pw = credential::get(&cfg.id)?;
-        Ok(Some(Session::connect(&cfg, &pw).await.map_err(err)?))
+        Ok(Some(connect_session(&cfg, &pw).await?))
     }
 }
 
@@ -232,6 +232,24 @@ mod credential {
 
     pub fn delete(id: &str) -> Result<(), String> {
         let entry = keyring::Entry::new(SERVICE, id).map_err(|e| e.to_string())?;
+        let _ = entry.delete_credential();
+        Ok(())
+    }
+
+    /// Password SSH disimpan terpisah dari password database, dengan kunci
+    /// "ssh:<id koneksi>", supaya menghapus salah satu tidak menghapus lainnya.
+    pub fn save_ssh(id: &str, password: &str) -> Result<(), String> {
+        let entry = keyring::Entry::new(SERVICE, &format!("ssh:{id}")).map_err(|e| e.to_string())?;
+        entry.set_password(password).map_err(|e| e.to_string())
+    }
+
+    pub fn get_ssh(id: &str) -> Result<String, String> {
+        let entry = keyring::Entry::new(SERVICE, &format!("ssh:{id}")).map_err(|e| e.to_string())?;
+        entry.get_password().map_err(|e| e.to_string())
+    }
+
+    pub fn delete_ssh(id: &str) -> Result<(), String> {
+        let entry = keyring::Entry::new(SERVICE, &format!("ssh:{id}")).map_err(|e| e.to_string())?;
         let _ = entry.delete_credential();
         Ok(())
     }
@@ -463,9 +481,35 @@ async fn app_test_connection(
     password: Option<String>,
 ) -> CmdResult<sqlsan_db::session::ServerInfo> {
     let pw = password_for(&cfg.id, password)?;
-    let session = Session::connect(&cfg, &pw).await.map_err(err)?;
+    let session = connect_session(&cfg, &pw).await?;
     session.ping().await.map_err(err)?;
     Ok(session.info().clone())
+}
+
+#[tauri::command]
+/// Sambung ke server, menyertakan password SSH bila konfigurasinya memakai itu.
+/// Program askpass adalah biner aplikasi ini sendiri (mode --ssh-askpass), jadi
+/// tidak ada skrip sementara dan tidak ada kata sandi yang menyentuh disk.
+async fn connect_session(cfg: &sqlsan_db::config::ConnectionConfig, pw: &str) -> Result<Session, String> {
+    let pakai_password_ssh = cfg
+        .ssh
+        .as_ref()
+        .map(|s| s.auth == sqlsan_db::config::SshAuth::Password)
+        .unwrap_or(false);
+    let ssh_pw = if pakai_password_ssh {
+        credential::get_ssh(&cfg.id).ok()
+    } else {
+        None
+    };
+    let askpass = std::env::current_exe().ok();
+    Session::connect_with_ssh_password(cfg, pw, ssh_pw, askpass)
+        .await
+        .map_err(err)
+}
+
+#[tauri::command]
+async fn app_save_ssh_password(id: String, password: String) -> CmdResult<()> {
+    credential::save_ssh(&id, &password)
 }
 
 #[tauri::command]
@@ -476,7 +520,7 @@ async fn app_connect(state: State<'_, Arc<AppState>>, id: String) -> CmdResult<C
         .find(|c| c.id == id)
         .ok_or_else(|| format!("Connection {} not found", id))?;
     let pw = credential::get(&cfg.id)?;
-    let session = Session::connect(&cfg, &pw).await.map_err(err)?;
+    let session = connect_session(&cfg, &pw).await?;
     let databases = introspect::list_databases(&session).await.map_err(err)?;
     let info = session.info().clone();
     let mut guard = state.session.lock().await;
@@ -550,7 +594,7 @@ async fn app_startup_connect(state: State<'_, Arc<AppState>>) -> CmdResult<Conne
     let mut cfg = ConnectionConfig::new("Command line", &args.host, args.port, &args.user);
     cfg.id = "cli".to_string();
     cfg.default_database = args.database.clone().unwrap_or_default();
-    let session = Session::connect(&cfg, &pw.password).await.map_err(err)?;
+    let session = connect_session(&cfg, &pw.password).await?;
     let databases = introspect::list_databases(&session).await.map_err(err)?;
     let info = session.info().clone();
     {
@@ -1447,9 +1491,7 @@ async fn perform_backup(job: &schedule::BackupJob, state: &AppState) -> Result<S
         .find(|c| c.id == job.connection_id)
         .ok_or_else(|| "the connection for this schedule is missing".to_string())?;
     let pw = credential::get(&cfg.id).map_err(|e| e.to_string())?;
-    let session = Session::connect(&cfg, &pw)
-        .await
-        .map_err(|e| e.to_string())?;
+    let session = connect_session(&cfg, &pw).await?;
     // Folder tujuan diperiksa lagi DI SINI, bukan hanya saat job disimpan: berkas
     // jobs.json bisa berubah di luar aplikasi (disunting tangan, disalin dari mesin
     // lain), dan pemeriksaan saat simpan saja tidak menutup jalur itu. Daftar yang
@@ -2020,6 +2062,7 @@ pub fn run(startup: Option<cli::StartupArgs>) {
             app_delete_connection,
             app_test_connection,
             app_connect,
+            app_save_ssh_password,
             app_disconnect,
             app_session_info,
             app_info,
