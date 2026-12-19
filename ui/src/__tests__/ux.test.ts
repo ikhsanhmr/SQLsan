@@ -212,6 +212,7 @@ describe("klasifikasi galat", () => {
     expect(info.message).toBe("Data too long for column 'name' at row 1");
   });
 
+
   it("login caching_sha2 yang gagal menyebut dua jalan keluar dan membuka pengaturan koneksi", () => {
     const info = explainError(
       new Error(
@@ -224,6 +225,20 @@ describe("klasifikasi galat", () => {
     expect(info.suggestion).toContain("Turn on SSL");
     expect(info.suggestion).toContain("mysql_native_password");
     expect(info.suggestion).not.toContain("mysql-rsa");
+  });
+
+  it("galat TLS/rustls menawarkan sambung ulang dan membuka pengaturan koneksi", () => {
+    // Pesan asli rustls memuat URL dokumentasi dan istilah protokol.
+    const mentah =
+      "TLS failed: invalid peer certificate: UnknownIssuer: https://docs.rs/rustls/latest/rustls/manual/_03_howto/index.html";
+    const info = explainError(new Error(mentah));
+    // Tombol Reconnect muncul hanya untuk galat koneksi; ini salah satunya.
+    expect(isConnectionLost(new Error(mentah))).toBe(true);
+    expect(info.settings).toBe(true);
+    expect(info.suggestion).toContain("SSL");
+    expect(info.suggestion.toLowerCase()).toContain("reconnect");
+    // URL dokumentasi tidak pernah ikut ke layar.
+    expect(info.message).not.toContain("http");
   });
 
   it("hanya galat koneksi yang memunculkan tombol pengaturan koneksi", () => {
