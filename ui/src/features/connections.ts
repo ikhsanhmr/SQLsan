@@ -51,7 +51,9 @@ export function validationIssues(cfg: ConnectionConfig): string[] {
     if (!cfg.ssh.host.trim()) out.push("SSH host is required when the SSH tunnel is enabled.");
     if (!portOk(cfg.ssh.port)) out.push("SSH port must be between 1 and 65535.");
     if (!cfg.ssh.user.trim()) out.push("SSH user is required.");
-    if (!cfg.ssh.private_key_path.trim()) out.push("SSH private key path is required.");
+    if (cfg.ssh.auth !== "password" && !cfg.ssh.private_key_path.trim()) {
+      out.push("SSH private key path is required.");
+    }
     if (!cfg.ssh.remote_host.trim()) out.push("Database host as seen from SSH is required.");
     if (!portOk(cfg.ssh.remote_port)) out.push("Database port as seen from SSH must be between 1 and 65535.");
   }
@@ -120,24 +122,48 @@ export function connectionDialog(
   const sshPortF = field("Port SSH", input(String(cfg.ssh?.port ?? 22), "number", "SSH port"));
   const sshUserF = field("User SSH", input(cfg.ssh?.user ?? "", "text", "SSH user"));
   const sshKeyF = field("Private key (path)", input(cfg.ssh?.private_key_path ?? "", "text", "SSH private key path"));
+  const sshAuth = el("select", { "aria-label": "SSH authentication" }) as HTMLSelectElement;
+  sshAuth.append(
+    el("option", { value: "key", text: "Private key" }) as HTMLOptionElement,
+    el("option", { value: "password", text: "Password (stored in Windows Credential Manager)" }) as HTMLOptionElement,
+  );
+  sshAuth.value = cfg.ssh?.auth === "password" ? "password" : "key";
+  // field() khusus input; untuk select, labelnya disusun langsung.
+  const sshAuthError = el("span", { class: "field-error" });
+  sshAuthError.style.display = "none";
+  const sshAuthF = {
+    wrap: el("label", { class: "field" }, [el("span", { text: "Authentication" }), sshAuth, sshAuthError]),
+    input: sshAuth,
+    error: sshAuthError,
+  };
+  // Password SSH tidak pernah dibaca kembali dari penyimpanan: kolomnya kosong,
+  // dan hanya dikirim kalau pengguna mengetik sesuatu.
+  const sshPassword = input("", "password", "SSH password");
+  const sshPasswordF = field("SSH password", sshPassword);
   const sshRemoteHostF = field("Database host as seen from SSH", input(cfg.ssh?.remote_host ?? "127.0.0.1", "text", "Database host via SSH"));
   const sshRemotePortF = field("Database port as seen from SSH", input(String(cfg.ssh?.remote_port ?? 3306), "number", "Database port via SSH"));
   const sshBox = el("fieldset", { class: "sub" }, [
-    el("legend", { text: "SSH tunnel (private key)" }),
+    el("legend", { text: "SSH tunnel" }),
     sshHostF.wrap,
     sshPortF.wrap,
     sshUserF.wrap,
+    sshAuthF.wrap,
     sshKeyF.wrap,
+    sshPasswordF.wrap,
     sshRemoteHostF.wrap,
     sshRemotePortF.wrap,
     el("p", {
       class: "hint",
-      text: "Uses the built-in Windows ssh client. Private key only; SSH passwords are not supported. Not yet tested against a real SSH server.",
+      text: "Uses the built-in Windows ssh client. A password is stored in the OS credential store, never in the connection file. The first connection trusts the server's host key and shows its SHA256 fingerprint; a changed key is refused.",
     }),
   ]);
   const syncSsh = () => {
     sshBox.style.display = sshEnable.checked ? "flex" : "none";
+    const pakaiPassword = sshAuth.value === "password";
+    sshKeyF.wrap.style.display = pakaiPassword ? "none" : "";
+    sshPasswordF.wrap.style.display = pakaiPassword ? "" : "none";
   };
+  sshAuth.onchange = syncSsh;
   sshEnable.onchange = syncSsh;
   syncSsh();
 
@@ -170,6 +196,7 @@ export function connectionDialog(
           host: sshHostF.input.value.trim(),
           port: Number(sshPortF.input.value) || 22,
           user: sshUserF.input.value.trim(),
+          auth: sshAuth.value === "password" ? "password" : "key",
           private_key_path: sshKeyF.input.value.trim(),
           remote_host: sshRemoteHostF.input.value.trim() || "127.0.0.1",
           remote_port: Number(sshRemotePortF.input.value) || 3306,
@@ -251,6 +278,11 @@ export function connectionDialog(
             // padahal sesi sudah ditutup; kalau gagal, kembalikan UI ke keadaan
             // belum tersambung dan beri tahu pengguna.
             const id = await api.saveConnection(collect(), password.value || null);
+            // Password SSH disimpan terpisah (kunci "ssh:<id>"), dan hanya kalau
+            // pengguna mengetiknya; mengosongkan kolom tidak menghapus yang lama.
+            if (sshEnable.checked && sshAuth.value === "password" && sshPassword.value) {
+              await api.saveSshPassword(id, sshPassword.value);
+            }
             // N23: daftar koneksi harus sudah diperbarui sebelum connect() membaca
             // read_only dari daftar itu; kalau tidak, setelan lama yang terbaca.
             await onSaved();
