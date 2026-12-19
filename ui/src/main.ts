@@ -68,6 +68,10 @@ type State = {
   connected: boolean;
 };
 
+/// Batas jendela, satu angka dengan tauri.conf.json (minWidth/minHeight).
+const MIN_WINDOW_WIDTH = 900;
+const MIN_WINDOW_HEIGHT = 620;
+
 const state: State = {
   connections: [],
   databases: [],
@@ -307,7 +311,9 @@ function setConnecting(active: boolean) {
   connecting = active;
   runBtn.disabled = active || queryRunning;
   stopBtn.disabled = active || !queryRunning;
-  exportBtn.disabled = active;
+  // Saat menyambung Export mati; ia hanya hidup lagi kalau kueri menghasilkan
+  // baris (dinyalakan di jalur hasil kueri), bukan oleh sambungan.
+  if (active) exportBtn.disabled = true;
 }
 
 /// Keadaan 1 katalog: tanpa koneksi tidak ada yang bisa dijalankan, dibatalkan,
@@ -360,6 +366,9 @@ const restoreBtn = tbBtn("restore", "Run SQL file…", () =>
 );
 const importBtn = tbBtn("import", "Import CSV", () => openImportCsv(state.databases, state.currentDb, state.currentTable));
 const exportBtn = tbBtn("export", "Export the current result", () => exportCurrent(), "Export");
+// Export butuh hasil, bukan hanya sambungan: sampai ada baris, tombolnya mati.
+// Tanpa ini ia hidup sejak aplikasi dibuka dan menghasilkan berkas kosong.
+exportBtn.disabled = true;
 const usersBtn = tbBtn("user", "Users & privileges", () => void adminMod().then((m) => m.usersDialog()));
 const processBtn = tbBtn("process", "Process list", () => void adminMod().then((m) => m.processListDialog()));
 const variablesBtn = tbBtn("variable", "Server variables", () => void adminMod().then((m) => m.variablesDialog()));
@@ -2047,8 +2056,11 @@ async function restoreWindowSize(layout: Layout) {
     // ini jendela terbuka melewati tepi layar dan tombolnya tidak terjangkau.
     const availW = window.screen?.availWidth ?? 1280;
     const availH = window.screen?.availHeight ?? 800;
-    const width = Math.max(900, Math.min(layout.window.width, availW - 40));
-    const height = Math.max(560, Math.min(layout.window.height, availH - 60));
+    // Angka yang sama dengan tauri.conf.json: satu batas, bukan dua. Sebelumnya
+    // di sini 560 sedangkan jendela menetapkan 620, jadi ukuran yang diminta
+    // bisa berada di rentang yang belum pernah diukur.
+    const width = Math.max(MIN_WINDOW_WIDTH, Math.min(layout.window.width, availW - 40));
+    const height = Math.max(MIN_WINDOW_HEIGHT, Math.min(layout.window.height, availH - 60));
     await getCurrentWindow().setSize(new LogicalSize(width, height));
   } catch {
     /* tanpa izin jendela: biarkan ukuran apa adanya */

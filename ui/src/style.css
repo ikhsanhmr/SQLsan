@@ -746,7 +746,10 @@ table.preview td.num { color: var(--muted); text-align: right; }
   /* Sorotan kursor tema gelap: #2b313b hanya berselisih 0,015 luminans dari
      baris genap, terlalu halus. #3d4552 memberi selisih sekitar 0,05 dan teks
      sel di atasnya tetap 7,6:1. */
-  --grid-hover: #414a58;
+  /* Hover tidak boleh terlihat seperti terpilih: #414A58 sebelumnya hanya 1,03:1
+     terhadap isian terpilih. Nilai ini 1,41:1 terhadap baris dan 1,31:1 terhadap
+     isian terpilih, dengan teks baris tetap 9,49:1. */
+  --grid-hover: #333a47;
   --pop-head: #c7d2fe;
   --pop-border: #3a4150;
   --code-bg: #191c20;
