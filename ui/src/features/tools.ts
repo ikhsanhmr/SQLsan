@@ -255,7 +255,9 @@ export async function erdDialog(db: string) {
     const legend = el("div", { class: "erd-legend" }, [
       el("span", { class: "erd-legend-item" }, [
         el("span", { class: "erd-legend-line" }),
-        el("span", { text: "relation (column on the left table → column it references)" }),
+        // Tidak menyebut posisi tabel: pada rute belok tabel sumber bisa berada
+        // di kanan atau di bawah tabel tujuan.
+        el("span", { text: "relation (column in the source table → column it references)" }),
       ]),
       el("span", { class: "erd-legend-item" }, [
         el("span", { class: "erd-legend-arrow", text: "→" }),

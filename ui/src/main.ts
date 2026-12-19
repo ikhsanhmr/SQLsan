@@ -48,6 +48,7 @@ import { cellText, needsConfirmation } from "./lib";
 import { largeExportMessage, nullBoxState, planColumns, shouldWarnLargeExport, type ColumnPlan } from "./rowplan";
 import { planStartup } from "./startup";
 import { truncationInfo } from "./truncation";
+import { charsetWarning } from "./server-charset";
 import { applyReadOnlyCombo, editAllowedFromCombo } from "./readonly-combo";
 import { applyDatabaseSelection } from "./db-combo";
 
@@ -1034,14 +1035,27 @@ function clearConnectionView(keepRows = false) {
 
 /// Terapkan hasil sambungan ke seluruh tampilan. Dipakai `connect()` dan jalur
 /// koneksi dari argumen baris perintah.
+/** Peringatan charset terakhir yang sudah ditampilkan, supaya tidak berulang. */
+let lastCharsetNote = "";
+
 function applyConnected(
-  res: { server: { version: string; flavor?: "my_sql" | "maria_db" }; databases: DatabaseInfo[] },
+  res: {
+    server: { version: string; flavor?: "my_sql" | "maria_db"; charset?: string };
+    databases: DatabaseInfo[];
+  },
   id: string,
   cfg: ConnectionConfig | null,
   preferredDb = "",
 ) {
   state.databases = res.databases;
   state.server = res.server.version;
+  // Charset bawaan server bukan utf8mb4: peringatkan sekali per sambungan,
+  // karena tabel buatan skrip pengguna akan mewarisi charset itu.
+  const charsetNote = charsetWarning(res.server.charset);
+  if (charsetNote && charsetNote !== lastCharsetNote) {
+    lastCharsetNote = charsetNote;
+    toast(charsetNote, "err");
+  }
   state.readOnly = cfg?.read_only ?? false;
   state.editAllowed = true;
   state.connectionId = id;

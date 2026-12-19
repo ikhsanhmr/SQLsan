@@ -165,6 +165,11 @@ textarea:focus-visible,
   outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
+/* Dialog yang difokuskan saat dibuka (mis. diagram) hanya memakai cincin kalau
+   fokusnya datang dari papan ketik. Tanpa ini bingkai biru tebal mengelilingi
+   seluruh dialog dan menjadi hal pertama yang menarik mata. */
+.modal:focus { outline: none; }
+.modal:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
 html, body { height: 100%; }
 body {
   margin: 0;
