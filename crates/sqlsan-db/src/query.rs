@@ -821,6 +821,7 @@ mod tests {
         );
     }
 
+    #[test]
     fn label_tipe_hasil_ekspresi_dinetralkan() {
         // P3-14: COUNT(*) = BIGINT di MySQL 8 dan INT di MariaDB; keduanya
         // dilaporkan sebagai "number" supaya pengguna tidak mengira hasilnya beda.
