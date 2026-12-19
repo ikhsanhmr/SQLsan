@@ -54,21 +54,6 @@ pub struct RestoreStats {
     pub elapsed_ms: u64,
 }
 
-/// Apakah teks ini tanggal nol, mis. "0000-00-00" atau "0000-00-00 00:00:00"?
-///
-/// Dipakai untuk melaporkan baris yang tidak portabel: MariaDB menyimpannya,
-/// MySQL 8 menolaknya saat restore.
-pub fn is_zero_date(v: &str) -> bool {
-    let v = v.trim();
-    if !v.starts_with("0000-00-00") {
-        return false;
-    }
-    match v[10..].chars().next() {
-        None => true,
-        Some(c) => c == ' ' || c == 'T',
-    }
-}
-
 const OBJ_BEGIN: &str = "-- SQLSAN-OBJECT-BEGIN";
 const OBJ_END: &str = "-- SQLSAN-OBJECT-END";
 
@@ -156,7 +141,10 @@ pub async fn dump<W: Write>(
             let batch_size = opts.row_batch.max(1);
             let mut io_err: Option<std::io::Error> = None;
             let rows = crate::query::run_stream(session, &sql, |_c, row| {
-                if row.iter().any(|cell| is_zero_date(&cell.to_display())) {
+                if row
+                    .iter()
+                    .any(|cell| crate::value::is_zero_date(&cell.to_display()))
+                {
                     stats.zero_date_rows += 1;
                 }
                 let vals = row
@@ -867,19 +855,6 @@ mod tests {
     fn csv_parser_skips_blank_lines() {
         let rows = parse_csv("a,b\n\n1,2\n\n");
         assert_eq!(rows.len(), 2);
-    }
-
-    #[test]
-    fn tanggal_nol_dikenali_dari_bentuknya() {
-        assert!(is_zero_date("0000-00-00"));
-        assert!(is_zero_date("0000-00-00 00:00:00"));
-        assert!(is_zero_date(" 0000-00-00 "));
-        // Bukan tanggal nol: tanggal biasa, teks yang kebetulan berawalan sama,
-        // dan angka nol biasa.
-        assert!(!is_zero_date("2026-01-01"));
-        assert!(!is_zero_date("0000-00-000"));
-        assert!(!is_zero_date("0"));
-        assert!(!is_zero_date(""));
     }
 
     #[test]
