@@ -136,9 +136,11 @@ body {
   font: var(--fs-125)/1.4 "Segoe UI", Tahoma, sans-serif;
   color: var(--text);
   background: var(--chrome);
-  overflow: hidden;
+  /* Halaman boleh menggulir tegak: pada zoom besar atau jendela pendek, tinggi
+     minimum panel lebih penting daripada memaksa semuanya muat. */
+  overflow: auto;
 }
-#app { display: flex; flex-direction: column; height: 100vh; }
+#app { display: flex; flex-direction: column; min-height: 100vh; }
 
 /* judul + menu + alat */
 .titlebar {
@@ -210,15 +212,17 @@ body {
 .ico { width: 13px; height: 13px; display: inline-block; flex: 0 0 13px; }
 
 /* isi: kiri pohon, kanan editor+hasil */
-.body { flex: 1; display: flex; min-height: 0; }
+.body { flex: 1; display: flex; min-height: 420px; }
 .main { flex: 1; display: flex; flex-direction: column; min-width: 0; background: var(--chrome); }
-.split { display: flex; flex-direction: column; flex: 1; min-height: 0; gap: var(--sp-3); padding: var(--sp-3); }
+.split { display: flex; flex-direction: column; flex: 1; min-height: 360px; gap: var(--sp-3); padding: var(--sp-3); }
 .pane {
   display: flex; flex-direction: column; min-height: 0; position: relative;
   background: var(--surface); border: 1px solid var(--border-soft); border-radius: 10px; overflow: hidden;
 }
-.pane-top { flex: 0 0 auto; overflow: hidden; }
-.pane-bottom { height: 46%; flex: 0 0 auto; }
+/* Tinggi minimum nyata: tanpa ini flex mengecilkan panel sampai 0 px pada zoom
+   besar, dan tab hasil serta kepala tabel menjadi tak terjangkau. */
+.pane-top { flex: 1 1 auto; overflow: hidden; min-height: 120px; }
+.pane-bottom { height: 46%; flex: 0 0 auto; min-height: 220px; }
 .splitter {
   height: 6px; background: transparent; cursor: row-resize; flex: 0 0 auto; border-radius: 3px;
 }
@@ -438,7 +442,7 @@ body {
   flex: 0 0 auto; white-space: nowrap;
 }
 .pager button:hover:not(:disabled) { background: var(--accent-soft); color: var(--accent); }
-.pager button:disabled { opacity: .45; cursor: not-allowed; }
+.pager button:disabled { opacity: .5; cursor: not-allowed; }
 .pager .load-more { border-color: var(--accent-line); color: var(--accent); font-weight: 600; background: var(--accent-soft); }
 .pager input[type="search"] {
   height: 24px; border: 1px solid var(--border); border-radius: 6px;
@@ -476,7 +480,7 @@ button { font: inherit; }
   border-radius: 8px; padding: 5px 14px; min-width: 74px;
 }
 .modal button:hover:not(:disabled), .form button:hover:not(:disabled) { background: var(--surface-sunken); }
-.modal button:disabled, .form button:disabled { opacity: .55; cursor: not-allowed; }
+.modal button:disabled, .form button:disabled { opacity: .5; cursor: not-allowed; }
 .modal button.primary { border-color: var(--primary-border); background: var(--primary-bg); color: var(--primary-text); font-weight: 650; }
 /* Tombol sekunder di kaki dialog: lebih tenang dari tombol utama. */
 .modal-foot button:not(.primary) { color: var(--muted); }
@@ -545,8 +549,10 @@ fieldset.sub { border: 1px solid var(--border-soft); border-radius: 10px; paddin
 /* Penjelasan saat pencarian pohon tidak menemukan objek. */
 .tree-nomatch { margin: 0; padding: 6px 8px; }
 .err-quote {
-  margin: 0; padding: 6px 0 6px 12px; border-left: 3px solid var(--border);
-  background: transparent; color: var(--muted);
+  margin: 0; padding: 6px 0 6px 12px; border-left: 3px solid var(--danger);
+  /* Latar lembut galat: pesan server adalah bagian yang paling perlu dikenali
+     sebagai galat, bukan kutipan netral. */
+  background: var(--danger-soft); color: var(--text);
   font-family: var(--mono); font-size: var(--fs-120); white-space: pre-wrap;
   max-height: 30vh; overflow: auto;
 }
@@ -878,7 +884,7 @@ input:disabled, select:disabled, textarea:disabled, button:disabled {
 .tb-btn:not(.tb-btn-labeled) { color: var(--muted); }
 .tb-btn:hover { background: var(--accent-soft); color: var(--accent); }
 .tb-btn:active { background: var(--accent-line); }
-.tb-btn:disabled { opacity: .4; cursor: not-allowed; }
+.tb-btn:disabled { opacity: .5; cursor: not-allowed; }
 .tb-btn:disabled:hover { background: transparent; color: var(--text); }
 .tb-btn-labeled { font-weight: 500; }
 .tb-ico { display: inline-flex; }

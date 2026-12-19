@@ -1338,6 +1338,119 @@ async fn app_run_backup_job(state: State<'_, Arc<AppState>>, id: String) -> CmdR
     run_job(&state, &id).await
 }
 
+// ---------------------------------------------------------------- pembaruan tersimpan
+
+/// Paket pembaruan yang sudah terunduh dan lolos verifikasi, disimpan di
+/// `<data_dir>/updates/`. Tanpa ini, unduhan yang sudah siap hilang saat
+/// aplikasi ditutup dan diunduh ulang dari nol pada pembukaan berikutnya.
+fn updates_dir(state: &AppState) -> PathBuf {
+    state.data_dir.join("updates")
+}
+
+#[derive(serde::Serialize)]
+struct CachedUpdate {
+    version: String,
+    bytes: u64,
+}
+
+/// Unduh pembaruan lalu simpan paketnya ke folder data.
+#[tauri::command]
+async fn app_update_fetch(
+    app: tauri::AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> CmdResult<Option<CachedUpdate>> {
+    use tauri_plugin_updater::UpdaterExt;
+    let updater = app.updater().map_err(err)?;
+    let Some(update) = updater.check().await.map_err(err)? else {
+        return Ok(None);
+    };
+    let version = update.version.clone();
+    let raw = update.raw_json.clone();
+    let bytes = update.download(|_, _| {}, || {}).await.map_err(err)?;
+    let dir = updates_dir(&state);
+    std::fs::create_dir_all(&dir).map_err(err)?;
+    std::fs::write(dir.join(format!("{version}.pkg")), &bytes).map_err(err)?;
+    let meta = serde_json::json!({ "version": version, "raw": raw });
+    std::fs::write(dir.join("pending.json"), meta.to_string()).map_err(err)?;
+    Ok(Some(CachedUpdate {
+        version,
+        bytes: bytes.len() as u64,
+    }))
+}
+
+/// Baca pembaruan tersimpan dan periksa tanda tangannya LAGI dari disk.
+///
+/// Berkas di disk bisa berubah antara sesi, jadi verifikasi saat unduh tidak
+/// cukup. Paket yang tidak lolos dihapus supaya tidak ditawarkan lagi.
+fn read_cached_update(
+    app: &tauri::AppHandle,
+    state: &AppState,
+) -> Result<Option<(String, Vec<u8>, serde_json::Value)>, String> {
+    use tauri_plugin_updater::UpdaterExt;
+    let dir = updates_dir(state);
+    let meta_text = match std::fs::read_to_string(dir.join("pending.json")) {
+        Ok(t) => t,
+        Err(_) => return Ok(None),
+    };
+    let meta: serde_json::Value = serde_json::from_str(&meta_text)
+        .map_err(|e| format!("the saved update metadata is unreadable: {e}"))?;
+    let version = meta["version"].as_str().unwrap_or_default().to_string();
+    if version.is_empty() {
+        return Ok(None);
+    }
+    let bytes = match std::fs::read(dir.join(format!("{version}.pkg"))) {
+        Ok(b) => b,
+        Err(_) => return Ok(None),
+    };
+    let updater = app.updater().map_err(err)?;
+    let Some(update) = updater.restore_update(meta["raw"].clone()).map_err(err)? else {
+        return Ok(None);
+    };
+    if let Err(e) = update.verify(&bytes) {
+        let _ = std::fs::remove_file(dir.join(format!("{version}.pkg")));
+        let _ = std::fs::remove_file(dir.join("pending.json"));
+        return Err(format!(
+            "the saved update failed its signature check and was deleted: {e}"
+        ));
+    }
+    Ok(Some((version, bytes, meta["raw"].clone())))
+}
+
+/// Versi pembaruan tersimpan yang masih sah, kalau ada.
+#[tauri::command]
+async fn app_update_cached(
+    app: tauri::AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> CmdResult<Option<String>> {
+    match read_cached_update(&app, &state) {
+        Ok(Some((version, _, _))) => Ok(Some(version)),
+        Ok(None) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// Pasang pembaruan tersimpan. Byte dibaca dari disk dan diverifikasi ulang di
+/// sini; paket dihapus setelah pemasangan dimulai.
+#[tauri::command]
+async fn app_update_install_cached(
+    app: tauri::AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> CmdResult<()> {
+    use tauri_plugin_updater::UpdaterExt;
+    let Some((version, bytes, raw)) = read_cached_update(&app, &state)? else {
+        return Err("no saved update is ready to install".into());
+    };
+    let updater = app.updater().map_err(err)?;
+    let Some(update) = updater.restore_update(raw).map_err(err)? else {
+        return Err("the saved update is no longer offered".into());
+    };
+    update.install(&bytes).map_err(err)?;
+    let dir = updates_dir(&state);
+    let _ = std::fs::remove_file(dir.join(format!("{version}.pkg")));
+    let _ = std::fs::remove_file(dir.join("pending.json"));
+    Ok(())
+}
+
 // ---------------------------------------------------------------- aplikasi
 
 /// Tutup jendela setelah UI memutuskan (mis. pengguna memilih tutup tanpa
@@ -1469,6 +1582,9 @@ pub fn run(startup: Option<cli::StartupArgs>) {
             app_disconnect,
             app_session_info,
             app_info,
+            app_update_fetch,
+            app_update_cached,
+            app_update_install_cached,
             app_close_window,
             app_cancel_close,
             app_log_update,
