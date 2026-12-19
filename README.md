@@ -120,6 +120,8 @@ teruji ditandai, bukan disembunyikan.
 | Ekspor CSV / JSON / SQL | lengkap | ya, kedua server |
 | Desain tabel visual (kolom, index, FK, pratinjau ALTER) | lengkap | ya, kedua server |
 | Backup (SQL dump) + restore | lengkap untuk tabel, view, dan trigger | ya (dump → database dihapus → restore → isi sama). **Procedure, function, dan event tidak ikut di dump** |
+
+| Backup (SQL dump) + restore | lengkap (tabel, view, trigger, procedure, function, event) | ya (dump → database dihapus → restore → isi sama; routine dan event ikut dipulihkan) |
 | Impor CSV | lengkap | ya |
 | Manajemen user + hak akses | sebagian: daftar user, lihat grants, buat user | ya (daftar user + grants). **Hapus user dan ubah hak akses (GRANT/REVOKE) belum ada**; `crates/sqlsan-db/src/admin.rs` hanya punya list_users, grants, create_user, dan run_admin_sql untuk SQL manual |
 | Process list + KILL | lengkap | ya |
@@ -137,8 +139,10 @@ teruji ditandai, bukan disembunyikan.
 
 Batasan versi 0.1:
 
-- Dump memuat struktur tabel, data, view, dan trigger. **Procedure, function, dan
-  event belum ikut di dump** (bisa dilihat DDL-nya lewat object browser).
+- Dump memuat struktur tabel, data, view, trigger, procedure, function, dan event.
+  Klausa `DEFINER=` dibuang dari definisi routine dan event, sehingga objek dibuat
+  dengan definer milik user yang menjalankan restore; kalau database tujuan
+  memerlukan definer tertentu, itu harus diatur sesudah restore.
 - SSH tunnel hanya mendukung autentikasi private key. Password SSH tidak didukung
   karena klien `ssh` akan meminta input di terminal yang tidak ada di aplikasi GUI.
 - Diagram ER memakai tata letak grid sederhana, bukan tata letak otomatis yang rapi.

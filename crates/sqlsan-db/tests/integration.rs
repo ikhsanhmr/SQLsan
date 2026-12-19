@@ -3068,3 +3068,198 @@ async fn mariadb_dump_tanggal_nol_dilaporkan_dan_bisa_dipulihkan() {
     );
     c.s.close().await;
 }
+
+/// Dump memuat procedure, function, dan event, dan restore mengembalikannya.
+/// Sebelumnya ketiganya tidak ikut, sehingga backup database yang memakainya
+/// bukan backup utuh.
+#[tokio::test]
+async fn mysql_dump_memuat_procedure_function_dan_event() {
+    let Some(c) = setup("SQLSAN_TEST_MYSQL", "rtn").await else {
+        return;
+    };
+    let db = c.db.clone();
+    c.s.exec_admin(&format!(
+        "CREATE PROCEDURE `{db}`.`p_uji`() BEGIN SELECT 1; END"
+    ))
+    .await
+    .expect("CREATE PROCEDURE harus berhasil");
+    c.s.exec_admin(&format!(
+        "CREATE FUNCTION `{db}`.`f_uji`(x INT) RETURNS INT DETERMINISTIC RETURN x + 1"
+    ))
+    .await
+    .expect("CREATE FUNCTION harus berhasil");
+    c.s.exec_admin(&format!(
+        "CREATE EVENT `{db}`.`e_uji` ON SCHEDULE EVERY 1 DAY DO DELETE FROM `{db}`.`barang` WHERE 1 = 0"
+    ))
+    .await
+    .expect("CREATE EVENT harus berhasil");
+
+    let mut buf: Vec<u8> = Vec::new();
+    let opts = dump::DumpOptions::new(&db);
+    dump::dump(&c.s, &opts, &mut buf, &mut |_, _, _| {})
+        .await
+        .expect("dump gagal");
+    let script = String::from_utf8(buf).unwrap();
+    assert!(
+        script.contains("CREATE PROCEDURE `p_uji`"),
+        "skrip harus memuat procedure"
+    );
+    assert!(
+        script.contains("CREATE FUNCTION `f_uji`"),
+        "skrip harus memuat function"
+    );
+    assert!(
+        script.contains("CREATE EVENT `e_uji`"),
+        "skrip harus memuat event"
+    );
+    assert!(
+        !script.contains("DEFINER="),
+        "DEFINER harus dibuang supaya bisa dipulihkan di server lain"
+    );
+
+    // Pulihkan ke database kosong.
+    c.s.exec_admin(&format!("DROP DATABASE `{db}`"))
+        .await
+        .unwrap();
+    c.s.exec_admin(&format!("CREATE DATABASE `{db}` CHARACTER SET utf8mb4"))
+        .await
+        .unwrap();
+    let mut reader = Cursor::new(script.into_bytes());
+    dump::restore(&c.s, &mut reader, true, &mut |_, _| {})
+        .await
+        .expect("restore gagal");
+
+    let objs = introspect::load_objects(&c.s, &db).await.unwrap();
+    assert!(
+        objs.procedures.iter().any(|o| o.name == "p_uji"),
+        "procedure harus pulih"
+    );
+    assert!(
+        objs.functions.iter().any(|o| o.name == "f_uji"),
+        "function harus pulih"
+    );
+    assert!(
+        objs.events.iter().any(|o| o.name == "e_uji"),
+        "event harus pulih"
+    );
+    c.s.close().await;
+}
+/// Sama seperti uji MySQL, tetapi di MariaDB: dump memuat procedure, function,
+/// dan event, dan restore mengembalikannya tanpa DEFINER.
+#[tokio::test]
+async fn mariadb_dump_memuat_procedure_function_dan_event() {
+    let Some(c) = setup("SQLSAN_TEST_MARIADB", "rtnma").await else {
+        return;
+    };
+    let db = c.db.clone();
+    c.s.exec_admin(&format!(
+        "CREATE PROCEDURE `{db}`.`p_uji`() BEGIN SELECT 1; END"
+    ))
+    .await
+    .expect("CREATE PROCEDURE harus berhasil di MariaDB");
+    c.s.exec_admin(&format!(
+        "CREATE FUNCTION `{db}`.`f_uji`(x INT) RETURNS INT DETERMINISTIC RETURN x + 1"
+    ))
+    .await
+    .expect("CREATE FUNCTION harus berhasil di MariaDB");
+    c.s.exec_admin(&format!(
+        "CREATE EVENT `{db}`.`e_uji` ON SCHEDULE EVERY 1 DAY DO DELETE FROM `{db}`.`barang` WHERE 1 = 0"
+    ))
+    .await
+    .expect("CREATE EVENT harus berhasil di MariaDB");
+
+    let mut buf: Vec<u8> = Vec::new();
+    let opts = dump::DumpOptions::new(&db);
+    dump::dump(&c.s, &opts, &mut buf, &mut |_, _, _| {})
+        .await
+        .expect("dump MariaDB gagal");
+    let script = String::from_utf8(buf).unwrap();
+    assert!(
+        script.contains("CREATE PROCEDURE `p_uji`"),
+        "skrip: procedure hilang"
+    );
+    assert!(
+        script.contains("CREATE FUNCTION `f_uji`"),
+        "skrip: function hilang"
+    );
+    assert!(
+        script.contains("CREATE EVENT `e_uji`"),
+        "skrip: event hilang"
+    );
+    assert!(!script.contains("DEFINER="), "DEFINER harus dibuang");
+
+    c.s.exec_admin(&format!("DROP DATABASE `{db}`"))
+        .await
+        .unwrap();
+    c.s.exec_admin(&format!("CREATE DATABASE `{db}` CHARACTER SET utf8mb4"))
+        .await
+        .unwrap();
+    let mut reader = Cursor::new(script.into_bytes());
+    dump::restore(&c.s, &mut reader, true, &mut |_, _| {})
+        .await
+        .expect("restore MariaDB gagal");
+    let objs = introspect::load_objects(&c.s, &db).await.unwrap();
+    assert!(
+        objs.procedures.iter().any(|o| o.name == "p_uji"),
+        "procedure harus pulih"
+    );
+    assert!(
+        objs.functions.iter().any(|o| o.name == "f_uji"),
+        "function harus pulih"
+    );
+    assert!(
+        objs.events.iter().any(|o| o.name == "e_uji"),
+        "event harus pulih"
+    );
+    c.s.close().await;
+}
+/// Uji silang: dump dari MariaDB dipulihkan ke MySQL 8 - kasus yang paling
+/// mungkin dialami pengguna aplikasi ini (MariaDB di lokal, MySQL di produksi).
+///
+/// Opt-in lewat SQLSAN_TEST_CROSS=1: hasilnya belum pernah diamati, dan
+/// perbedaan sintaks routine antar-server tidak bisa dibuktikan tanpa server.
+/// Kalau uji ini merah, itu temuannya, bukan alasan melonggarkan asersinya.
+#[tokio::test]
+async fn silang_dump_mariadb_dipulihkan_ke_mysql8() {
+    if std::env::var("SQLSAN_TEST_CROSS").as_deref() != Ok("1") {
+        eprintln!("LEWATI: SQLSAN_TEST_CROSS bukan 1");
+        return;
+    }
+    let Some(sumber) = setup("SQLSAN_TEST_MARIADB", "xsrc").await else {
+        return;
+    };
+    let Some(tujuan) = setup("SQLSAN_TEST_MYSQL", "xdst").await else {
+        return;
+    };
+    let db_src = sumber.db.clone();
+    let db_dst = tujuan.db.clone();
+    sumber
+        .s
+        .exec_admin(&format!(
+            "CREATE PROCEDURE `{db_src}`.`p_silang`() BEGIN SELECT 1; END"
+        ))
+        .await
+        .expect("CREATE PROCEDURE di MariaDB gagal");
+
+    let mut buf: Vec<u8> = Vec::new();
+    let opts = dump::DumpOptions::new(&db_src);
+    dump::dump(&sumber.s, &opts, &mut buf, &mut |_, _, _| {})
+        .await
+        .expect("dump MariaDB gagal");
+    let script = String::from_utf8(buf)
+        .unwrap()
+        .replace(&format!("`{db_src}`"), &format!("`{db_dst}`"))
+        .replace(&format!("USE {db_src};"), &format!("USE {db_dst};"));
+
+    let mut reader = Cursor::new(script.into_bytes());
+    dump::restore(&tujuan.s, &mut reader, true, &mut |_, _| {})
+        .await
+        .expect("restore silang ke MySQL gagal");
+    let objs = introspect::load_objects(&tujuan.s, &db_dst).await.unwrap();
+    assert!(
+        objs.procedures.iter().any(|o| o.name == "p_silang"),
+        "procedure dari MariaDB harus ada di MySQL setelah restore"
+    );
+    sumber.s.close().await;
+    tujuan.s.close().await;
+}
