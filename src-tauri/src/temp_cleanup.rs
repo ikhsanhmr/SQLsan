@@ -13,6 +13,9 @@
 use std::path::{Path, PathBuf};
 
 /// Nama aplikasi yang dipakai plugin sebagai awalan folder sementara.
+/// Dipakai di jalur sungguhan (lib.rs), bukan hanya di tes: awalan folder dan
+/// nama aplikasi harus satu nilai, sebab plugin menurunkan awalan itu dari
+/// productName saat build.
 pub const APP_NAME: &str = "SQLsan";
 
 /// Versi yang dikenali: minimal dua bagian, semuanya angka, tanpa bagian kosong.
@@ -46,7 +49,12 @@ pub fn is_own_updater_dir(name: &str, app: &str) -> bool {
 
 /// Hapus folder milik aplikasi ini di `root`. Mengembalikan folder yang terhapus.
 /// Berkas (bukan folder) tidak pernah disentuh, juga bila namanya mirip.
-pub fn cleanup(root: &Path, app: &str) -> Vec<PathBuf> {
+///
+/// `apps` memuat semua nama yang boleh dianggap milik aplikasi ini: nama dari
+/// `package_info()` saat berjalan dan `APP_NAME`. Keduanya dibutuhkan karena
+/// plugin menurunkan awalan folder dari productName saat build; kalau keduanya
+/// berbeda kapitalisasi atau ejaan, folder tetap dikenali.
+pub fn cleanup(root: &Path, apps: &[&str]) -> Vec<PathBuf> {
     let mut removed = Vec::new();
     let entries = match std::fs::read_dir(root) {
         Ok(entries) => entries,
@@ -54,7 +62,7 @@ pub fn cleanup(root: &Path, app: &str) -> Vec<PathBuf> {
     };
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().to_string();
-        if !is_own_updater_dir(&name, app) {
+        if !apps.iter().any(|app| is_own_updater_dir(&name, app)) {
             continue;
         }
         let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
@@ -112,7 +120,7 @@ mod tests {
         // berkas bernama mirip: tidak boleh disentuh
         std::fs::write(root.join("SQLsan-0.1.12-updater-fff"), b"berkas").unwrap();
 
-        let removed = cleanup(&root, APP_NAME);
+        let removed = cleanup(&root, &[APP_NAME]);
 
         assert_eq!(removed.len(), 2, "hanya dua folder milik sendiri");
         for d in own {
