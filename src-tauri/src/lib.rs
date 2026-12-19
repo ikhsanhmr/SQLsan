@@ -1352,6 +1352,72 @@ fn updates_dir(state: &AppState) -> PathBuf {
     state.data_dir.join("updates")
 }
 
+/// Bandingkan dua versi gaya `x.y.z` (akhiran pra-rilis diabaikan). Hasilnya
+/// `Ordering::Less` kalau `a` lebih lama dari `b`.
+fn compare_versions(a: &str, b: &str) -> std::cmp::Ordering {
+    fn parts(v: &str) -> Vec<u64> {
+        v.split('-')
+            .next()
+            .unwrap_or(v)
+            .split('.')
+            .map(|p| p.parse::<u64>().unwrap_or(0))
+            .collect()
+    }
+    let (pa, pb) = (parts(a), parts(b));
+    for i in 0..pa.len().max(pb.len()) {
+        let (x, y) = (*pa.get(i).unwrap_or(&0), *pb.get(i).unwrap_or(&0));
+        if x != y {
+            return x.cmp(&y);
+        }
+    }
+    std::cmp::Ordering::Equal
+}
+
+/// Buang paket pembaruan yang sudah tidak dituju lagi.
+///
+/// Plugin memanggil `process::exit(0)` di dalam `install()`, jadi baris
+/// `remove_file` sesudahnya tidak pernah jalan dan paket 3-8 MB tertinggal di
+/// folder data. Di sini sisa itu dibuang saat aplikasi dibuka, kecuali paket
+/// yang versinya memang lebih baru dari aplikasi yang berjalan (itu pembaruan
+/// yang menunggu dipasang).
+fn discard_stale_update_packages(state: &AppState) -> std::io::Result<()> {
+    let dir = updates_dir(state);
+    let entries = match std::fs::read_dir(&dir) {
+        Ok(e) => e,
+        Err(_) => return Ok(()),
+    };
+    let current = env!("CARGO_PKG_VERSION");
+    let pending_version = std::fs::read_to_string(dir.join("pending.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .and_then(|m| m["version"].as_str().map(|v| v.to_string()));
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("pkg") {
+            continue;
+        }
+        let version = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or_default()
+            .to_string();
+        let keep = match &pending_version {
+            Some(p) => p == &version && compare_versions(&version, current).is_gt(),
+            None => false,
+        };
+        if !keep {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+    // Metadata yang paketnya sudah tidak ada tidak berguna lagi.
+    if let Some(p) = &pending_version {
+        if !dir.join(format!("{p}.pkg")).exists() {
+            let _ = std::fs::remove_file(dir.join("pending.json"));
+        }
+    }
+    Ok(())
+}
+
 #[derive(serde::Serialize)]
 struct CachedUpdate {
     version: String,
@@ -1462,7 +1528,18 @@ async fn app_update_install_cached(
 /// "Check now" berikutnya membacanya lagi, lalu gagal di titik yang sama:
 /// pengguna tidak punya jalan untuk mengunduh ulang tanpa membuka aplikasi.
 #[tauri::command]
-async fn app_update_discard(state: State<'_, Arc<AppState>>) -> CmdResult<()> {
+async fn app_update_discard(
+    app: tauri::AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> CmdResult<()> {
+    // Pemasangan yang baru gagal meninggalkan folder installer di %TEMP%.
+    // Di sini batas usia nol: folder itu sudah tidak dipakai siapa pun.
+    let app_name = app.package_info().name.clone();
+    let _ = temp_cleanup::cleanup(
+        &std::env::temp_dir(),
+        &[app_name.as_str(), temp_cleanup::APP_NAME],
+        std::time::Duration::ZERO,
+    );
     let dir = updates_dir(&state);
     let _ = std::fs::remove_file(dir.join("pending.json"));
     // Semua paket di folder itu milik pembaruan tersimpan; namanya <versi>.pkg,
@@ -1576,10 +1653,20 @@ pub fn run(startup: Option<cli::StartupArgs>) {
             // dibersihkan saat start: plugin menulis installer ke sana,
             // menjalankannya, lalu proses berakhir sebelum folder itu dihapus.
             let app_name = _app.package_info().name.clone();
+            // Satu jam: folder yang baru dibuat bisa jadi pemasangan yang sedang
+            // berjalan, dan membunuhnya di tengah jalan lebih buruk daripada
+            // menyisakan beberapa MB sehari lebih lama.
             let removed = temp_cleanup::cleanup(
                 &std::env::temp_dir(),
                 &[app_name.as_str(), temp_cleanup::APP_NAME],
+                std::time::Duration::from_secs(3600),
             );
+            // C3: paket pembaruan lama di folder data. Plugin memanggil
+            // process::exit(0) di dalam install(), jadi pembersihan sesudahnya
+            // tidak pernah jalan; sisa <versi>.pkg dibuang di sini kalau
+            // versinya sudah tidak lebih baru dari aplikasi yang berjalan.
+            let update_state = _app.state::<Arc<AppState>>().inner().clone();
+            let _ = discard_stale_update_packages(&update_state);
             if !removed.is_empty() {
                 eprintln!(
                     "sqlsan: removed {} leftover updater folder(s) from the temp directory",

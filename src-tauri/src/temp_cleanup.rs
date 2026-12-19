@@ -11,6 +11,7 @@
 //! Folder lain di %TEMP% tidak disentuh.
 
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 /// Nama aplikasi yang dipakai plugin sebagai awalan folder sementara.
 /// Dipakai di jalur sungguhan (lib.rs), bukan hanya di tes: awalan folder dan
@@ -18,14 +19,31 @@ use std::path::{Path, PathBuf};
 /// productName saat build.
 pub const APP_NAME: &str = "SQLsan";
 
-/// Versi yang dikenali: minimal dua bagian, semuanya angka, tanpa bagian kosong.
-/// `0.1.12` dikenali; `temp`, `baru`, atau `12` tidak.
+/// Versi yang dikenali: minimal dua bagian angka, tanpa bagian kosong, dengan
+/// akhiran pra-rilis opsional. `0.1.12` dan `0.2.0-beta.1` dikenali; `temp`,
+/// `baru`, atau `12` tidak. Akhiran pra-rilis dulu membuat folder dari versi
+/// beta tidak pernah dibersihkan.
 fn looks_like_version(v: &str) -> bool {
-    let parts: Vec<&str> = v.split('.').collect();
-    parts.len() >= 2
+    let (base, pre) = match v.split_once('-') {
+        Some((b, p)) => (b, Some(p)),
+        None => (v, None),
+    };
+    let parts: Vec<&str> = base.split('.').collect();
+    let numeric = parts.len() >= 2
         && parts
             .iter()
-            .all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
+            .all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()));
+    if !numeric {
+        return false;
+    }
+    match pre {
+        None => true,
+        Some(p) => {
+            !p.is_empty()
+                && p.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
+        }
+    }
 }
 
 /// Cocokkan satu nama folder: `<app>-<versi>-updater-<ekor>`.
@@ -54,7 +72,12 @@ pub fn is_own_updater_dir(name: &str, app: &str) -> bool {
 /// `package_info()` saat berjalan dan `APP_NAME`. Keduanya dibutuhkan karena
 /// plugin menurunkan awalan folder dari productName saat build; kalau keduanya
 /// berbeda kapitalisasi atau ejaan, folder tetap dikenali.
-pub fn cleanup(root: &Path, apps: &[&str]) -> Vec<PathBuf> {
+///
+/// `min_age` melindungi pemasangan yang sedang berjalan: folder yang baru dibuat
+/// tidak disentuh. Saat aplikasi dibuka pemanggil memakai satu jam; sesudah
+/// percobaan pemasangan yang gagal, pemanggil memakai nol karena folder itu
+/// sudah tidak dipakai siapa pun.
+pub fn cleanup(root: &Path, apps: &[&str], min_age: Duration) -> Vec<PathBuf> {
     let mut removed = Vec::new();
     let entries = match std::fs::read_dir(root) {
         Ok(entries) => entries,
@@ -68,6 +91,22 @@ pub fn cleanup(root: &Path, apps: &[&str]) -> Vec<PathBuf> {
         let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
         if !is_dir {
             continue;
+        }
+        if min_age > Duration::ZERO {
+            // Folder yang baru dibuat bisa jadi pemasangan yang sedang berjalan.
+            let too_new = entry
+                .metadata()
+                .and_then(|m| m.modified())
+                .map(|t| {
+                    SystemTime::now()
+                        .duration_since(t)
+                        .map(|age| age < min_age)
+                        .unwrap_or(false)
+                })
+                .unwrap_or(false);
+            if too_new {
+                continue;
+            }
         }
         let path = entry.path();
         if std::fs::remove_dir_all(&path).is_ok() {
@@ -90,6 +129,9 @@ mod tests {
         assert!(!is_own_updater_dir("Larasan-0.1.12-updater-abc123", APP_NAME));
         assert!(!is_own_updater_dir("Pentest-san-0.1.9-updater-abc123", APP_NAME));
         // versi tidak dikenali
+        // versi pra-rilis dikenali (dulu tidak, jadi foldernya tidak pernah dibersihkan)
+        assert!(is_own_updater_dir("SQLsan-0.2.0-beta-updater-abc", APP_NAME));
+        assert!(is_own_updater_dir("SQLsan-0.2.0-rc.1-updater-x", APP_NAME));
         assert!(!is_own_updater_dir("SQLsan-baru-updater-abc", APP_NAME));
         assert!(!is_own_updater_dir("SQLsan-12-updater-abc", APP_NAME));
         assert!(!is_own_updater_dir("SQLsan-0.1.x-updater-abc", APP_NAME));
@@ -120,7 +162,7 @@ mod tests {
         // berkas bernama mirip: tidak boleh disentuh
         std::fs::write(root.join("SQLsan-0.1.12-updater-fff"), b"berkas").unwrap();
 
-        let removed = cleanup(&root, &[APP_NAME]);
+        let removed = cleanup(&root, &[APP_NAME], Duration::ZERO);
 
         assert_eq!(removed.len(), 2, "hanya dua folder milik sendiri");
         for d in own {
