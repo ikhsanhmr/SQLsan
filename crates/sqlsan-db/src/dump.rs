@@ -178,7 +178,10 @@ pub async fn dump<W: Write>(
                     qualify(&opts.database, name)
                 )?;
             }
-            writeln!(writer, "{};", ddl.trim_end_matches(';'))?;
+            // View juga membawa DEFINER (SHOW CREATE VIEW). Tanpa dibersihkan,
+            // restore di server lain gagal karena user definer tidak ada. Untuk
+            // tabel ini tidak mengubah apa pun.
+            writeln!(writer, "{};", tanpa_definer(&ddl).trim_end_matches(';'))?;
             stats.tables += 1;
         }
         if opts.include_data && !is_view {
@@ -274,7 +277,15 @@ pub async fn dump<W: Write>(
             writeln!(writer, "DROP TRIGGER IF EXISTS {};", quote_ident(&trg.name))?;
             writeln!(writer, "{}", OBJ_END)?;
             writeln!(writer, "{}", OBJ_BEGIN)?;
-            writeln!(writer, "{}", ddl.trim_end_matches(';').trim_end())?;
+            // Trigger pun membawa DEFINER di DDL-nya (SHOW CREATE TRIGGER), dan
+            // itu gagal dipulihkan di server yang tidak punya user tersebut.
+            // CI menangkap ini: uji integrasi melihat "DEFINER=" di berkas dump
+            // yang datang dari trigger, bukan dari routine.
+            writeln!(
+                writer,
+                "{}",
+                tanpa_definer(&ddl).trim_end_matches(';').trim_end()
+            )?;
             writeln!(writer, "{}", OBJ_END)?;
         }
     }
@@ -981,6 +992,15 @@ mod tests {
         assert_eq!(
             tanpa_definer(ddl),
             "CREATE EVENT `e` ON SCHEDULE EVERY 1 DAY DO SELECT 1"
+        );
+
+        // Bentuk trigger (SHOW CREATE TRIGGER) juga harus dibersihkan.
+        let ddl = "CREATE DEFINER=`root`@`localhost` TRIGGER `trg` BEFORE INSERT ON `t` FOR EACH ROW SET NEW.a = 1";
+        let bersih = tanpa_definer(ddl);
+        assert!(!bersih.contains("DEFINER"), "DDL trigger: {bersih}");
+        assert!(
+            bersih.starts_with("CREATE TRIGGER `trg`"),
+            "DDL trigger: {bersih}"
         );
 
         // DDL tanpa DEFINER tidak berubah sama sekali.
