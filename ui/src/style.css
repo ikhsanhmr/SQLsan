@@ -92,8 +92,12 @@
   --primary-border: #4F5AD6;
   --primary-text: #ffffff;
   --erd-fill: #f4f5fb;
-  --erd-stroke: #8f96d8;
+  /* Garis relasi dan panah harus >= 3:1 terhadap kanvas dan kotak tabel; nilai
+     lama #8f96d8 hanya 2,79:1 di terang. */
+  --erd-stroke: #6f78c9;
   --erd-title: #2c2f6b;
+  --erd-head: #e3e6f5;
+  --erd-frame: #8b93a1;
   --cm-active-line: #f6f7fb;
   --syn-keyword: #3730a3;
   --syn-string: #0f6b60;
@@ -161,6 +165,11 @@ textarea:focus-visible,
   outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
+/* Dialog yang difokuskan saat dibuka (mis. diagram) hanya memakai cincin kalau
+   fokusnya datang dari papan ketik. Tanpa ini bingkai biru tebal mengelilingi
+   seluruh dialog dan menjadi hal pertama yang menarik mata. */
+.modal:focus { outline: none; }
+.modal:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
 html, body { height: 100%; }
 body {
   margin: 0;
@@ -730,19 +739,35 @@ table.preview td.num { color: var(--muted); text-align: right; }
 .design-rows { display: flex; flex-direction: column; gap: var(--sp-1); }
 .drow .hdr { font-size: var(--fs-110); color: var(--muted); }
 .design h3 { margin: 12px 0 4px; font-size: var(--fs-110); font-weight: 700; letter-spacing: .06em; color: var(--muted); }
-.erd-wrap { overflow: auto; background: var(--surface); border: 1px solid var(--border-soft); border-radius: 10px; }
+.erd-wrap { overflow: auto; background: var(--surface); border: 1px solid var(--erd-frame); border-radius: 10px; }
 /* Diagram lebar diperkecil agar seluruhnya terlihat; berkas SVG yang disimpan
    tetap memakai ukuran aslinya, karena skala ini hanya di layar. */
 .erd { background: var(--surface); max-width: 100%; height: auto; }
 .erd-node { fill: var(--erd-fill); stroke: var(--erd-stroke); }
-.erd-title { font: 600 var(--fs-120) "Segoe UI", sans-serif; fill: var(--erd-title); }
-.erd-col { font: var(--fs-110) var(--mono); fill: var(--titlebar-text); }
-.erd-edge { stroke: var(--erd-stroke); stroke-width: 1.4; }
+/* Pita kepala kotak tabel: nama tabel tidak lagi dibedakan hanya oleh tebal. */
+.erd-node-head { fill: var(--erd-head); }
+.erd-title { font: 700 var(--fs-130) "Segoe UI", sans-serif; fill: var(--erd-title); }
+.erd-col { font: var(--fs-115) var(--mono); fill: var(--text); }
+.erd-edge { stroke: var(--erd-stroke); stroke-width: 1.5; }
 .erd-arrow { fill: var(--erd-stroke); }
+/* Catatan relasi luar: 12,5 px dan warna teks, karena kalimat ini mengubah
+   cara membaca seluruh diagram. */
+.erd-note { font-size: var(--fs-125); color: var(--text); margin: 0 0 8px; }
+.erd-legend {
+  display: flex; flex-wrap: wrap; gap: 6px 18px; align-items: center;
+  margin-top: 8px; color: var(--text); font-size: var(--fs-115);
+}
+.erd-legend-item { display: inline-flex; align-items: center; gap: 6px; }
+.erd-legend-line {
+  width: 26px; height: 0; border-top: 1.5px solid var(--erd-stroke); display: inline-block;
+}
+.erd-legend-arrow { color: var(--erd-stroke); font-weight: 700; }
 /* Latar label: garis relasi tidak boleh menembus huruf label. */
 .erd-label-bg { fill: var(--surface); }
+/* Garis penunjuk label ke ruasnya: tipis, sewarna garis relasi. */
+.erd-leader { stroke: var(--erd-stroke); stroke-width: 1; stroke-dasharray: 2 2; }
 .erd-edge-label {
-  font: var(--fs-105) var(--mono); fill: var(--muted);
+  font: var(--fs-115) var(--mono); fill: var(--text);
   /* Halo sewarna latar: label tetap terbaca kalau garis relasi lewat di bawahnya. */
   paint-order: stroke; stroke: var(--surface); stroke-width: 3px; stroke-linejoin: round;
 }
@@ -857,8 +882,11 @@ table.preview td.num { color: var(--muted); text-align: right; }
   --primary-border: #4F5AD6;
   --primary-text: #ffffff;
   --erd-fill: #232838;
-  --erd-stroke: #4a5170;
+  /* Nilai lama #4a5170 hanya 2,96:1 di tema gelap. */
+  --erd-stroke: #8f9ae0;
   --erd-title: #c7d2fe;
+  --erd-head: #333c5e;
+  --erd-frame: #616b7e;
   --cm-active-line: #20242a;
   --syn-keyword: #c7b8ff;
   --syn-string: #7fd8c8;
@@ -946,8 +974,10 @@ table.preview td.num { color: var(--muted); text-align: right; }
   --primary-border: #312e81;
   --primary-text: #ffffff;
   --erd-fill: #eef4fb;
-  --erd-stroke: #6d93bf;
+  --erd-stroke: #4a6f9c;
   --erd-title: #1c2f4a;
+  --erd-head: #dbe7f5;
+  --erd-frame: #7d8ea3;
   --cm-active-line: #f1f6fc;
   --syn-keyword: #2c2f6b;
   --syn-string: #0f5f58;

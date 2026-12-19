@@ -42,7 +42,15 @@ export type ModalButton = {
   onClick?: (close: () => void) => unknown;
 };
 
-export type ModalOptions = { title: string; body: Node; buttons?: ModalButton[]; wide?: boolean; tone?: "danger" };
+export type ModalOptions = {
+  title: string;
+  body: Node;
+  buttons?: ModalButton[];
+  wide?: boolean;
+  tone?: "danger";
+  /** Jangan tarik fokus ke tombol aksi saat dialog dibuka (mis. dialog diagram). */
+  noAutofocus?: boolean;
+};
 
 /** Tumpukan overlay yang terbuka; yang terakhir adalah dialog teratas. */
 const openOverlays: HTMLElement[] = [];
@@ -142,11 +150,19 @@ export function modal(opts: ModalOptions): () => void {
   const firstField = box.querySelector<HTMLElement>(
     '.modal-body input:not([type="checkbox"]):not([disabled]), .modal-body select:not([disabled]), .modal-body textarea:not([disabled])',
   );
-  const primary =
-    firstField ??
-    box.querySelector<HTMLElement>(".modal-foot button.primary") ??
-    focusables()[0];
-  setTimeout(() => primary?.focus?.(), 0);
+  // Dialog yang isinya bukan formulir dan bukan pilihan (mis. diagram) tidak
+  // boleh menarik fokus ke tombol aksinya: mata pengguna harus jatuh ke isi
+  // dialog dulu, bukan ke tombol simpan.
+  if (opts.noAutofocus) {
+    box.tabIndex = -1;
+    setTimeout(() => box.focus(), 0);
+  } else {
+    const primary =
+      firstField ??
+      box.querySelector<HTMLElement>(".modal-foot button.primary") ??
+      focusables()[0];
+    setTimeout(() => primary?.focus?.(), 0);
+  }
   return close;
 }
 

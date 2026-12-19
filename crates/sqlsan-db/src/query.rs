@@ -240,8 +240,13 @@ pub fn decode_cell(row: &MySqlRow, i: usize) -> Cell {
         // ternyata bukan UTF-8 valid, pakai decode lossy, JANGAN hex.
         "CHAR" | "VARCHAR" | "TINYTEXT" | "TEXT" | "MEDIUMTEXT" | "LONGTEXT" | "ENUM" | "SET"
         | "JSON" => text_lossy(row, i),
-        "BLOB" | "TINYBLOB" | "MEDIUMBLOB" | "LONGBLOB" | "BINARY" | "VARBINARY" | "BIT"
-        | "GEOMETRY" => bytes_or_text(row, i),
+        // BIT dibaca sebagai bilangan, bukan byte: BIT(1) berisi 1 dulu tampil
+        // sebagai karakter kontrol yang tak terlihat, sehingga pengguna melihat
+        // sel kosong padahal isinya 1.
+        t if t.starts_with("BIT") => bit_cell(row, i),
+        "BLOB" | "TINYBLOB" | "MEDIUMBLOB" | "LONGBLOB" | "BINARY" | "VARBINARY" | "GEOMETRY" => {
+            bytes_or_text(row, i)
+        }
         _ => text_or_bytes(row, i),
     }
 }
@@ -269,6 +274,33 @@ fn text_lossy(row: &MySqlRow, i: usize) -> Cell {
 
 /// Kolom biner: tampilkan sebagai teks bila isinya UTF-8 yang wajar,
 /// kalau tidak tampilkan hex.
+/// Nilai BIT sebagai bilangan: byte big-endian, sesuai cara MySQL menyimpannya.
+///
+/// Lebih dari 8 byte (BIT(64) ke atas tidak ada, tetapi jaga-jaga) atau byte
+/// yang tidak terbaca tetap ditampilkan sebagai hex, supaya tidak ada data yang
+/// hilang diam-diam.
+pub fn bit_value(bytes: &[u8]) -> Cell {
+    if bytes.len() > 8 {
+        return Cell::Blob(hex::encode(bytes));
+    }
+    let mut v: u64 = 0;
+    for b in bytes {
+        v = (v << 8) | u64::from(*b);
+    }
+    if v <= i64::MAX as u64 {
+        Cell::Int(v as i64)
+    } else {
+        Cell::UInt(v)
+    }
+}
+
+fn bit_cell(row: &MySqlRow, i: usize) -> Cell {
+    match row.try_get_unchecked::<Vec<u8>, _>(i) {
+        Ok(b) => bit_value(&b),
+        Err(_) => Cell::Unsupported("<binary>".into()),
+    }
+}
+
 fn bytes_or_text(row: &MySqlRow, i: usize) -> Cell {
     match row.try_get_unchecked::<Vec<u8>, _>(i) {
         Ok(b) => match std::str::from_utf8(&b) {
@@ -720,6 +752,22 @@ mod regression_locks {
 #[cfg(test)]
 mod paging_rules {
     use super::*;
+
+    #[test]
+    fn bit_dibaca_sebagai_bilangan_bukan_karakter_kontrol() {
+        // BIT(1) berisi 1: dulu ini menjadi teks berisi karakter kontrol 0x01,
+        // yang tidak terlihat di grid.
+        assert_eq!(bit_value(&[1]), Cell::Int(1));
+        assert_eq!(bit_value(&[0]), Cell::Int(0));
+        // BIT(8) berisi 165.
+        assert_eq!(bit_value(&[165]), Cell::Int(165));
+        // BIT(16) berisi 258 (0x0102).
+        assert_eq!(bit_value(&[1, 2]), Cell::Int(258));
+        // BIT(64) dengan bit tertinggi menyala tetap bilangan, bukan negatif.
+        assert_eq!(bit_value(&[0xff; 8]), Cell::UInt(u64::MAX));
+        // Lebih dari 8 byte tidak mungkin dari MySQL, tetapi jangan menghilang.
+        assert_eq!(bit_value(&[0; 9]), Cell::Blob("00".repeat(9)));
+    }
 
     #[test]
     fn tujuh_kasus_tidak_bisa_dipaginasi() {

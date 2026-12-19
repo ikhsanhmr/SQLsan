@@ -321,6 +321,10 @@ pub struct ErdFk {
     table: String,
     ref_table: String,
     columns: Vec<String>,
+    /// Kolom yang dirujuk di tabel tujuan. UI memakainya untuk menulis label
+    /// berarah ("kurir_id -> kurir.id"); tanpa ini label hanya bisa menyebut
+    /// tabel tujuan dan pembaca menebak kolomnya.
+    ref_columns: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -791,6 +795,7 @@ async fn db_erd(state: State<'_, Arc<AppState>>, db: String) -> CmdResult<ErdDto
                         table: t.name.clone(),
                         ref_table: fk.ref_table,
                         columns: fk.columns,
+                        ref_columns: fk.ref_columns,
                     });
                 }
             }

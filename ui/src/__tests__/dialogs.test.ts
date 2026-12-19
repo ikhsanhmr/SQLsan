@@ -21,6 +21,33 @@ describe("modal aksesibilitas", () => {
     close();
   });
 
+  it("dialog tanpa isian tidak menarik fokus ke tombol aksi kalau diminta", async () => {
+    // Diagram ER: fokus harus di dialog, bukan di tombol Save SVG.
+    const close = modal({
+      title: "Diagram",
+      body: el("p", { text: "isi" }),
+      buttons: [{ label: "Close" }, { label: "Save SVG", primary: true }],
+      noAutofocus: true,
+    });
+    await new Promise((r) => setTimeout(r, 5));
+    const box = document.querySelector(".modal") as HTMLElement;
+    expect(document.activeElement).toBe(box);
+    // Fokus tidak ada di tombol aksi mana pun.
+    expect((document.activeElement as HTMLElement).tagName).not.toBe("BUTTON");
+    close();
+  });
+
+  it("dialog biasa tetap memfokuskan tombol aksi utamanya", async () => {
+    const close = modal({
+      title: "Konfirmasi",
+      body: el("p", { text: "isi" }),
+      buttons: [{ label: "Cancel" }, { label: "Run", primary: true }],
+    });
+    await new Promise((r) => setTimeout(r, 5));
+    expect((document.activeElement as HTMLElement).textContent?.trim()).toBe("Run");
+    close();
+  });
+
   it("Escape menutup dialog dan mengembalikan fokus", async () => {
     const trigger = document.createElement("button");
     trigger.textContent = "open";

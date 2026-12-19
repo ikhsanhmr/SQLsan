@@ -202,7 +202,7 @@ describe("label tidak boleh dicoret garis", () => {
       { columns: 3 },
     );
     const svg = renderErdSvg(nodes, edges);
-    const semuaSegmen = [...svg.querySelectorAll("path.erd-edge")].flatMap((p) => segments(p.getAttribute("d") ?? ""));
+    const rute = [...svg.querySelectorAll("path.erd-edge")].map((p) => segments(p.getAttribute("d") ?? ""));
     const kotakLabel = [...svg.querySelectorAll("rect.erd-label-bg")].map((r) => ({
       x: Number(r.getAttribute("x")),
       y: Number(r.getAttribute("y")),
@@ -210,14 +210,19 @@ describe("label tidak boleh dicoret garis", () => {
       h: Number(r.getAttribute("height")),
     }));
     expect(kotakLabel.length).toBe(2);
-    for (const kotak of kotakLabel) {
-      for (const seg of semuaSegmen) {
-        expect(
-          segmenMemotongKotak(seg, kotak),
-          `segmen ${seg.join(",")} memotong label ${JSON.stringify(kotak)}`,
-        ).toBe(false);
-      }
-    }
+    // Label boleh menutupi garisnya sendiri (latarnya menutupi garis itu),
+    // tetapi tidak boleh disentuh segmen rute LAIN.
+    kotakLabel.forEach((kotak, i) => {
+      rute.forEach((segs, j) => {
+        if (i === j) return;
+        for (const seg of segs) {
+          expect(
+            segmenMemotongKotak(seg, kotak),
+            `segmen ${seg.join(",")} rute ${j} memotong label ${i}`,
+          ).toBe(false);
+        }
+      });
+    });
   });
 
   it("label punya latar sewarna kanvas seluas teksnya", () => {
@@ -232,6 +237,64 @@ describe("label tidak boleh dicoret garis", () => {
     const rect = svg.querySelector("rect.erd-label-bg");
     const teks = svg.querySelector("text.erd-edge-label")?.textContent ?? "";
     expect(Number(rect?.getAttribute("width"))).toBeGreaterThanOrEqual(labelWidth(teks));
+  });
+});
+
+describe("poles visual diagram", () => {
+  it("relasi dari satu tabel keluar di ketinggian berbeda, tidak sejajar", () => {
+    const { nodes, edges } = layoutErd(
+      [
+        { name: "pesanan", columns: ["id", "kategori_id", "kurir_id"] },
+        { name: "kategori", columns: ["id"] },
+        { name: "kurir", columns: ["id"] },
+      ],
+      [
+        { table: "pesanan", ref_table: "kategori", columns: ["kategori_id"] },
+        { table: "pesanan", ref_table: "kurir", columns: ["kurir_id"] },
+      ],
+      { columns: 3 },
+    );
+    const svg = renderErdSvg(nodes, edges);
+    const mulai = [...svg.querySelectorAll("path.erd-edge")].map((p) => Number(p.getAttribute("d")!.match(/-?\d+/)![0]));
+    void mulai;
+    const yAwal = [...svg.querySelectorAll("path.erd-edge")].map((p) => {
+      const angka = p.getAttribute("d")!.match(/-?\d+/g)!.map(Number);
+      return angka[1];
+    });
+    expect(new Set(yAwal).size).toBe(2);
+  });
+
+  it("kolom yang disembunyikan disebut namanya di tooltip +N more", () => {
+    const kolom = Array.from({ length: 11 }, (_, i) => `c${i}`);
+    const { nodes, edges } = layoutErd([{ name: "lebar", columns: kolom }], []);
+    const svg = renderErdSvg(nodes, edges);
+    const more = [...svg.querySelectorAll("text.erd-col")].find((t) => /\+3 more/.test(t.textContent ?? ""));
+    expect(more).toBeTruthy();
+    expect(more?.querySelector("title")?.textContent).toBe("c8, c9, c10");
+  });
+
+  it("kotak tabel punya pita kepala sendiri", () => {
+    const { nodes, edges } = layoutErd([{ name: "a", columns: ["id"] }], []);
+    const svg = renderErdSvg(nodes, edges);
+    expect(svg.querySelector("rect.erd-node-head")).not.toBeNull();
+  });
+
+  it("label memakai kolom tujuan yang dilaporkan server, bukan tebakan id", () => {
+    const { edges } = layoutErd(
+      [
+        { name: "pesanan", columns: ["id", "pelanggan_kode"] },
+        { name: "pelanggan", columns: ["kode", "nama"] },
+      ],
+      [
+        {
+          table: "pesanan",
+          ref_table: "pelanggan",
+          columns: ["pelanggan_kode"],
+          ref_columns: ["kode"],
+        },
+      ],
+    );
+    expect(edges[0].label).toBe("pelanggan_kode → pelanggan.kode");
   });
 });
 
@@ -269,8 +332,11 @@ describe("renderErdSvg", () => {
     // Rute hanya mendatar atau siku; tidak pernah diagonal yang menembus kotak.
     expect(garis[0].getAttribute("d")).toMatch(/^M (-?\d+) (-?\d+)( H -?\d+)( V -?\d+)?( H -?\d+)?( V -?\d+)?( H -?\d+)?$/);
     expect(svg.querySelector("marker#erd-arrow")).not.toBeNull();
-    expect(svg.querySelector(".erd-edge-label")?.textContent).toBe("users.user_id");
-    expect([...svg.querySelectorAll(".erd-col")].some((t) => t.textContent === "+2 more")).toBe(true);
+    // Arah label jelas: kolom di tabel sumber, lalu kolom yang dirujuk.
+    expect(svg.querySelector(".erd-edge-label")?.textContent).toBe("user_id → users.id");
+    // Teks "+N more" punya <title> berisi nama kolom, jadi dibandingkan
+    // lewat awalan teksnya.
+    expect([...svg.querySelectorAll(".erd-col")].some((t) => (t.textContent ?? "").startsWith("+2 more"))).toBe(true);
   });
 
   it("teks SVG yang disimpan bisa dibaca aplikasi lain", () => {
