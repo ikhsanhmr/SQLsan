@@ -98,7 +98,7 @@ export class ResultGrid {
     this.scroll = el("div", { class: "grid-scroll" }, [this.spacer, this.body, this.noRows]);
     this.scroll.onscroll = () => this.onScroll();
 
-    const emptyRun = el("button", { type: "button", class: "empty-action", text: "Run the query (F9)" });
+    const emptyRun = el("button", { type: "button", class: "empty-action", text: "Run (F9)" });
     emptyRun.onclick = () => this.handlers.onRunRequest?.();
     this.emptyState = el("div", { class: "empty-state" }, [
       el("strong", { text: "No results yet" }),
@@ -541,7 +541,7 @@ export class ResultGrid {
       // Setiap keadaan kosong harus punya satu langkah yang bisa diklik.
       const action = filtering
         ? el("button", { type: "button", class: "empty-action", text: "Clear filters" })
-        : el("button", { type: "button", class: "empty-action", text: "Run the query again" });
+        : el("button", { type: "button", class: "empty-action", text: "Run again" });
       if (filtering) {
         action.onclick = () => this.clearFilters();
       } else {

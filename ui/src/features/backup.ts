@@ -92,7 +92,7 @@ export function restoreDialog(onDone: () => void) {
             "Run this script?",
             `The file will be executed on the current connection.\n\n${path}\n\nStatements in it can drop or overwrite data.`,
             true,
-            "Run script",
+            "Run SQL file…",
           );
           if (!ok) return false;
           try {

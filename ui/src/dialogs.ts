@@ -245,7 +245,7 @@ export type ErrorModalOptions = {
   context?: string;
   /** Akibat dari kegagalan ini: apa yang TIDAK terjadi. */
   consequence?: string;
-  /** Aksi yang bisa diulang; tombol "Try again" hanya muncul kalau diisi. */
+  /** Aksi yang bisa diulang; tombol "Run again" hanya muncul kalau diisi. */
   retry?: () => void;
   /** Koneksi terputus: tombol utama menjadi "Reconnect", bukan pengaturan. */
   reconnect?: () => void;
@@ -306,11 +306,11 @@ export function errorModal(title: string, err: unknown, opts: ErrorModalOptions 
     },
     { label: "Close" },
   );
-  // "Try again" hanya muncul kalau pemanggil memberi aksi yang benar-benar bisa
+  // "Run again" hanya muncul kalau pemanggil memberi aksi yang benar-benar bisa
   // diulang; jangan pernah menawarkan tombol yang tidak melakukan apa-apa.
   if (opts.retry) {
     buttons.splice(1, 0, {
-      label: "Try again",
+      label: "Run again",
       onClick: () => {
         opts.retry?.();
         return true;
@@ -340,7 +340,7 @@ export function errorModal(title: string, err: unknown, opts: ErrorModalOptions 
   // dua ajakan yang bersaing.
   const accent =
     buttons.find((b) => b.label === "Reconnect") ??
-    buttons.find((b) => b.label === "Try again") ??
+    buttons.find((b) => b.label === "Run again") ??
     buttons.find((b) => b.label === "Open log") ??
     buttons.find((b) => b.label === "Open connection settings");
   if (accent) {

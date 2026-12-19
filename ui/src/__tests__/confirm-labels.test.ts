@@ -136,7 +136,7 @@ describe("label tombol konfirmasi", () => {
     const labels = new Set<string>();
     for (const file of files) for (const l of labelsIn(readFileSync(file, "utf8"))) labels.add(l);
     // Label harfiah yang diketahui (label dari variabel/template diperiksa tes di atas).
-    for (const expected of ["Delete row", "Run statement", "Apply changes", "Run sync", "Overwrite file", "Run script", "Drop columns", "Rename column", "Run anyway", "Delete connection", "Clear history", "Kill process", "Export table"]) {
+    for (const expected of ["Delete row", "Run statement", "Apply changes", "Run sync", "Overwrite file", "Run SQL file…", "Drop columns", "Rename column", "Run anyway", "Delete connection", "Clear history", "Kill process", "Export table"]) {
       expect(labels.has(expected), `label "${expected}" hilang`).toBe(true);
     }
     // "Continue" sebagai label sudah ditolak oleh pemeriksa di atas.

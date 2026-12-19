@@ -329,7 +329,7 @@ const designerBtn = tbBtn("table", "Table designer", () => {
   void designerMod().then((m) => m.designTableDialog(state.currentDb, state.currentTable || null, () => refreshTree()));
 });
 const backupBtn = tbBtn("backup", "Backup (SQL dump)", () => void backupMod().then((m) => m.dumpDialog(state.databases)));
-const restoreBtn = tbBtn("restore", "Run script", () =>
+const restoreBtn = tbBtn("restore", "Run SQL file…", () =>
   void backupMod().then((m) => m.restoreDialog(() => refreshTree())),
 );
 const importBtn = tbBtn("import", "Import CSV", () => openImportCsv(state.databases, state.currentDb, state.currentTable));
@@ -551,7 +551,7 @@ whereButton.disabled = true;
 const rtNoteGroup = el("div", { class: "rt-group rt-note" });
 const resultToolbar = el("div", { class: "result-toolbar" }, [
   el("div", { class: "rt-group" }, [
-    tbBtn("refresh", "Run the query again", () => runCurrent(true), "Re-run"),
+    tbBtn("refresh", "Run the query again", () => runCurrent(true), "Run again"),
     tbBtn("export", "Export the result to a file", () => exportCurrent(), "Export"),
     addRowButton,
     deleteButton,
@@ -1248,7 +1248,7 @@ async function runSql(sql: string, db?: string, table?: string) {
         title: "Query cancelled.",
         body: "No rows are shown. The statement was stopped before it finished.",
         status: "Cancelled.",
-        actionLabel: "Run the query again",
+        actionLabel: "Run again",
         onAction: () => void runSql(sql, db, table),
       });
       setStatus("Cancelled.");
@@ -1273,7 +1273,7 @@ async function runSql(sql: string, db?: string, table?: string) {
         title: "Query cancelled.",
         body: "No rows are shown. The statement was stopped before it finished.",
         status: "Cancelled.",
-        actionLabel: "Run the query again",
+        actionLabel: "Run again",
         onAction: () => void runSql(sql, db, table),
       });
       setStatus("Cancelled.");
