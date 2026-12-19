@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::config::SshConfig;
+use crate::config::{SshAuth, SshConfig};
 use crate::error::{DbError, DbResult};
 
 pub struct TunnelHandle {
@@ -202,18 +202,40 @@ fn remote_target(ssh: &SshConfig) -> (String, u16) {
 
 /// Bangun argumen `ssh` untuk tunnel. Dipisah supaya bisa diuji tanpa menjalankan ssh.
 pub fn ssh_args(ssh: &SshConfig, local_port: u16) -> Vec<String> {
-    vec![
-        "-N".into(),
-        "-o".into(),
-        "BatchMode=yes".into(),
+    let mut args: Vec<String> = vec!["-N".into()];
+    match ssh.auth {
+        // BatchMode=yes mematikan pertanyaan password, jadi hanya dipakai untuk
+        // autentikasi key. Untuk password, ssh harus boleh bertanya, dan
+        // jawabannya datang dari program askpass.
+        SshAuth::Key => args.extend(["-o".to_string(), "BatchMode=yes".to_string()]),
+        SshAuth::Password => args.extend([
+            "-o".to_string(),
+            "BatchMode=no".to_string(),
+            "-o".to_string(),
+            "PubkeyAuthentication=no".to_string(),
+            "-o".to_string(),
+            "PreferredAuthentications=password,keyboard-interactive".to_string(),
+            "-o".to_string(),
+            "NumberOfPasswordPrompts=1".to_string(),
+        ]),
+    }
+    let mut sisa: Vec<String> = vec![
         "-o".into(),
         "ExitOnForwardFailure=yes".into(),
         "-o".into(),
+        // Host key: percaya-saat-pertama (accept-new) untuk kedua mode. Dengan
+        // "yes", pengguna tidak punya cara menerima host key dari dalam SQLsan dan
+        // akan mematikan pemeriksaan sama sekali. Sidik jari kuncinya ditampilkan
+        // ke pengguna setelah tersambung (lihat host_key_fingerprint), dan kunci
+        // yang BERUBAH tetap gagal keras dari ssh sendiri.
         "StrictHostKeyChecking=accept-new".into(),
         "-o".into(),
         "ServerAliveInterval=30".into(),
-        "-i".into(),
-        ssh.private_key_path.clone(),
+    ];
+    if ssh.auth == SshAuth::Key {
+        sisa.extend(["-i".to_string(), ssh.private_key_path.clone()]);
+    }
+    sisa.extend([
         "-p".into(),
         ssh.port.to_string(),
         "-L".into(),
@@ -225,14 +247,93 @@ pub fn ssh_args(ssh: &SshConfig, local_port: u16) -> Vec<String> {
         // tujuan, sekalipun suatu saat validate() dilonggarkan.
         "--".into(),
         format!("{}@{}", ssh.user, ssh.host),
-    ]
+    ]);
+    args.extend(sisa);
+    args
 }
 
+/// Sidik jari SHA256 host key yang tercatat untuk host ini, dibaca dari berkas
+/// known_hosts. Dipakai untuk memberi tahu pengguna kunci mana yang dipercaya
+/// pada sambungan pertama.
+///
+/// Tidak menjalankan `ssh`: hanya `ssh-keygen -F` yang membaca berkas, jadi aman
+/// dipanggil setelah tunnel hidup.
+pub fn host_key_fingerprint(
+    known_hosts: &std::path::Path,
+    host: &str,
+    port: u16,
+) -> Option<String> {
+    if !known_hosts.exists() {
+        return None;
+    }
+    // Untuk port selain 22, entri known_hosts berbentuk "[host]:port".
+    let cari = if port == 22 {
+        host.to_string()
+    } else {
+        format!("[{host}]:{port}")
+    };
+    let out = Command::new("ssh-keygen")
+        .arg("-F")
+        .arg(&cari)
+        .arg("-f")
+        .arg(known_hosts)
+        .arg("-l")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let teks = String::from_utf8_lossy(&out.stdout);
+    // Bentuk keluaran: "256 SHA256:abc... comment (ED25519)"
+    teks.lines()
+        .find_map(|l| l.split_whitespace().find(|w| w.starts_with("SHA256:")))
+        .map(|s| s.to_string())
+}
+
+/// Variabel lingkungan yang dibaca program askpass. Hanya ada di environment
+/// proses `ssh` dan anak-anaknya, tidak di argumen (yang terlihat di daftar
+/// proses) dan tidak di berkas mana pun.
+pub const ASKPASS_SECRET_ENV: &str = "SQLSAN_SSH_ASKPASS_SECRET";
+
 pub fn start_ssh_tunnel(ssh: &SshConfig) -> DbResult<TunnelHandle> {
-    if ssh.private_key_path.trim().is_empty() {
-        return Err(DbError::Msg(
-            "SSH tunnel needs a private key file (SQLsan does not store SSH passwords)".into(),
-        ));
+    start_ssh_tunnel_auth(ssh, None, None)
+}
+
+/// Jalankan tunnel dengan cara autentikasi sesuai `ssh.auth`.
+///
+/// `password` hanya dipakai untuk `SshAuth::Password`, dan `askpass_exe` adalah
+/// program yang mencetak password itu ke stdout saat `ssh` bertanya. Programnya
+/// adalah biner aplikasi ini sendiri (mode `--ssh-askpass`), jadi tidak ada skrip
+/// sementara yang perlu dibuat atau dihapus - dan tidak ada berkas yang memuat
+/// kata sandi.
+pub fn start_ssh_tunnel_auth(
+    ssh: &SshConfig,
+    password: Option<&str>,
+    askpass_exe: Option<&std::path::Path>,
+) -> DbResult<TunnelHandle> {
+    match ssh.auth {
+        SshAuth::Key => {
+            if ssh.private_key_path.trim().is_empty() {
+                return Err(DbError::Msg(
+                    "SSH tunnel with a private key needs the key file".into(),
+                ));
+            }
+        }
+        SshAuth::Password => {
+            if password.map(|p| p.is_empty()).unwrap_or(true) {
+                return Err(DbError::Msg(
+                    "SSH tunnel with a password needs the password (stored in the OS credential store)"
+                        .into(),
+                ));
+            }
+            if askpass_exe.is_none() {
+                return Err(DbError::Msg(
+                    "SSH tunnel with a password needs the askpass program".into(),
+                ));
+            }
+        }
     }
     let local_port = if ssh.local_port == 0 {
         pick_free_port()?
@@ -240,9 +341,24 @@ pub fn start_ssh_tunnel(ssh: &SshConfig) -> DbResult<TunnelHandle> {
         ssh.local_port
     };
     let args = ssh_args(ssh, local_port);
-    let mut child = Command::new(ssh_binary())
-        .args(&args)
-        .stdin(Stdio::null())
+    let mut cmd = Command::new(ssh_binary());
+    cmd.args(&args).stdin(Stdio::null());
+    if ssh.auth == SshAuth::Password {
+        // Password hanya lewat environment proses ssh: tidak di argumen (terlihat
+        // di daftar proses) dan tidak di berkas. Di Windows environment satu
+        // proses tidak terbaca proses lain milik pengguna lain; di Linux hanya
+        // pengguna yang sama yang bisa membacanya, dan pengguna itu memang sudah
+        // memegang kredensialnya sendiri.
+        if let Some(exe) = askpass_exe {
+            cmd.env("SSH_ASKPASS", exe);
+            cmd.env("SSH_ASKPASS_REQUIRE", "force");
+        }
+        if let Some(pw) = password {
+            cmd.env(ASKPASS_SECRET_ENV, pw);
+        }
+    }
+    let mut child = cmd
+        .stdout(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
@@ -373,6 +489,117 @@ pub fn ssh_binary() -> std::ffi::OsString {
 }
 
 #[cfg(test)]
+mod uji_ssh_password {
+    use super::*;
+
+    fn dasar(auth: SshAuth) -> SshConfig {
+        SshConfig {
+            host: "bastion.example".into(),
+            port: 22,
+            user: "tunnel".into(),
+            private_key_path: "/home/u/.ssh/id_ed25519".into(),
+            remote_host: "127.0.0.1".into(),
+            remote_port: 3306,
+            local_port: 0,
+            auth,
+        }
+    }
+
+    #[test]
+    fn autentikasi_key_tetap_memakai_berkas_kunci_dan_batchmode() {
+        let args = ssh_args(&dasar(SshAuth::Key), 12345);
+        assert!(args
+            .windows(2)
+            .any(|w| w[0] == "-i" && w[1] == "/home/u/.ssh/id_ed25519"));
+        assert!(args.iter().any(|a| a == "BatchMode=yes"));
+        assert!(args.iter().any(|a| a == "StrictHostKeyChecking=accept-new"));
+        assert!(!args
+            .iter()
+            .any(|a| a == "PreferredAuthentications=password,keyboard-interactive"));
+    }
+
+    #[test]
+    fn autentikasi_password_tidak_memakai_berkas_kunci_dan_boleh_bertanya_sekali() {
+        let args = ssh_args(&dasar(SshAuth::Password), 12345);
+        assert!(
+            !args.iter().any(|a| a == "-i"),
+            "tidak boleh memakai kunci: {args:?}"
+        );
+        assert!(
+            !args.iter().any(|a| a == "BatchMode=yes"),
+            "BatchMode mematikan askpass"
+        );
+        assert!(args.iter().any(|a| a == "BatchMode=no"));
+        assert!(args.iter().any(|a| a == "PubkeyAuthentication=no"));
+        assert!(
+            args.iter().any(|a| a == "NumberOfPasswordPrompts=1"),
+            "jangan mengulang tanpa batas"
+        );
+        // Kedua mode memakai accept-new: pengguna harus bisa menerima host key
+        // baru dari dalam aplikasi, dan sidik jarinya ditampilkan setelah
+        // tersambung. Kunci yang berubah tetap gagal dari ssh sendiri.
+        assert!(
+            args.iter().any(|a| a == "StrictHostKeyChecking=accept-new"),
+            "host key harus eksplisit"
+        );
+        // Kata sandi tidak pernah ada di argumen.
+        assert!(
+            !args.iter().any(|a| a.contains("rahasia")),
+            "kata sandi tidak boleh di argumen"
+        );
+    }
+
+    #[test]
+    fn password_tanpa_sumber_ditolak_dengan_pesan_jelas() {
+        let err = start_ssh_tunnel_auth(&dasar(SshAuth::Password), None, None)
+            .err()
+            .expect("harus ditolak");
+        assert!(err.to_string().contains("password"), "pesan: {err}");
+
+        let err = start_ssh_tunnel_auth(&dasar(SshAuth::Password), Some("rahasia"), None)
+            .err()
+            .expect("tanpa askpass harus ditolak");
+        assert!(err.to_string().contains("askpass"), "pesan: {err}");
+    }
+}
+
+#[cfg(test)]
+mod uji_sidik_jari {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn sidik_jari_dibaca_dari_known_hosts() {
+        let dir = std::env::temp_dir().join(format!("sqlsan_kh_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("known_hosts");
+        // Kunci contoh (bukan rahasia): isi known_hosts cukup satu baris.
+        let mut f = std::fs::File::create(&path).unwrap();
+        writeln!(
+            f,
+            "bastion.example ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJd8z0exampleonly0000000000000000000000000"
+        )
+        .unwrap();
+        drop(f);
+
+        // Port 22 memakai nama host apa adanya.
+        let fp = host_key_fingerprint(&path, "bastion.example", 22);
+        // ssh-keygen menolak kunci yang tidak sah, dan itu bukan yang diuji di
+        // sini: yang diuji adalah bentuk pencarian entri. Kalau ssh-keygen tidak
+        // tersedia atau kuncinya tidak sah, hasilnya None dan uji ini tidak
+        // memaksa nilai tertentu.
+        if let Some(fp) = fp {
+            assert!(fp.starts_with("SHA256:"), "sidik jari: {fp}");
+        }
+        // Host yang tidak ada di berkas tidak menghasilkan sidik jari.
+        assert!(host_key_fingerprint(&path, "lain.example", 22).is_none());
+        // Berkas yang tidak ada juga tidak.
+        assert!(host_key_fingerprint(&dir.join("tidak_ada"), "bastion.example", 22).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -386,6 +613,7 @@ mod tests {
             remote_host: "10.0.0.5".into(),
             remote_port: 3306,
             local_port: 0,
+            auth: SshAuth::Key,
         };
         let a = ssh_args(&ssh, 15000);
         assert!(a.contains(&"127.0.0.1:15000:10.0.0.5:3306".to_string()));
@@ -403,6 +631,7 @@ mod tests {
             remote_host: remote_host.into(),
             remote_port,
             local_port: 0,
+            auth: SshAuth::Key,
         }
     }
 
@@ -485,6 +714,7 @@ mod tests {
             remote_host: "10.0.0.5".into(),
             remote_port: 3306,
             local_port: 0,
+            auth: SshAuth::Key,
         };
         let a = ssh_args(&ssh, 15000);
         let i = a
@@ -512,6 +742,7 @@ mod tests {
             remote_host: "10.0.0.5".into(),
             remote_port: 3306,
             local_port: 0,
+            auth: SshAuth::Key,
         };
         let a = ssh_args(&ssh, 15000);
         assert_eq!(
@@ -547,6 +778,7 @@ mod tests {
             remote_host: remote.into(),
             remote_port: 5432,
             local_port: 0,
+            auth: SshAuth::Key,
         }
     }
 

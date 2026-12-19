@@ -43,6 +43,8 @@ export type ServerInfo = {
   charset: string;
   effective_host: string;
   effective_port: number;
+  /// Sidik jari SHA256 host key SSH yang dipercaya (hanya lewat tunnel).
+  ssh_fingerprint?: string | null;
 };
 
 export type DatabaseInfo = {
