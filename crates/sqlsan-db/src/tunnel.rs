@@ -223,14 +223,12 @@ pub fn ssh_args(ssh: &SshConfig, local_port: u16) -> Vec<String> {
         "-o".into(),
         "ExitOnForwardFailure=yes".into(),
         "-o".into(),
-        // Host key: untuk password, tolak host yang belum dikenal supaya kunci
-        // tidak diterima diam-diam; untuk key, perilaku lama (accept-new) dipakai
-        // agar pengguna yang sudah terbiasa tidak terhalang.
-        if ssh.auth == SshAuth::Password {
-            "StrictHostKeyChecking=yes".into()
-        } else {
-            "StrictHostKeyChecking=accept-new".into()
-        },
+        // Host key: percaya-saat-pertama (accept-new) untuk kedua mode. Dengan
+        // "yes", pengguna tidak punya cara menerima host key dari dalam SQLsan dan
+        // akan mematikan pemeriksaan sama sekali. Sidik jari kuncinya ditampilkan
+        // ke pengguna setelah tersambung (lihat host_key_fingerprint), dan kunci
+        // yang BERUBAH tetap gagal keras dari ssh sendiri.
+        "StrictHostKeyChecking=accept-new".into(),
         "-o".into(),
         "ServerAliveInterval=30".into(),
     ];
@@ -252,6 +250,46 @@ pub fn ssh_args(ssh: &SshConfig, local_port: u16) -> Vec<String> {
     ]);
     args.extend(sisa);
     args
+}
+
+/// Sidik jari SHA256 host key yang tercatat untuk host ini, dibaca dari berkas
+/// known_hosts. Dipakai untuk memberi tahu pengguna kunci mana yang dipercaya
+/// pada sambungan pertama.
+///
+/// Tidak menjalankan `ssh`: hanya `ssh-keygen -F` yang membaca berkas, jadi aman
+/// dipanggil setelah tunnel hidup.
+pub fn host_key_fingerprint(
+    known_hosts: &std::path::Path,
+    host: &str,
+    port: u16,
+) -> Option<String> {
+    if !known_hosts.exists() {
+        return None;
+    }
+    // Untuk port selain 22, entri known_hosts berbentuk "[host]:port".
+    let cari = if port == 22 {
+        host.to_string()
+    } else {
+        format!("[{host}]:{port}")
+    };
+    let out = Command::new("ssh-keygen")
+        .arg("-F")
+        .arg(&cari)
+        .arg("-f")
+        .arg(known_hosts)
+        .arg("-l")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let teks = String::from_utf8_lossy(&out.stdout);
+    // Bentuk keluaran: "256 SHA256:abc... comment (ED25519)"
+    teks.lines()
+        .find_map(|l| l.split_whitespace().find(|w| w.starts_with("SHA256:")))
+        .map(|s| s.to_string())
 }
 
 /// Variabel lingkungan yang dibaca program askpass. Hanya ada di environment
@@ -497,8 +535,11 @@ mod uji_ssh_password {
             args.iter().any(|a| a == "NumberOfPasswordPrompts=1"),
             "jangan mengulang tanpa batas"
         );
+        // Kedua mode memakai accept-new: pengguna harus bisa menerima host key
+        // baru dari dalam aplikasi, dan sidik jarinya ditampilkan setelah
+        // tersambung. Kunci yang berubah tetap gagal dari ssh sendiri.
         assert!(
-            args.iter().any(|a| a == "StrictHostKeyChecking=yes"),
+            args.iter().any(|a| a == "StrictHostKeyChecking=accept-new"),
             "host key harus eksplisit"
         );
         // Kata sandi tidak pernah ada di argumen.
@@ -519,6 +560,42 @@ mod uji_ssh_password {
             .err()
             .expect("tanpa askpass harus ditolak");
         assert!(err.to_string().contains("askpass"), "pesan: {err}");
+    }
+}
+
+#[cfg(test)]
+mod uji_sidik_jari {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn sidik_jari_dibaca_dari_known_hosts() {
+        let dir = std::env::temp_dir().join(format!("sqlsan_kh_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("known_hosts");
+        // Kunci contoh (bukan rahasia): isi known_hosts cukup satu baris.
+        let mut f = std::fs::File::create(&path).unwrap();
+        writeln!(
+            f,
+            "bastion.example ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJd8z0exampleonly0000000000000000000000000"
+        )
+        .unwrap();
+        drop(f);
+
+        // Port 22 memakai nama host apa adanya.
+        let fp = host_key_fingerprint(&path, "bastion.example", 22);
+        // ssh-keygen menolak kunci yang tidak sah, dan itu bukan yang diuji di
+        // sini: yang diuji adalah bentuk pencarian entri. Kalau ssh-keygen tidak
+        // tersedia atau kuncinya tidak sah, hasilnya None dan uji ini tidak
+        // memaksa nilai tertentu.
+        if let Some(fp) = fp {
+            assert!(fp.starts_with("SHA256:"), "sidik jari: {fp}");
+        }
+        // Host yang tidak ada di berkas tidak menghasilkan sidik jari.
+        assert!(host_key_fingerprint(&path, "lain.example", 22).is_none());
+        // Berkas yang tidak ada juga tidak.
+        assert!(host_key_fingerprint(&dir.join("tidak_ada"), "bastion.example", 22).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

@@ -143,8 +143,12 @@ Batasan versi 0.1:
   Klausa `DEFINER=` dibuang dari definisi routine dan event, sehingga objek dibuat
   dengan definer milik user yang menjalankan restore; kalau database tujuan
   memerlukan definer tertentu, itu harus diatur sesudah restore.
-- SSH tunnel hanya mendukung autentikasi private key. Password SSH tidak didukung
-  karena klien `ssh` akan meminta input di terminal yang tidak ada di aplikasi GUI.
+- SSH tunnel mendukung autentikasi private key dan password (password disimpan di
+  Credential Manager, tidak pernah di berkas konfigurasi). Sambungan pertama ke
+  server memakai kepercayaan-saat-pertama: host key baru diterima, lalu sidik
+  jari SHA256-nya ditampilkan di status koneksi. Kalau host key BERUBAH, `ssh`
+  menolak menyambung - itu bisa berarti server dipasang ulang atau ada penyadapan,
+  dan pesannya menyebut kemungkinan itu.
 - Diagram ER memakai tata letak grid sederhana, bukan tata letak otomatis yang rapi.
 - Satu jendela = satu koneksi aktif.
 - Setiap tab editor memakai satu koneksi server sendiri selama tab itu hidup, jadi

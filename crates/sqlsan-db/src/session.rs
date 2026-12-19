@@ -11,7 +11,7 @@ use sqlx::{Connection, MySqlPool, Row};
 
 use crate::config::ConnectionConfig;
 use crate::error::{DbError, DbResult};
-use crate::tunnel::{start_ssh_tunnel, TunnelHandle};
+use crate::tunnel::{start_ssh_tunnel_auth, TunnelHandle};
 use crate::value::ResultSet;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -28,6 +28,11 @@ pub struct ServerInfo {
     pub comment: String,
     pub lower_case_table_names: i64,
     pub charset: String,
+    /// Sidik jari SHA256 host key SSH yang dipercaya pada sambungan ini (hanya
+    /// kalau lewat tunnel). Ditampilkan ke pengguna: sambungan pertama memakai
+    /// kepercayaan-saat-pertama, dan ia berhak tahu kunci mana yang dipercaya.
+    #[serde(default)]
+    pub ssh_fingerprint: Option<String>,
     /// Port lokal yang benar-benar dipakai (berbeda dari cfg.port bila lewat tunnel).
     pub effective_host: String,
     pub effective_port: u16,
@@ -86,6 +91,17 @@ struct TabEntry {
     conn_id: Option<u64>,
 }
 
+/// Berkas known_hosts milik pengguna saat ini, atau jalur bawaan bila home tidak
+/// bisa ditentukan.
+fn known_hosts_path() -> std::path::PathBuf {
+    let home = std::env::var("USERPROFILE")
+        .or_else(|_| std::env::var("HOME"))
+        .unwrap_or_default();
+    std::path::PathBuf::from(home)
+        .join(".ssh")
+        .join("known_hosts")
+}
+
 pub struct Session {
     pub cfg: ConnectionConfig,
     admin: MySqlPool,
@@ -108,6 +124,20 @@ pub struct Session {
 
 impl Session {
     pub async fn connect(cfg: &ConnectionConfig, password: &str) -> DbResult<Session> {
+        Session::connect_with_ssh_password(cfg, password, None, None).await
+    }
+
+    /// Seperti `connect`, tetapi tunnel SSH boleh memakai password.
+    ///
+    /// `ssh_password` dibaca pemanggil dari penyimpanan kredensial sistem dan
+    /// `askpass_exe` adalah biner aplikasi ini (mode `--ssh-askpass`). Keduanya
+    /// hanya dipakai kalau `cfg.ssh.auth` adalah Password.
+    pub async fn connect_with_ssh_password(
+        cfg: &ConnectionConfig,
+        password: &str,
+        ssh_password: Option<String>,
+        askpass_exe: Option<std::path::PathBuf>,
+    ) -> DbResult<Session> {
         cfg.validate()?;
         // Berkas SSL dan kunci SSH diperiksa di sini, bukan saat menyimpan:
         // pengguna boleh menyiapkan koneksi sebelum berkasnya ada.
@@ -117,9 +147,13 @@ impl Session {
                 // start_ssh_tunnel menunggu port lokal dengan sleep; jalankan di
                 // thread blocking supaya worker tokio tidak tertahan sampai 15 detik.
                 let ssh = ssh.clone();
-                let t = tokio::task::spawn_blocking(move || start_ssh_tunnel(&ssh))
-                    .await
-                    .map_err(|e| DbError::Msg(format!("SSH tunnel task failed: {}", e)))??;
+                let pw = ssh_password.clone();
+                let exe = askpass_exe.clone();
+                let t = tokio::task::spawn_blocking(move || {
+                    start_ssh_tunnel_auth(&ssh, pw.as_deref(), exe.as_deref())
+                })
+                .await
+                .map_err(|e| DbError::Msg(format!("SSH tunnel task failed: {}", e)))??;
                 let p = t.local_port;
                 ("127.0.0.1".to_string(), p, Some(t))
             }
@@ -138,7 +172,11 @@ impl Session {
             .acquire_timeout(timeout)
             .connect_with(opts.clone())
             .await?;
-        let info = read_server_info(&admin, host, port).await?;
+        let mut info = read_server_info(&admin, host, port).await?;
+        if let Some(ssh) = &cfg.ssh {
+            info.ssh_fingerprint =
+                crate::tunnel::host_key_fingerprint(&known_hosts_path(), &ssh.host, ssh.port);
+        }
         Ok(Session {
             cfg: cfg.clone(),
             admin,
@@ -525,6 +563,7 @@ async fn read_server_info(pool: &MySqlPool, host: String, port: u16) -> DbResult
         Flavor::MySql
     };
     Ok(ServerInfo {
+        ssh_fingerprint: None,
         version,
         flavor,
         comment,
