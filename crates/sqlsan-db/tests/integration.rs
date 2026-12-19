@@ -1589,6 +1589,116 @@ async fn max_rows_menghentikan_stream() {
     );
 }
 
+/// Satu tab menempel pada satu koneksi: SET SESSION di tab A berlaku untuk
+/// perintah berikutnya di tab A, dan tidak bocor ke tab B.
+///
+/// Ini keluhan pengguna yang sebenarnya: menjalankan
+/// "SET SESSION group_concat_max_len = 8" lalu GROUP_CONCAT di tab yang sama
+/// harus memberi hasil terpotong, bukan hasil utuh yang membingungkan.
+#[tokio::test]
+async fn set_session_menempel_di_tab_yang_sama_dan_tidak_bocor() {
+    let Some(c) = setup("SQLSAN_TEST_MYSQL", "sticky").await else {
+        return;
+    };
+    let opts = |key: &str| query::QueryOptions {
+        key: key.to_string(),
+        page: 1,
+        page_size: 10,
+        max_rows: 1000,
+    };
+    let sql = format!(
+        "SELECT GROUP_CONCAT(nama ORDER BY id SEPARATOR ',') AS daftar FROM `{}`.`barang`",
+        c.db
+    );
+
+    query::run(
+        &c.s,
+        "SET SESSION group_concat_max_len = 8",
+        &opts("tabA"),
+        true,
+    )
+    .await
+    .expect("SET SESSION gagal");
+
+    let a = query::run(&c.s, &sql, &opts("tabA"), true)
+        .await
+        .expect("GROUP_CONCAT di tab A gagal");
+    let daftar = cell_of(&a, 0, "daftar").to_display();
+    assert!(
+        daftar.len() <= 8,
+        "SET SESSION di tab A harus berlaku di tab A, dapat {} byte: {daftar:?}",
+        daftar.len()
+    );
+    assert!(
+        a.warnings.iter().any(|w| w.code == 1260),
+        "pemotongan harus memunculkan peringatan di tab A: {:?}",
+        a.warnings
+    );
+
+    // Tab B koneksi lain: batas bawaan, hasil utuh, tanpa peringatan.
+    let b = query::run(&c.s, &sql, &opts("tabB"), true)
+        .await
+        .expect("GROUP_CONCAT di tab B gagal");
+    let daftar_b = cell_of(&b, 0, "daftar").to_display();
+    assert_eq!(
+        daftar_b, "meja lipat,kursi,kabel usb",
+        "SET SESSION tab A tidak boleh berlaku di tab B"
+    );
+    assert!(
+        b.warnings.is_empty(),
+        "tab B tidak boleh mewarisi peringatan tab A: {:?}",
+        b.warnings
+    );
+    c.s.close().await;
+}
+
+/// Transaksi juga menempel di tab: START TRANSACTION, INSERT, lalu ROLLBACK
+/// lewat tiga perintah terpisah harus berjalan di koneksi yang sama.
+#[tokio::test]
+async fn transaksi_menempel_di_tab_yang_sama() {
+    let Some(c) = setup("SQLSAN_TEST_MYSQL", "sticky_tx").await else {
+        return;
+    };
+    let opts = query::QueryOptions {
+        key: "tabTx".to_string(),
+        page: 1,
+        page_size: 10,
+        max_rows: 1000,
+    };
+    query::run(&c.s, "START TRANSACTION", &opts, true)
+        .await
+        .expect("START TRANSACTION gagal");
+    query::run(
+        &c.s,
+        &format!(
+            "INSERT INTO `{}`.`barang` (`nama`,`harga`) VALUES ('uji transaksi', 1)",
+            c.db
+        ),
+        &opts,
+        true,
+    )
+    .await
+    .expect("INSERT di dalam transaksi gagal");
+    query::run(&c.s, "ROLLBACK", &opts, true)
+        .await
+        .expect("ROLLBACK gagal");
+
+    let hitung = query::run(
+        &c.s,
+        &format!("SELECT COUNT(*) AS n FROM `{}`.`barang`", c.db),
+        &opts,
+        true,
+    )
+    .await
+    .expect("COUNT setelah ROLLBACK gagal");
+    assert_eq!(
+        cell_of(&hitung, 0, "n").to_display(),
+        "3",
+        "ROLLBACK harus membatalkan INSERT: transaksi harus berjalan di satu koneksi"
+    );
+    c.s.close().await;
+}
+
 #[tokio::test]
 async fn impor_csv_multibaris_dan_kutip() {
     let Some(c) = setup("SQLSAN_TEST_MYSQL", "csvml").await else {
