@@ -23,6 +23,11 @@ pub struct BackupJob {
     pub include_data: bool,
     pub last_run: Option<DateTime<Utc>>,
     pub last_result: Option<String>,
+    /// Waktu percobaan TERAKHIR yang berhasil. Dipisah dari `last_run` (waktu
+    /// percobaan terakhir, berhasil atau gagal) supaya pengguna bisa membedakan
+    /// "jadwal jalan tapi selalu gagal" dari "jadwal tidak jalan sama sekali".
+    #[serde(default)]
+    pub last_success: Option<DateTime<Utc>>,
     /// Benar hanya bila folder tujuan sudah dipilih lewat dialog folder di versi
     /// aplikasi ini. Job lama (dibuat sebelum pemeriksaan itu ada) bernilai false
     /// setelah dimuat, sehingga jadwalnya tidak dijalankan sampai pengguna memilih
@@ -45,6 +50,7 @@ impl BackupJob {
             include_data: true,
             last_run: None,
             last_result: None,
+            last_success: None,
             // Job baru dianggap belum disetujui; app_save_backup_job menaikkannya
             // setelah folder tujuan lolos pemeriksaan dialog.
             folder_approved: false,
@@ -139,8 +145,14 @@ pub fn hasil_sukses(rows: u64, bytes: u64, path: &str) -> String {
 }
 
 pub fn record_run(job: &mut BackupJob, at: DateTime<Utc>, result: &str) {
+    // Waktu percobaan dicatat untuk berhasil maupun gagal: percobaan yang gagal
+    // tidak boleh diulang setiap putaran, dan jadwal berikutnya dihitung dari
+    // percobaan terakhir. Waktu keberhasilan disimpan terpisah.
     job.last_run = Some(at);
     job.last_result = Some(result.to_string());
+    if result == "ok" {
+        job.last_success = Some(at);
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -317,5 +329,104 @@ mod tests {
         let n = j.file_name(Utc::now());
         assert!(n.ends_with(".sql"));
         assert!(!n.contains(' '));
+    }
+}
+
+/// Penjaga agar satu job tidak berjalan dua kali sekaligus.
+///
+/// Penjadwal (tick 60 detik) dan tombol "Run now" di UI memakai jalur yang sama.
+/// Tanpa penjaga, job yang lambat bisa ditumpuk oleh tick berikutnya, dan tombol
+/// di UI bisa memulai salinan ketiga. Dua backup yang menulis ke berkas yang sama
+/// bukan cuma mubazir: hasilnya bisa berkas rusak.
+#[derive(Default)]
+pub struct Running {
+    ids: std::sync::Mutex<std::collections::HashSet<String>>,
+}
+
+impl Running {
+    /// True kalau job ini belum berjalan dan sekarang ditandai berjalan.
+    pub fn begin(&self, id: &str) -> bool {
+        match self.ids.lock() {
+            Ok(mut set) => set.insert(id.to_string()),
+            // Mutex beracun: menolak menjalankan lebih baik daripada menjalankan
+            // dua salinan tanpa saling tahu.
+            Err(_) => false,
+        }
+    }
+
+    pub fn end(&self, id: &str) {
+        if let Ok(mut set) = self.ids.lock() {
+            set.remove(id);
+        }
+    }
+
+    pub fn is_running(&self, id: &str) -> bool {
+        self.ids.lock().map(|set| set.contains(id)).unwrap_or(false)
+    }
+}
+
+#[cfg(test)]
+mod uji_running {
+    use super::*;
+
+    #[test]
+    fn satu_job_hanya_sekali_sampai_dilepas() {
+        let r = Running::default();
+        assert!(r.begin("job-1"));
+        assert!(!r.begin("job-1"));
+        assert!(r.is_running("job-1"));
+        r.end("job-1");
+        assert!(!r.is_running("job-1"));
+        assert!(r.begin("job-1"));
+    }
+
+    #[test]
+    fn dua_utas_berebut_satu_job_hanya_satu_yang_menang() {
+        use std::sync::Arc;
+        let r = Arc::new(Running::default());
+        let menang = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut utas = Vec::new();
+        for _ in 0..8 {
+            let r = r.clone();
+            let menang = menang.clone();
+            utas.push(std::thread::spawn(move || {
+                if r.begin("job-x") {
+                    menang.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                }
+            }));
+        }
+        for u in utas {
+            u.join().unwrap();
+        }
+        assert_eq!(menang.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+}
+
+#[cfg(test)]
+mod uji_record_run {
+    use super::*;
+    use chrono::TimeZone;
+
+    fn jam(detik: i64) -> DateTime<Utc> {
+        Utc.timestamp_opt(detik, 0).unwrap()
+    }
+
+    #[test]
+    fn kegagalan_memajukan_jadwal_tanpa_menggeser_waktu_berhasil() {
+        let mut j = BackupJob::new("malam", "conn-1", "db", "/backup");
+        record_run(&mut j, jam(1_000), "ok");
+        assert_eq!(j.last_run, Some(jam(1_000)));
+        assert_eq!(j.last_success, Some(jam(1_000)));
+        record_run(&mut j, jam(2_000), "failed: connection lost");
+        assert_eq!(j.last_run, Some(jam(2_000)));
+        assert_eq!(j.last_success, Some(jam(1_000)));
+        assert_eq!(j.last_result.as_deref(), Some("failed: connection lost"));
+    }
+
+    #[test]
+    fn job_lama_tanpa_kolom_last_success_tetap_dimuat() {
+        let teks = r#"{"id":"job-1","name":"a","connection_id":"c","database":"d","output_dir":"/b","every_minutes":60,"enabled":true,"include_data":true,"last_run":null,"last_result":null}"#;
+        let j: BackupJob = serde_json::from_str(teks).unwrap();
+        assert_eq!(j.last_success, None);
     }
 }

@@ -47,6 +47,10 @@ pub struct AppState {
     /// Catatan perbaikan yang lahir saat memuat berkas pengaturan (mis. port
     /// yang dijepit). Ditampilkan sekali di UI, bukan hanya di stderr.
     load_notes: std::sync::Mutex<Vec<String>>,
+    /// Job backup yang sedang berjalan. Penjadwal dan tombol "Run now" memakai
+    /// jalur yang sama, jadi tanpa penanda ini job yang lambat bisa dijalankan
+    /// dua kali sekaligus dan dua backup bisa menulis berkas yang sama.
+    running_jobs: schedule::Running,
 }
 
 impl AppState {
@@ -60,6 +64,7 @@ impl AppState {
             startup,
             paths: paths::ApprovedPaths::new(),
             load_notes: std::sync::Mutex::new(Vec::new()),
+            running_jobs: schedule::Running::default(),
         };
         // SEED DAFTAR FOLDER BACKUP DARI JOB TERSIMPAN. Alasan lengkapnya:
         //
@@ -374,6 +379,7 @@ pub struct JobDto {
     include_data: bool,
     last_run: Option<String>,
     last_result: Option<String>,
+    last_success: Option<String>,
     /// False berarti folder tujuan perlu dipilih ulang lewat dialog.
     folder_approved: bool,
 }
@@ -392,6 +398,7 @@ impl From<schedule::BackupJob> for JobDto {
             include_data: j.include_data,
             last_run: j.last_run.map(|d| d.to_rfc3339()),
             last_result: j.last_result,
+            last_success: j.last_success.map(|d| d.to_rfc3339()),
             folder_approved: j.folder_approved,
         }
     }
@@ -428,6 +435,7 @@ impl JobInput {
             include_data: self.include_data,
             last_run: None,
             last_result: None,
+            last_success: None,
             folder_approved: false,
         }
     }
@@ -1459,6 +1467,9 @@ async fn app_save_backup_job(state: State<'_, Arc<AppState>>, job: JobInput) -> 
     if let Some(old) = store.jobs.iter().find(|j| j.id == new_job.id) {
         new_job.last_run = old.last_run;
         new_job.last_result = old.last_result.clone();
+        // Waktu berhasil ikut dipertahankan: menyunting nama atau folder tidak
+        // boleh membuat riwayat "terakhir berhasil" tampak kosong.
+        new_job.last_success = old.last_success;
     }
     store.upsert(new_job);
     store.save(&path).map_err(err)
@@ -1472,7 +1483,27 @@ async fn app_delete_backup_job(state: State<'_, Arc<AppState>>, id: String) -> C
     store.save(&path).map_err(err)
 }
 
+/// Melepas penanda "job sedang berjalan" pada setiap jalur keluar, termasuk
+/// saat fungsi kembali lebih awal karena galat.
+struct JobRunGuard<'a> {
+    running: &'a schedule::Running,
+    id: String,
+}
+
+impl Drop for JobRunGuard<'_> {
+    fn drop(&mut self) {
+        self.running.end(&self.id);
+    }
+}
+
 async fn run_job(state: &AppState, id: &str) -> CmdResult<String> {
+    if !state.running_jobs.begin(id) {
+        return Err(format!("backup job {id} is already running"));
+    }
+    let _guard = JobRunGuard {
+        running: &state.running_jobs,
+        id: id.to_string(),
+    };
     let path = state.jobs_path();
     let mut store = schedule::JobStore::load(&path).map_err(err)?;
     let job = store
@@ -2051,6 +2082,16 @@ pub fn run(startup: Option<cli::StartupArgs>) {
                         Ok(s) => s,
                         Err(_) => continue,
                     };
+                    // Pekerjaan database lain (restore, dump, impor, kueri tab)
+                    // membuat putaran ini DILEWATI, bukan diantrekan: backup di
+                    // tengah restore menyalin data yang sedang berubah.
+                    let sibuk = {
+                        let sesi = scheduler_state.session.lock().await;
+                        sesi.as_ref().map(|s| s.is_busy()).unwrap_or(false)
+                    };
+                    if sibuk {
+                        continue;
+                    }
                     for job in schedule::due_jobs(&store.jobs, chrono::Utc::now()) {
                         // Job yang foldernya belum disetujui di sesi ini tidak
                         // dijalankan; pengguna melihat tandanya di daftar job.
@@ -2063,9 +2104,18 @@ pub fn run(startup: Option<cli::StartupArgs>) {
                             );
                             continue;
                         }
-                        if let Err(e) = run_job(&scheduler_state, &job.id).await {
-                            eprintln!("sqlsan: backup job \"{}\" failed: {}", job.name, e);
-                        }
+                        // Job dijalankan sebagai tugas terpisah: satu backup
+                        // besar tidak boleh menahan tick berikutnya, dan job lain
+                        // yang sudah jatuh tempo tidak ikut menunggu. Penjaga
+                        // `running_jobs` di run_job mencegah salinan ganda kalau
+                        // job yang sama masih berjalan saat tick berikutnya tiba.
+                        let st = scheduler_state.clone();
+                        let nama = job.name.clone();
+                        tauri::async_runtime::spawn(async move {
+                            if let Err(e) = run_job(&st, &job.id).await {
+                                eprintln!("sqlsan: backup job \"{nama}\" failed: {}", e);
+                            }
+                        });
                     }
                 }
             });

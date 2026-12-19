@@ -204,6 +204,7 @@ export type BackupJob = {
   include_data: boolean;
   last_run: string | null;
   last_result: string | null;
+  last_success: string | null;
   /** False: folder tujuan perlu dipilih ulang lewat dialog sebelum jadwal jalan. */
   folder_approved?: boolean;
 };

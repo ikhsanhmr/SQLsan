@@ -474,7 +474,12 @@ export async function scheduleDialog(connections: { id: string; name: string }[]
         r.append(
           el("strong", { text: j.name }),
           el("span", { class: "hint", text: `${j.connection_name || j.connection_id} · ${j.database} · every ${j.every_minutes} min` }),
-          el("span", { class: "hint", text: j.last_run ? `last ${j.last_run} (${j.last_result ?? "-"})` : "never" }),
+          el("span", {
+            class: "hint",
+            text: j.last_run
+              ? `last try ${j.last_run} (${j.last_result ?? "-"}); last success ${j.last_success ?? "never"}`
+              : "never",
+          }),
         );
         if (j.folder_approved === false) {
           // Job lama: foldernya belum pernah disetujui lewat dialog di versi ini,
@@ -558,6 +563,7 @@ export async function scheduleDialog(connections: { id: string; name: string }[]
               include_data: true,
               last_run: null,
               last_result: null,
+              last_success: null,
             };
             try {
               await api.saveJob(job);
