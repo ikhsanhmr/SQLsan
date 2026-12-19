@@ -1479,6 +1479,21 @@ async fn app_save_backup_job(state: State<'_, Arc<AppState>>, job: JobInput) -> 
         // Waktu berhasil ikut dipertahankan: menyunting nama atau folder tidak
         // boleh membuat riwayat "terakhir berhasil" tampak kosong.
         new_job.last_success = old.last_success;
+        // Folder tujuan berubah: berkas di folder LAMA tidak dihapus dan tidak
+        // dipangkas. Berkas itu adalah cadangan database pengguna, dan SQLsan
+        // tidak boleh memutuskan sendiri bahwa salinan lama tidak berharga
+        // (folder lama bisa jadi satu-satunya salinan, mis. setelah pindah ke
+        // drive eksternal). Pengguna diberi tahu lewat catatan pemuatan, bukan
+        // dibiarkan menebak.
+        if old.output_dir != new_job.output_dir {
+            let pesan = format!(
+                "Backup job \"{}\" now saves to {}. Files in the old folder {} were NOT deleted; they are still there and will not be pruned by this job.",
+                new_job.name, new_job.output_dir, old.output_dir
+            );
+            if let Ok(mut notes) = state.load_notes.lock() {
+                notes.push(pesan);
+            }
+        }
     }
     store.upsert(new_job);
     store.save(&path).map_err(err)
