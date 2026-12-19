@@ -3450,7 +3450,7 @@ dependencies = [
 
 [[package]]
 name = "sqlsan"
-version = "0.1.5"
+version = "0.1.11"
 dependencies = [
  "chrono",
  "keyring",
@@ -3469,7 +3469,7 @@ dependencies = [
 
 [[package]]
 name = "sqlsan-db"
-version = "0.1.5"
+version = "0.1.11"
 dependencies = [
  "chrono",
  "futures-util",
