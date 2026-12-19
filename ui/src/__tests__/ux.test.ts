@@ -198,6 +198,20 @@ describe("klasifikasi galat", () => {
     }
   });
 
+  it("galat yang tidak cocok pola mana pun tetap menyebut langkah berikutnya", () => {
+    // "Data too long for column 'name'" adalah contoh nyata galat yang tidak
+    // cocok satu pola pun di RULES: dulu sarannya kosong, jadi dialog hanya
+    // menampilkan pesan server tanpa satu pun langkah.
+    const info = explainError(new Error("Data too long for column 'name' at row 1"));
+    expect(info.kind).toBe("other");
+    expect(info.suggestion.length).toBeGreaterThan(20);
+    // Langkahnya nyata, bukan hanya "ada yang salah", dan tidak menebak sebab.
+    expect(info.suggestion).toMatch(/fix|read/i);
+    expect(info.suggestion.toLowerCase()).not.toContain("connection");
+    // Pesan server tetap utuh untuk bagian detail.
+    expect(info.message).toBe("Data too long for column 'name' at row 1");
+  });
+
   it("hanya galat koneksi yang memunculkan tombol pengaturan koneksi", () => {
     expect(explainError("Access denied for user 'x' (1045)").settings).toBe(true);
     expect(explainError("syntax error near SELECT (1064)").settings).toBe(false);
