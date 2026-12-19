@@ -1104,6 +1104,14 @@ export class ResultGrid {
     }
     const rows = this.view();
     const affected = this.rs.rows_affected;
+    // Katalog keadaan 3: hasil kosong yang sah disebut "0 rows · 0.42 s", bukan
+    // "0 rows shown" dengan satuan milidetik yang tidak berguna bagi pembaca.
+    if (rows.length === 0 && !this.filter && this.activeFilterCount() === 0) {
+      const seconds = (this.rs.elapsed_ms / 1000).toFixed(2);
+      this.statusText.textContent = `0 rows · ${seconds} s`;
+      this.root.classList.remove("filtering");
+      return;
+    }
     const target = this.editTarget ? `${this.editTarget.database}.${this.editTarget.table}` : "not a single table (edit off)";
     // Di bilah sempit ruang pager sempit: keterangan truncation sudah ada di toolbar
     // hasil dan target edit dipakai di tempat lain, jadi keduanya tidak ditulis di

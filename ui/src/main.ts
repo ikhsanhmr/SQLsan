@@ -1232,6 +1232,7 @@ async function runSql(sql: string, db?: string, table?: string) {
     grid.setResult(rs);
     syncRowButtons();
     firstRow.value = "1";
+    exportBtn.disabled = rs.rows.length === 0;
     const pageSize = grid.getPageSize();
     // Kueri yang membatasi barisnya sendiri tidak bisa ditambah lewat paging:
     // backend tidak menempelkan OFFSET saat SQL sudah punya LIMIT, jadi tombolnya
@@ -1279,7 +1280,13 @@ async function runSql(sql: string, db?: string, table?: string) {
       return;
     }
     // S6: hasil lama tidak boleh tampak seperti hasil query yang baru gagal.
-    grid.markStale("last query failed");
+    // Katalog keadaan 4: blok grid menyebut sebabnya, dan dialog galat yang
+    // sudah muncul memuat tindakannya, jadi blok ini tanpa tombol.
+    grid.showNotice({
+      title: "Query failed. No rows are shown.",
+      body: "The rows you saw before came from an earlier query and were cleared.",
+      status: "Query failed.",
+    });
     hideTruncation();
     setStatus("Query failed.");
     // Kalimat akibat diturunkan dari keadaan grid yang sebenarnya, bukan dari

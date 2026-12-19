@@ -41,8 +41,11 @@ describe("hasil basi", () => {
     expect(grid.currentSql()).toBe("");
   });
 
-  it("main.ts menandai basi pada kedua jalur galat", () => {
-    const hits = main.match(/grid\.markStale\(/g) ?? [];
-    expect(hits.length).toBeGreaterThanOrEqual(2);
+  it("main.ts membuang hasil lama pada kedua jalur galat", () => {
+    // markStale() dan showNotice() sama-sama mengosongkan hasil: keduanya
+    // menghapus baris lama supaya tidak tampak seperti hasil kueri yang gagal.
+    const stale = main.match(/grid\.markStale\(/g) ?? [];
+    const notice = main.match(/grid\.showNotice\(/g) ?? [];
+    expect(stale.length + notice.length).toBeGreaterThanOrEqual(2);
   });
 });
