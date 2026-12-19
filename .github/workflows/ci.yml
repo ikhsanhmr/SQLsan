@@ -8,6 +8,22 @@ on:
   pull_request:
 
 jobs:
+  # Gerbang versi jalan di setiap PR, bukan hanya saat tag. Rilis 0.1.15
+  # sempat terbit dengan Cargo.lock mencatat sqlsan-db 0.1.14 dan
+  # ui/package-lock.json masih 0.1.14; waktu itu pemeriksaan versi hanya ada
+  # di alur rilis, jadi ketidakcocokan itu baru terlihat setelah tag terbit.
+  # Di sini terlihat di PR yang menyebabkannya.
+  gerbang-versi:
+    name: Gerbang versi (sembilan tempat)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Versi konsisten di semua tempat
+        run: node scripts/check-versions.mjs
+
   ui:
     name: Frontend (tipe + unit test + build)
     runs-on: ubuntu-latest
