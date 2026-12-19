@@ -1403,11 +1403,10 @@ async fn perform_backup(job: &schedule::BackupJob, state: &AppState) -> Result<S
     match result {
         Ok(st) => {
             out.commit().map_err(|e| e.to_string())?;
-            Ok(format!(
-                "ok: {} rows -> {}",
-                st.rows,
-                file_path.display()
-            ))
+            // Ukuran berkas ikut dicatat: backup yang "berhasil" tetapi kosong
+            // harus bisa dikenali dari catatan jalannya.
+            let bytes = std::fs::metadata(&file_path).map(|m| m.len()).unwrap_or(0);
+            Ok(schedule::hasil_sukses(st.rows, bytes, &file_path.display().to_string()))
         }
         Err(e) => Err(e.to_string()),
     }

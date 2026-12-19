@@ -128,6 +128,16 @@ pub fn due_jobs(jobs: &[BackupJob], now: DateTime<Utc>) -> Vec<BackupJob> {
         .collect()
 }
 
+/// Hasil satu kali jalan yang sukses, dalam bentuk yang disimpan ke jadwal dan
+/// ditampilkan di dialog.
+///
+/// Ukuran berkas ikut dicatat: tanpa itu pengguna tidak bisa membedakan backup
+/// yang benar-benar berisi data dari backup yang kosong tetapi "berhasil".
+pub fn hasil_sukses(rows: u64, bytes: u64, path: &str) -> String {
+    let kb = bytes as f64 / 1024.0;
+    format!("ok: {rows} rows, {kb:.1} KB -> {path}")
+}
+
 pub fn record_run(job: &mut BackupJob, at: DateTime<Utc>, result: &str) {
     job.last_run = Some(at);
     job.last_result = Some(result.to_string());
@@ -219,6 +229,19 @@ pub fn unique_path(dir: &str, name: &str) -> DbResult<PathBuf> {
         i += 1;
     }
     Ok(p)
+}
+
+#[cfg(test)]
+mod uji_hasil {
+    use super::*;
+
+    #[test]
+    fn hasil_sukses_menyebut_baris_ukuran_dan_path() {
+        let h = hasil_sukses(120, 2048, "/tmp/backup.sql");
+        assert!(h.starts_with("ok: 120 rows"), "hasil: {h}");
+        assert!(h.contains("2.0 KB"), "hasil: {h}");
+        assert!(h.contains("/tmp/backup.sql"), "hasil: {h}");
+    }
 }
 
 #[cfg(test)]
