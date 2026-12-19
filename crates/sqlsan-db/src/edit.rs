@@ -36,8 +36,39 @@ fn ident_list(cols: &[(String, Cell)]) -> String {
         .join(", ")
 }
 
+/// Peringatan portabilitas untuk nilai tanggal nol pada edit ini, atau None.
+///
+/// MariaDB menerima 0000-00-00, MySQL 8 menolaknya kecuali NO_ZERO_DATE mati.
+/// Penyimpanan TIDAK diblokir: ini keputusan pengguna, jadi yang diberikan hanya
+/// keterangan dan pilihan.
+pub fn zero_date_note(edit: &RowEdit) -> Option<String> {
+    let kena = edit
+        .values
+        .iter()
+        .chain(edit.key.iter())
+        .any(|(_, v)| crate::value::is_zero_date(&v.to_display()));
+    if !kena {
+        return None;
+    }
+    Some(
+        "0000-00-00 is accepted by MariaDB but rejected by MySQL 8 unless NO_ZERO_DATE is off. \
+         Keep it, or use another date."
+            .to_string(),
+    )
+}
+
 /// SQL pratinjau (literal sudah di-escape) yang ditampilkan sebelum disimpan.
 pub fn preview_sql(edit: &RowEdit) -> DbResult<String> {
+    let sql = preview_sql_body(edit)?;
+    // Catatan portabilitas ikut di pratinjau, bukan hanya di pesan sesudah simpan:
+    // pengguna melihat akibatnya sebelum menekan tombol simpan.
+    Ok(match zero_date_note(edit) {
+        Some(note) => format!("{sql}\n-- {note}"),
+        None => sql,
+    })
+}
+
+fn preview_sql_body(edit: &RowEdit) -> DbResult<String> {
     if edit.table.trim().is_empty() {
         return Err(DbError::Msg("No table selected".into()));
     }
@@ -191,6 +222,52 @@ pub fn quote_cell(cell: &Cell) -> String {
     match cell {
         Cell::Text(s) => quote_string(s),
         other => other.to_sql_literal(),
+    }
+}
+
+#[cfg(test)]
+mod uji_zero_date {
+    use super::*;
+
+    fn edit(values: Vec<(&str, Cell)>) -> RowEdit {
+        RowEdit {
+            database: "db".into(),
+            table: "t".into(),
+            kind: EditKind::Insert,
+            key: Vec::new(),
+            values: values
+                .into_iter()
+                .map(|(k, v)| (k.to_string(), v))
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn tanggal_nol_diberitahukan_di_pratinjau_tanpa_memblokir() {
+        let e = edit(vec![
+            ("nama", Cell::Text("uji".into())),
+            ("dt", Cell::Text("0000-00-00".into())),
+        ]);
+        let catatan = zero_date_note(&e).expect("tanggal nol harus diberitahukan");
+        assert!(catatan.contains("MySQL 8"), "catatan: {catatan}");
+        assert!(catatan.contains("MariaDB"), "catatan: {catatan}");
+        // Pratinjau tetap berisi SQL yang bisa dijalankan, ditambah catatan.
+        let sql = preview_sql(&e).unwrap();
+        assert!(sql.starts_with("INSERT INTO"), "pratinjau: {sql}");
+        assert!(sql.contains("-- 0000-00-00"), "pratinjau: {sql}");
+        // Tidak ada penolakan: fungsi ini hanya memberi keterangan.
+        assert!(zero_date_note(&e).is_some());
+    }
+
+    #[test]
+    fn tanggal_biasa_tidak_memunculkan_catatan() {
+        let e = edit(vec![
+            ("nama", Cell::Text("uji".into())),
+            ("dt", Cell::Text("2026-02-01".into())),
+        ]);
+        assert!(zero_date_note(&e).is_none());
+        let sql = preview_sql(&e).unwrap();
+        assert!(!sql.contains("--"), "pratinjau tanpa catatan: {sql}");
     }
 }
 

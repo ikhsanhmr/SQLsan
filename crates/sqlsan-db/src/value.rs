@@ -64,6 +64,22 @@ pub fn format_float(v: f64) -> String {
     }
 }
 
+/// Apakah teks ini tanggal nol, mis. "0000-00-00" atau "0000-00-00 00:00:00"?
+///
+/// MariaDB menerimanya, MySQL 8 menolaknya kecuali NO_ZERO_DATE dimatikan, jadi
+/// nilai seperti ini perlu diberitahukan ke pengguna saat menyimpan dan saat
+/// mem-dump.
+pub fn is_zero_date(v: &str) -> bool {
+    let v = v.trim();
+    if !v.starts_with("0000-00-00") {
+        return false;
+    }
+    match v[10..].chars().next() {
+        None => true,
+        Some(c) => c == ' ' || c == 'T',
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ColumnMeta {
     pub name: String,
