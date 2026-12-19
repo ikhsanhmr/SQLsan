@@ -9,6 +9,7 @@ import { confirmDialog, describeError, el, errorModal, menuKeyboard, modal, plac
 import { ROW_HEIGHT, cellText, filterRows, isNull, resultTable, sortRows, visibleRange, type Cell, type SortSpec } from "./lib";
 import { copyText, rowsToText, type CopyFormat } from "./copy";
 import { buildWhere } from "./where";
+import { hasZeroDate, ZERO_DATE_NOTICE } from "./zero-date";
 
 export { ROW_HEIGHT };
 
@@ -1045,6 +1046,11 @@ export class ResultGrid {
         );
       } else {
         toast(affected === 1 ? "Changes saved." : `Changes saved in ${affected} rows.`);
+        // P2-8: nilai 0000-00-00 tidak portabel ke MySQL 8. Simpan tetap
+        // dilakukan; pengguna hanya diberi tahu apa yang baru saja ia simpan.
+        if (hasZeroDate([...edit.values, ...edit.key].map(([, c]) => c))) {
+          toast(ZERO_DATE_NOTICE, "warn");
+        }
       }
       this.handlers.onPage(this.page);
     } catch (e) {

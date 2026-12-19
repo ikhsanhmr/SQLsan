@@ -1147,3 +1147,9 @@ input:disabled, select:disabled, textarea:disabled, button:disabled {
   .theme-row { padding: 3px 8px; }
   .pref-head { margin-top: 8px; }
 }
+
+/* P2-11: catatan perbedaan server (menu Help). Teksnya panjang dan harus
+   terbaca, jadi lebarnya dibatasi supaya baris tidak melebar sepanjang jendela. */
+.server-notes h3 { font: 600 var(--fs-130) "Segoe UI", sans-serif; color: var(--text); margin: 0 0 4px; }
+.server-notes p { font: var(--fs-125)/1.55 "Segoe UI", sans-serif; color: var(--text); margin: 0 0 14px; max-width: 62ch; }
+.server-notes p:last-child { margin-bottom: 0; }

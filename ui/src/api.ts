@@ -338,7 +338,15 @@ export const api = {
 
   // backup / restore / impor
   dump: (path: string, opts: DumpOptions, overwrite = false) =>
-    call<{ tables: number; rows: number; bytes: number; elapsed_ms: number }>("db_dump", { path, opts, overwrite }),
+    call<{
+      tables: number;
+      rows: number;
+      bytes: number;
+      elapsed_ms: number;
+      /// Baris yang memuat tanggal nol (0000-00-00); MySQL 8 menolaknya saat
+      /// NO_ZERO_DATE aktif, jadi jumlahnya diberitahukan setelah backup.
+      zero_date_rows: number;
+    }>("db_dump", { path, opts, overwrite }),
   restore: (path: string, confirmed: boolean) =>
     call<{ statements: number; elapsed_ms: number }>("db_restore", { path, confirmed }),
   importCsv: (path: string, database: string, table: string, hasHeader: boolean) =>
