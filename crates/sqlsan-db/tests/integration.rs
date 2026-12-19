@@ -2493,7 +2493,6 @@ async fn mysql_single_table_of_propagates_prepare_errors() {
     );
 }
 
-
 /// MySQL 8 dengan `caching_sha2_password` harus bisa masuk TANPA TLS.
 ///
 /// Plugin itu bawaan MySQL 8, jadi mematikan SSL tidak boleh membuat akun biasa
