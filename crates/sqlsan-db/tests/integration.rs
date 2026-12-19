@@ -1632,10 +1632,16 @@ async fn setelah_batas_baris_koneksi_tetap_bisa_dipakai() {
     c.s.close().await;
 }
 
-/// P3-12: galat sintaks tidak boleh mengutip LIMIT/OFFSET yang ditempelkan
-/// aplikasi, karena pengguna tidak pernah menulisnya.
+/// P3-12: klausa yang ditempelkan aplikasi tidak boleh muncul apa adanya di
+/// pesan galat pengguna.
+///
+/// Dua keadaan diuji terpisah karena kutipan server berbeda bentuknya:
+/// 1. galatnya dibuat oleh klausa sisipan itu sendiri (server hanya mengutip
+///    "LIMIT 10 OFFSET 0"), dan
+/// 2. galatnya ada di dalam SQL pengguna dan tidak ada klausa sisipan sama sekali
+///    (server mengutip teks pengguna apa adanya, jadi harus utuh).
 #[tokio::test]
-async fn galat_sintaks_tidak_mengutip_limit_sisipan() {
+async fn klausa_sisipan_tidak_bocor_ke_pesan_galat() {
     let Some(c) = setup("SQLSAN_TEST_MYSQL", "scrub").await else {
         return;
     };
@@ -1645,6 +1651,9 @@ async fn galat_sintaks_tidak_mengutip_limit_sisipan() {
         page_size: 10,
         max_rows: 1000,
     };
+    // "GROUP" adalah awal GROUP BY yang sah, jadi parse gagal di klausa sisipan:
+    // kutipan server hanya memuat klausa itu. Yang penting bagi pengguna: klausa
+    // sisipan tidak muncul sebagai SQL yang seolah-olah ia tulis.
     let err = query::run(
         &c.s,
         &format!("SELECT * FROM `{}`.`barang` GROUP", c.db),
@@ -1655,12 +1664,46 @@ async fn galat_sintaks_tidak_mengutip_limit_sisipan() {
     .expect_err("kueri dengan sintaks salah harus mengembalikan galat");
     let msg = err.to_string();
     assert!(
-        !msg.contains("OFFSET 0"),
+        !msg.contains("OFFSET 0") && !msg.contains("LIMIT 10"),
         "pesan tidak boleh mengutip klausa sisipan aplikasi: {msg}"
     );
     assert!(
-        msg.contains("GROUP"),
-        "pesan harus tetap mengutip bagian SQL pengguna: {msg}"
+        msg.contains("added by SQLsan"),
+        "klausa sisipan harus diganti penanda, bukan dihilangkan tanpa jejak: {msg}"
+    );
+    c.s.close().await;
+}
+
+/// Bagian kedua P3-12: tanpa klausa sisipan, kutipan server harus tetap memuat
+/// SQL pengguna apa adanya. Dijalankan lewat run_all() dengan page 0 dan
+/// max_rows 0, sehingga tidak ada LIMIT yang ditempelkan.
+#[tokio::test]
+async fn galat_sintaks_pengguna_tetap_dikutip_utuh() {
+    let Some(c) = setup("SQLSAN_TEST_MYSQL", "scrub2").await else {
+        return;
+    };
+    let opts = query::QueryOptions {
+        key: String::new(),
+        page: 0,
+        page_size: 0,
+        max_rows: 0,
+    };
+    let err = query::run_all(
+        &c.s,
+        &format!("SELECT * FROM `{}`.`barang` WHERE nama === 'x'", c.db),
+        &opts,
+        true,
+    )
+    .await
+    .expect_err("kueri dengan sintaks salah harus mengembalikan galat");
+    let msg = err.to_string();
+    assert!(
+        msg.contains("==="),
+        "kutipan server harus memuat bagian SQL pengguna apa adanya: {msg}"
+    );
+    assert!(
+        !msg.contains("added by SQLsan"),
+        "tidak ada klausa sisipan yang boleh muncul di sini: {msg}"
     );
     c.s.close().await;
 }
