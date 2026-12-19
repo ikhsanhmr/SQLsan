@@ -2259,7 +2259,23 @@ async fn p1_1_kasus_bersih_tetap_dipaginasi() {
         ),
     )
     .await;
-    assert_paged_distinct(&s, &format!("TABLE {}", t)).await;
+    // TABLE bukan SELECT: bentuk ini tidak boleh dipaginasi (MariaDB tidak
+    // mengenalnya, dan LIMIT sisipan menghasilkan 1064 di sana). Yang diuji:
+    // pernyataannya berjalan apa adanya, dan galatnya bukan dari LIMIT kita.
+    let rs_table = query::run(&s, &format!("TABLE {}", t), &page_opts(1, 5), true).await;
+    if let Ok(rs) = rs_table {
+        assert!(!rs.pageable, "TABLE tidak boleh dianggap bisa dipaginasi");
+        assert!(
+            rs.rows.len() > 5,
+            "TABLE mengembalikan seluruh baris tanpa LIMIT"
+        );
+    } else {
+        let pesan = rs_table.err().unwrap().to_string();
+        assert!(
+            !pesan.to_lowercase().contains("limit"),
+            "galat TABLE tidak boleh menyebut LIMIT sisipan: {pesan}"
+        );
+    }
 
     // LIMIT di subkueri (derived table) bukan LIMIT tingkat atas
     assert_paged_distinct(

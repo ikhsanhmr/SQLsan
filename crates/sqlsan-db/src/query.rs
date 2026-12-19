@@ -81,7 +81,12 @@ impl Default for QueryOptions {
 pub fn can_paginate(sql: &str) -> bool {
     let body = trim_trailing_semicolon(sql);
     let kw = first_keyword(body);
-    let select_like = matches!(kw.as_str(), "SELECT" | "WITH" | "TABLE");
+    // `TABLE t` (MySQL 8.0.19+) adalah bentuk pernyataan sendiri, bukan SELECT.
+    // MariaDB tidak mengenalnya, dan LIMIT yang ditempelkan ke bentuk apa pun
+    // yang tidak menerimanya menghasilkan galat sintaks 1064 yang menyebut
+    // LIMIT sisipan kita. Karena itu hanya SELECT/WITH yang boleh dipaginasi;
+    // bentuk lain berjalan apa adanya.
+    let select_like = matches!(kw.as_str(), "SELECT" | "WITH");
     let has_limit = has_top_level_keyword(body, "LIMIT");
     // LIMIT setelah FOR UPDATE / LOCK IN SHARE MODE adalah galat sintaks di MySQL,
     // jadi kueri yang mengunci baris tidak boleh dipaginasi.
@@ -806,6 +811,10 @@ mod paging_rules {
             "CALL p()",
             "VALUES ROW(1), ROW(2)",
             "UPDATE t SET a = 1 WHERE id = 2",
+            // MySQL 8.0.19+ mengenal bentuk ini, MariaDB tidak; LIMIT yang
+            // ditempelkan ke bentuk yang tidak menerimanya = galat sintaks 1064.
+            "TABLE t",
+            "TABLE t ORDER BY id",
         ] {
             assert!(!can_paginate(sql), "harus ditolak: {sql}");
             let built = build_paged_sql(sql, 2, 200);
@@ -820,7 +829,6 @@ mod paging_rules {
             "SELECT id FROM t",
             "SELECT id FROM t ORDER BY id",
             "WITH x AS (SELECT 1) SELECT * FROM x",
-            "TABLE t",
             "SELECT id FROM t WHERE id IN (SELECT id FROM t2 LIMIT 10)",
             "SELECT id, 'FOR UPDATE' AS x FROM t",
             "SELECT id FROM t /* komentar */",
