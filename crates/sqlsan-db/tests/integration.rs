@@ -2259,7 +2259,12 @@ async fn p1_1_kasus_bersih_tetap_dipaginasi() {
         ),
     )
     .await;
-    assert_paged_distinct(&s, &format!("TABLE {}", t)).await;
+    // P1-3: `TABLE t` TIDAK boleh dipaginasi. Server menolak `TABLE t LIMIT n`
+    // sebagai galat sintaks, jadi menuntut paginasi di sini berarti menuntut
+    // aplikasi mengirim SQL yang pasti ditolak. Kasus ini pindah dari daftar
+    // "harus dipaginasi" ke daftar "tidak boleh dipaginasi"; asersi SELECT di
+    // atas tetap apa adanya.
+    assert_not_paged(&s, &format!("TABLE {}", t)).await;
 
     // LIMIT di subkueri (derived table) bukan LIMIT tingkat atas
     assert_paged_distinct(
