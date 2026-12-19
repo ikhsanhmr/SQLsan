@@ -28,6 +28,10 @@ pub struct BackupJob {
     /// "jadwal jalan tapi selalu gagal" dari "jadwal tidak jalan sama sekali".
     #[serde(default)]
     pub last_success: Option<DateTime<Utc>>,
+    /// Jumlah berkas backup job ini yang disimpan di folder tujuan. Berkas yang
+    /// lebih tua dipangkas sesudah backup berhasil. Tidak pernah nol: minimal 1.
+    #[serde(default = "keep_bawaan")]
+    pub keep: u32,
     /// Benar hanya bila folder tujuan sudah dipilih lewat dialog folder di versi
     /// aplikasi ini. Job lama (dibuat sebelum pemeriksaan itu ada) bernilai false
     /// setelah dimuat, sehingga jadwalnya tidak dijalankan sampai pengguna memilih
@@ -51,6 +55,7 @@ impl BackupJob {
             last_run: None,
             last_result: None,
             last_success: None,
+            keep: keep_bawaan(),
             // Job baru dianggap belum disetujui; app_save_backup_job menaikkannya
             // setelah folder tujuan lolos pemeriksaan dialog.
             folder_approved: false,
@@ -70,6 +75,18 @@ impl BackupJob {
             .filter(|s| !s.trim().is_empty())
             .unwrap_or("(unnamed job)")
             .to_string();
+        if let Some(v) = obj.get("keep") {
+            let n = v.as_i64().unwrap_or(0);
+            if n < 1 {
+                notes.push(format!("{label}: keep {n} is below 1, set to 1"));
+                obj.insert("keep".to_string(), serde_json::Value::from(1u32));
+            } else if n > i64::from(KEEP_MAKS) {
+                notes.push(format!(
+                    "{label}: keep {n} is above {KEEP_MAKS}, set to {KEEP_MAKS}"
+                ));
+                obj.insert("keep".to_string(), serde_json::Value::from(KEEP_MAKS));
+            }
+        }
         if let Some(v) = obj.get_mut("every_minutes") {
             let n = v.as_i64().unwrap_or(0);
             if n < 5 {
@@ -100,6 +117,25 @@ impl BackupJob {
             at.format("%Y%m%d-%H%M%S")
         )
     }
+}
+
+/// Berkas backup yang disimpan per job kalau pengguna tidak menyebut angka.
+/// Angka 7 sama dengan acuan Larasan.
+pub fn keep_bawaan() -> u32 {
+    7
+}
+
+/// Batas atas yang boleh dipilih pengguna.
+pub const KEEP_MAKS: u32 = 365;
+
+/// Periksa angka "simpan berapa berkas". Nol ditolak dengan pesan yang bisa
+/// dibaca pengguna; angka di atas batas atas dijepit, bukan ditolak, karena
+/// niatnya jelas (menyimpan banyak) dan menolak hanya memaksa mengulang.
+pub fn validate_keep(keep: u32) -> DbResult<u32> {
+    if keep == 0 {
+        return Err(DbError::Denied("keep at least 1 backup".to_string()));
+    }
+    Ok(keep.min(KEEP_MAKS))
 }
 
 fn sanitize(s: &str) -> String {
@@ -412,6 +448,20 @@ mod uji_record_run {
     }
 
     #[test]
+    fn job_tersimpan_dengan_keep_nol_dinaikkan_ke_satu_dengan_catatan() {
+        let mut entry = serde_json::json!({
+            "id": "job-1", "name": "malam", "keep": 0, "every_minutes": 60
+        });
+        let mut notes = Vec::new();
+        BackupJob::fix_json_entry(&mut entry, &mut notes);
+        assert_eq!(entry["keep"], serde_json::json!(1));
+        assert!(
+            notes.iter().any(|n| n.contains("keep 0 is below 1")),
+            "{notes:?}"
+        );
+    }
+
+    #[test]
     fn kegagalan_memajukan_jadwal_tanpa_menggeser_waktu_berhasil() {
         let mut j = BackupJob::new("malam", "conn-1", "db", "/backup");
         record_run(&mut j, jam(1_000), "ok");
@@ -424,9 +474,128 @@ mod uji_record_run {
     }
 
     #[test]
+    fn angka_simpan_bawaan_tujuh_dan_nol_ditolak() {
+        assert_eq!(keep_bawaan(), 7);
+        assert_eq!(validate_keep(1).unwrap(), 1);
+        assert_eq!(validate_keep(365).unwrap(), 365);
+        assert_eq!(validate_keep(400).unwrap(), 365);
+        let e = validate_keep(0).unwrap_err().to_string();
+        assert!(e.contains("keep at least 1 backup"), "{e}");
+    }
+
+    #[test]
     fn job_lama_tanpa_kolom_last_success_tetap_dimuat() {
         let teks = r#"{"id":"job-1","name":"a","connection_id":"c","database":"d","output_dir":"/b","every_minutes":60,"enabled":true,"include_data":true,"last_run":null,"last_result":null}"#;
         let j: BackupJob = serde_json::from_str(teks).unwrap();
         assert_eq!(j.last_success, None);
+    }
+}
+
+/// Waktu pembuatan dari nama berkas backup milik `job_name`, atau None kalau
+/// berkas itu bukan miliknya. Nama dibuat oleh `BackupJob::file_name`, jadi
+/// bentuknya `<nama job yang disanitasi>-YYYYMMDD-HHMMSS.sql`.
+pub fn job_file_stamp(job_name: &str, file_name: &str) -> Option<DateTime<Utc>> {
+    let awalan = format!("{}-", sanitize(job_name));
+    let sisa = file_name.strip_prefix(&awalan)?;
+    let cap = sisa.strip_suffix(".sql")?;
+    chrono::NaiveDateTime::parse_from_str(cap, "%Y%m%d-%H%M%S")
+        .ok()
+        .map(|d| d.and_utc())
+}
+
+/// Pilih berkas yang dipangkas: sisakan `keep` yang terbaru, hapus sisanya.
+/// `keep` tidak pernah turun ke nol - menghapus semua berkas berarti menghapus
+/// satu-satunya salinan yang dimiliki pengguna.
+pub fn prune_pick(mut berkas: Vec<(PathBuf, DateTime<Utc>)>, keep: u32) -> Vec<PathBuf> {
+    let simpan = keep.max(1) as usize;
+    berkas.sort_by_key(|(_, waktu)| std::cmp::Reverse(*waktu));
+    berkas.into_iter().skip(simpan).map(|(p, _)| p).collect()
+}
+
+/// Pangkas berkas backup milik satu job di folder tujuannya. Berkas milik job
+/// lain atau berkas asing tidak pernah disentuh.
+pub fn prune_dir(dir: &Path, job_name: &str, keep: u32) -> DbResult<Vec<PathBuf>> {
+    let mut kandidat: Vec<(PathBuf, DateTime<Utc>)> = Vec::new();
+    let entries = std::fs::read_dir(dir).map_err(DbError::Io)?;
+    for entry in entries.flatten() {
+        let nama = entry.file_name().to_string_lossy().to_string();
+        if let Some(stamp) = job_file_stamp(job_name, &nama) {
+            kandidat.push((entry.path(), stamp));
+        }
+    }
+    let hapus = prune_pick(kandidat, keep);
+    let mut terhapus = Vec::new();
+    for p in hapus {
+        if std::fs::remove_file(&p).is_ok() {
+            terhapus.push(p);
+        }
+    }
+    Ok(terhapus)
+}
+
+#[cfg(test)]
+mod uji_prune {
+    use super::*;
+    use chrono::TimeZone;
+
+    fn jam(detik: i64) -> DateTime<Utc> {
+        Utc.timestamp_opt(detik, 0).unwrap()
+    }
+
+    #[test]
+    fn sisakan_yang_terbaru_dan_hapus_sisanya() {
+        let berkas = vec![
+            (PathBuf::from("a"), jam(100)),
+            (PathBuf::from("b"), jam(300)),
+            (PathBuf::from("c"), jam(200)),
+        ];
+        let hapus = prune_pick(berkas, 2);
+        assert_eq!(hapus, vec![PathBuf::from("a")]);
+    }
+
+    #[test]
+    fn keep_nol_tetap_menyisakan_satu_berkas() {
+        let berkas = vec![
+            (PathBuf::from("a"), jam(100)),
+            (PathBuf::from("b"), jam(300)),
+        ];
+        let hapus = prune_pick(berkas, 0);
+        assert_eq!(hapus, vec![PathBuf::from("a")]);
+    }
+
+    #[test]
+    fn hanya_berkas_milik_job_ini_yang_dihitung() {
+        assert!(job_file_stamp("malam", "malam-20261220-010203.sql").is_some());
+        // Job lain, nama tanpa cap waktu, dan ekstensi lain tidak dihitung.
+        assert!(job_file_stamp("malam", "pagi-20261220-010203.sql").is_none());
+        assert!(job_file_stamp("malam", "malam-cadangan.sql").is_none());
+        assert!(job_file_stamp("malam", "malam-20261220-010203.zip").is_none());
+        // Nama job yang disanitasi tetap cocok: spasi jadi garis bawah.
+        assert!(job_file_stamp("backup malam", "backup_malam-20261220-010203.sql").is_some());
+    }
+
+    #[test]
+    fn pangkas_folder_sungguhan_hanya_menyentuh_berkas_job_itu() {
+        let dir = std::env::temp_dir().join(format!("sqlsan_prune_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for (nama, isi) in [
+            ("malam-20261218-010000.sql", "lama"),
+            ("malam-20261219-010000.sql", "tengah"),
+            ("malam-20261220-010000.sql", "baru"),
+            ("pagi-20261220-010000.sql", "job lain"),
+            ("catatan.txt", "bukan backup"),
+        ] {
+            std::fs::write(dir.join(nama), isi).unwrap();
+        }
+        let hapus = prune_dir(&dir, "malam", 2).unwrap();
+        assert_eq!(hapus.len(), 1, "harus tepat satu yang dipangkas: {hapus:?}");
+        assert!(dir.join("malam-20261219-010000.sql").exists());
+        assert!(dir.join("malam-20261220-010000.sql").exists());
+        assert!(!dir.join("malam-20261218-010000.sql").exists());
+        // Milik job lain dan berkas asing tetap utuh.
+        assert!(dir.join("pagi-20261220-010000.sql").exists());
+        assert!(dir.join("catatan.txt").exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

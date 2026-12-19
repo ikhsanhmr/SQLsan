@@ -473,7 +473,7 @@ export async function scheduleDialog(connections: { id: string; name: string }[]
         const r = el("div", { class: "drow" });
         r.append(
           el("strong", { text: j.name }),
-          el("span", { class: "hint", text: `${j.connection_name || j.connection_id} · ${j.database} · every ${j.every_minutes} min` }),
+          el("span", { class: "hint", text: `${j.connection_name || j.connection_id} · ${j.database} · every ${j.every_minutes} min · keep ${j.keep}` }),
           el("span", {
             class: "hint",
             text: j.last_run
@@ -524,6 +524,9 @@ export async function scheduleDialog(connections: { id: string; name: string }[]
     const name = el("input", { type: "text", value: `backup ${db}` }) as HTMLInputElement;
     const database = el("input", { type: "text", value: db }) as HTMLInputElement;
     const every = el("input", { type: "number", value: "1440" }) as HTMLInputElement;
+    // Berkas backup yang disimpan sesudah backup berhasil. 0 tidak masuk akal
+    // (pengguna kehilangan semua salinan lama) dan ditolak backend.
+    const keep = el("input", { type: "number", value: "7", min: "1", max: "365" }) as HTMLInputElement;
     const dir = el("input", { type: "text", placeholder: "target folder" }) as HTMLInputElement;
     modal({
       title: "New backup schedule",
@@ -532,6 +535,7 @@ export async function scheduleDialog(connections: { id: string; name: string }[]
         el("label", { class: "field" }, [el("span", { text: "Connection" }), connSel]),
         el("label", { class: "field" }, [el("span", { text: "Database" }), database]),
         el("label", { class: "field" }, [el("span", { text: "Every (minutes)" }), every]),
+        el("label", { class: "field" }, [el("span", { text: "Keep files" }), keep]),
         el("label", { class: "field" }, [el("span", { text: "Folder" }), dir]),
       ]),
       buttons: [
@@ -559,6 +563,7 @@ export async function scheduleDialog(connections: { id: string; name: string }[]
               database: database.value.trim(),
               output_dir: dir.value.trim(),
               every_minutes: Number(every.value) || 1440,
+              keep: Number(keep.value) || 7,
               enabled: true,
               include_data: true,
               last_run: null,

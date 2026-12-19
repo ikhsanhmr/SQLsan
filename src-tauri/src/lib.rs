@@ -375,11 +375,14 @@ pub struct JobDto {
     database: String,
     output_dir: String,
     every_minutes: u32,
+    #[serde(default = "sqlsan_db::schedule::keep_bawaan")]
+    keep: u32,
     enabled: bool,
     include_data: bool,
     last_run: Option<String>,
     last_result: Option<String>,
     last_success: Option<String>,
+    keep: u32,
     /// False berarti folder tujuan perlu dipilih ulang lewat dialog.
     folder_approved: bool,
 }
@@ -399,6 +402,7 @@ impl From<schedule::BackupJob> for JobDto {
             last_run: j.last_run.map(|d| d.to_rfc3339()),
             last_result: j.last_result,
             last_success: j.last_success.map(|d| d.to_rfc3339()),
+            keep: j.keep,
             folder_approved: j.folder_approved,
         }
     }
@@ -436,6 +440,7 @@ impl JobInput {
             last_run: None,
             last_result: None,
             last_success: None,
+            keep: self.keep,
             folder_approved: false,
         }
     }
@@ -1456,7 +1461,11 @@ async fn app_list_backup_jobs(state: State<'_, Arc<AppState>>) -> CmdResult<Vec<
 async fn app_save_backup_job(state: State<'_, Arc<AppState>>, job: JobInput) -> CmdResult<()> {
     let path = state.jobs_path();
     let mut store = schedule::JobStore::load(&path).map_err(err)?;
+    // Angka "simpan berapa berkas" diperiksa sebelum apa pun disimpan: 0 berarti
+    // pengguna akan kehilangan semua backup lamanya, jadi ditolak dengan pesan.
+    let keep = job.keep;
     let mut new_job = job.into_job();
+    new_job.keep = schedule::validate_keep(keep).map_err(err)?;
     // WAJIB: folder tujuan harus berasal dari dialog. Tanpa ini webview bisa
     // menyimpan job yang menulis dump ke folder mana pun. Pesannya menyebut nama
     // job supaya pengguna tahu job mana yang perlu diperbaiki.
@@ -1524,6 +1533,26 @@ async fn run_job(state: &AppState, id: &str) -> CmdResult<String> {
     };
     if let Some(j) = store.jobs.iter_mut().find(|j| j.id == id) {
         schedule::record_run(j, chrono::Utc::now(), &status);
+    }
+    // Pemangkasan HANYA sesudah backup berhasil: kalau backup baru gagal, berkas
+    // lama adalah satu-satunya salinan yang dimiliki pengguna.
+    if outcome.is_ok() {
+        match schedule::prune_dir(
+            std::path::Path::new(&job.output_dir),
+            &job.name,
+            job.keep,
+        ) {
+            Ok(hapus) if !hapus.is_empty() => eprintln!(
+                "sqlsan: pruned {} old backup file(s) for job \"{}\"",
+                hapus.len(),
+                job.name
+            ),
+            Ok(_) => {}
+            Err(e) => eprintln!(
+                "sqlsan: could not prune old backups for job \"{}\": {}",
+                job.name, e
+            ),
+        }
     }
     store.save(&path).map_err(err)?;
     outcome
