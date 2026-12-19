@@ -578,8 +578,11 @@ export class ResultGrid {
     // Kolom nomor baris tidak pernah dipotong: lebarnya mengikuti jumlah digit
     // nomor terbesar yang ada di hasil, bukan angka tetap 38 px yang membuat
     // "19994" menjadi "1..". Angka kecil tetap lega karena minimum 3 digit.
-    const digits = String(Math.max(1, rows.length)).length;
-    this.root.style.setProperty("--rownum-digits", String(Math.max(3, digits)));
+    const digits = Math.max(3, String(Math.max(1, rows.length)).length);
+    // Lebar dalam px, bukan ch: kepala kolom memakai ukuran huruf lebih kecil,
+    // sehingga lebar berbasis ch membuat kepala lebih sempit daripada sel data.
+    this.root.style.setProperty("--rownum-digits", String(digits));
+    this.root.style.setProperty("--rownum-width", `${Math.round((18 + digits * 6.7) * 10) / 10}px`);
     const { start, end } = visibleRange(this.scroll.scrollTop, this.scroll.clientHeight, rowH, rows.length);
     this.body.innerHTML = "";
     this.body.style.transform = `translateY(${start * rowH}px)`;

@@ -247,6 +247,8 @@ export type ErrorModalOptions = {
   consequence?: string;
   /** Aksi yang bisa diulang; tombol "Try again" hanya muncul kalau diisi. */
   retry?: () => void;
+  /** Koneksi terputus: tombol utama menjadi "Reconnect", bukan pengaturan. */
+  reconnect?: () => void;
 };
 
 /**
@@ -279,7 +281,18 @@ export function errorModal(title: string, err: unknown, opts: ErrorModalOptions 
     );
   }
   const canOpenSettings = info.settings && hasConnectionSettingsHandler();
-  const buttons: ModalButton[] = [
+  const reconnect = opts.reconnect;
+  const buttons: ModalButton[] = [];
+  if (reconnect) {
+    buttons.push({
+      label: "Reconnect",
+      onClick: () => {
+        reconnect();
+        return true;
+      },
+    });
+  }
+  buttons.push(
     {
       label: "Copy message",
       onClick: async () => {
@@ -292,7 +305,7 @@ export function errorModal(title: string, err: unknown, opts: ErrorModalOptions 
       },
     },
     { label: "Close" },
-  ];
+  );
   // "Try again" hanya muncul kalau pemanggil memberi aksi yang benar-benar bisa
   // diulang; jangan pernah menawarkan tombol yang tidak melakukan apa-apa.
   if (opts.retry) {
@@ -326,6 +339,7 @@ export function errorModal(title: string, err: unknown, opts: ErrorModalOptions 
   // kalau ada, kalau tidak log sesi. Tombol lain tetap sekunder supaya tidak ada
   // dua ajakan yang bersaing.
   const accent =
+    buttons.find((b) => b.label === "Reconnect") ??
     buttons.find((b) => b.label === "Try again") ??
     buttons.find((b) => b.label === "Open log") ??
     buttons.find((b) => b.label === "Open connection settings");

@@ -591,7 +591,53 @@ const paintDebug = () => {
   ].join(" | ");
 };
 
-app.append(titlebar, menubar, toolbar, connTabs, el("div", { class: "body" }, [sidebar, main]));
+// Pegangan selebar 5 px untuk melebarkan panel kiri: nama database dan tabel
+// yang panjang hanya terbaca utuh lewat tooltip kalau panelnya sempit.
+const sideSplit = el("div", {
+  class: "side-split",
+  role: "separator",
+  "aria-orientation": "vertical",
+  "aria-label": "Resize the left panel",
+  tabindex: "0",
+  title: "Drag to resize the left panel",
+});
+{
+  let startX = 0;
+  let startW = 0;
+  const clampWidth = (w: number) => {
+    // Di jendela sempit panel kiri tidak boleh memakan lebih dari 120 px ruang
+    // grid, jadi batas atasnya mengikuti lebar jendela.
+    const max = window.innerWidth < 1000 ? 300 : 420;
+    return Math.max(168, Math.min(max, w));
+  };
+  sideSplit.addEventListener("pointerdown", (ev) => {
+    startX = ev.clientX;
+    startW = sidebar.getBoundingClientRect().width;
+    sideSplit.setPointerCapture(ev.pointerId);
+    sideSplit.classList.add("dragging");
+  });
+  sideSplit.addEventListener("pointermove", (ev) => {
+    if (!sideSplit.hasPointerCapture(ev.pointerId)) return;
+    const w = clampWidth(startW + (ev.clientX - startX));
+    sidebar.style.width = `${w}px`;
+    sidebar.style.flexBasis = `${w}px`;
+  });
+  const stopDrag = (ev: PointerEvent) => {
+    if (sideSplit.hasPointerCapture(ev.pointerId)) sideSplit.releasePointerCapture(ev.pointerId);
+    sideSplit.classList.remove("dragging");
+  };
+  sideSplit.addEventListener("pointerup", stopDrag);
+  sideSplit.addEventListener("pointercancel", stopDrag);
+  // Papan ketik: panah kiri/kanan menggeser pegangan.
+  sideSplit.addEventListener("keydown", (ev) => {
+    if (ev.key !== "ArrowLeft" && ev.key !== "ArrowRight") return;
+    ev.preventDefault();
+    const w = clampWidth(sidebar.getBoundingClientRect().width + (ev.key === "ArrowRight" ? 16 : -16));
+    sidebar.style.width = `${w}px`;
+    sidebar.style.flexBasis = `${w}px`;
+  });
+}
+app.append(titlebar, menubar, toolbar, connTabs, el("div", { class: "body" }, [sidebar, sideSplit, main]));
 if (debugBar) app.append(debugBar);
 // Preferensi "Show debug bar" langsung berlaku tanpa menyalakan ulang aplikasi.
 setDebugBarMounter((on) => {
@@ -1229,6 +1275,9 @@ async function runSql(sql: string, db?: string, table?: string) {
         ? "The grid is empty now: nothing on screen comes from this statement."
         : "The rows still shown are from an earlier query, not from this one.",
       retry: () => void runSql(sql, db, table),
+      // Koneksi terputus: tindakan yang paling dicari adalah menyambung lagi,
+      // jadi tombol utama dialog ini "Reconnect", bukan pengaturan koneksi.
+      reconnect: isConnectionLost(e) ? () => void connect(state.connectionId || "", { keepDatabase: true }) : undefined,
     });
     // Koneksi terputus dan sambung ulang gagal: keadaan ini punya tombolnya sendiri.
     if (isConnectionLost(e)) {

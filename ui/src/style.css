@@ -199,6 +199,12 @@ body {
   width: 252px; min-width: 168px; flex: 0 1 252px; display: flex; flex-direction: column;
   background: var(--surface); border-right: 1px solid var(--border-soft);
 }
+/* Pegangan pengubah lebar panel kiri: 5 px, terlihat saat disorot atau diseret. */
+.side-split {
+  width: 5px; flex: 0 0 5px; cursor: col-resize; background: transparent;
+  border-left: 1px solid var(--border-soft);
+}
+.side-split:hover, .side-split.dragging, .side-split:focus-visible { background: var(--accent-line); }
 .conn-list { border-bottom: 1px solid var(--border-soft); max-height: 168px; overflow: auto; background: var(--surface); }
 .conn-row { display: flex; align-items: center; gap: var(--sp-1); padding: 3px 6px; border-bottom: 1px solid var(--grid-line-soft); }
 .conn-row:last-child { border-bottom: none; }
@@ -437,7 +443,7 @@ body {
 .grid-cell.rownum {
   /* Nomor baris tidak boleh terpotong: lebarnya dari jumlah digit (--rownum-digits,
      diatur grid.ts), rata kanan supaya digit sejajar, dan tanpa elipsis. */
-  flex: 0 0 auto; width: calc(var(--rownum-digits, 3) * 1ch + 18px);
+  flex: 0 0 auto; width: var(--rownum-width, 38px);
   text-align: right; overflow: visible; text-overflow: clip;
   padding: 0 8px 0 4px; font-variant-numeric: tabular-nums; color: var(--muted);
 }
@@ -702,7 +708,10 @@ table.preview td.num { color: var(--muted); text-align: right; }
   --head-b: #1c1f24;
   --titlebar-text: #d8dbe0;
   --grid-even: #1e2127;
-  --grid-hover: #2b313b;
+  /* Sorotan kursor tema gelap: #2b313b hanya berselisih 0,015 luminans dari
+     baris genap, terlalu halus. #3d4552 memberi selisih sekitar 0,05 dan teks
+     sel di atasnya tetap 7,6:1. */
+  --grid-hover: #414a58;
   --pop-head: #c7d2fe;
   --pop-border: #3a4150;
   --code-bg: #191c20;
