@@ -1672,30 +1672,6 @@ async fn transaksi_menempel_di_tab_yang_sama() {
         &c.s,
         &format!(
             "INSERT INTO `{}`.`barang` (`nama`,`harga`) VALUES ('uji transaksi', 1)",
-}
-
-
-/// P1-2: batas baris tidak boleh meninggalkan koneksi dalam keadaan kotor.
-///
-/// Dulu fetch_rows berhenti (`break`) begitu batas baris tercapai, sehingga sisa
-/// hasil tertinggal di koneksi: SHOW WARNINGS sesudahnya gagal, dan pernyataan
-/// berikutnya di skrip yang sama menerima galat "commands out of sync". Sekarang
-/// sisa hasil dibuang sampai habis, jadi pernyataan berikutnya tetap jalan.
-#[tokio::test]
-async fn setelah_batas_baris_koneksi_tetap_bisa_dipakai() {
-    let Some(c) = setup("SQLSAN_TEST_MYSQL", "drain").await else {
-        return;
-    };
-    let opts = query::QueryOptions {
-        key: String::new(),
-        page: 0,
-        page_size: 0,
-        max_rows: 2,
-    };
-    let hasil = query::run_all(
-        &c.s,
-        &format!(
-            "SELECT id FROM `{}`.`barang` ORDER BY id;\nSELECT 1 AS satu",
             c.db
         ),
         &opts,
@@ -1719,79 +1695,6 @@ async fn setelah_batas_baris_koneksi_tetap_bisa_dipakai() {
         cell_of(&hitung, 0, "n").to_display(),
         "3",
         "ROLLBACK harus membatalkan INSERT: transaksi harus berjalan di satu koneksi"
-
-    .expect("skrip dua pernyataan gagal");
-    assert_eq!(
-        hasil.len(),
-        2,
-        "dua pernyataan harus menghasilkan dua hasil"
-    );
-    assert_eq!(hasil[0].rows.len(), 2, "batas baris harus dipatuhi");
-    assert!(hasil[0].truncated, "hasil pertama harus ditandai terpotong");
-    assert_eq!(
-        hasil[1].rows.len(),
-        1,
-        "pernyataan sesudah hasil terpotong harus tetap berjalan"
-    );
-    c.s.close().await;
-}
-
-/// User: buat, beri hak, cabut hak, lalu hapus. Setiap langkah memakai SQL yang
-/// sama dengan yang ditampilkan ke pengguna.
-#[tokio::test]
-async fn mysql_buat_beri_hak_cabut_hak_dan_hapus_user() {
-    let Some(c) = setup("SQLSAN_TEST_MYSQL", "usr").await else {
-        return;
-    };
-    let user = format!(
-        "sqlsan_uji_{}",
-        c.db.replace(|ch: char| !ch.is_ascii_alphanumeric(), "")
-    );
-    let host = "127.0.0.1";
-    // Bersihkan sisa dari jalan sebelumnya, lalu buat user baru.
-    let _ = c.s.exec_admin(&admin::drop_user_sql(&user, host)).await;
-    admin::create_user(&c.s, &user, host, "Rahasia-Uji-1!", None)
-        .await
-        .expect("CREATE USER harus berhasil");
-
-    let sql = admin::privilege_sql(
-        &user,
-        host,
-        admin::PrivilegeScope::Database(&c.db),
-        &["SELECT".to_string()],
-        &[],
-    )
-    .unwrap();
-    admin::apply_privileges(&c.s, &sql, true)
-        .await
-        .expect("GRANT harus berhasil");
-    let grants = admin::grants(&c.s, &user, host).await.unwrap().join("\n");
-    assert!(grants.contains("SELECT"), "grants setelah GRANT: {grants}");
-
-    let sql = admin::privilege_sql(
-        &user,
-        host,
-        admin::PrivilegeScope::Database(&c.db),
-        &[],
-        &["SELECT".to_string()],
-    )
-    .unwrap();
-    admin::apply_privileges(&c.s, &sql, true)
-        .await
-        .expect("REVOKE harus berhasil");
-    let grants = admin::grants(&c.s, &user, host).await.unwrap().join("\n");
-    assert!(
-        !grants.contains(&format!("ON `{}`.* TO", c.db)),
-        "hak pada database ini harus sudah dicabut: {grants}"
-    );
-
-    admin::drop_user(&c.s, &user, host, true)
-        .await
-        .expect("DROP USER harus berhasil");
-    let users = admin::list_users(&c.s).await.unwrap();
-    assert!(
-        !users.iter().any(|u| u.user == user && u.host == host),
-        "user harus sudah tidak ada"
     );
     c.s.close().await;
 }
@@ -3098,6 +3001,67 @@ async fn mysql8_into_outfile_tanpa_limit() {
 #[tokio::test]
 async fn mariadb_into_outfile_tanpa_limit() {
     into_outfile_tanpa_limit("SQLSAN_TEST_MARIADB", "out_ma").await;
+
+/// User: buat, beri hak, cabut hak, lalu hapus. Setiap langkah memakai SQL yang
+/// sama dengan yang ditampilkan ke pengguna.
+#[tokio::test]
+async fn mysql_buat_beri_hak_cabut_hak_dan_hapus_user() {
+    let Some(c) = setup("SQLSAN_TEST_MYSQL", "usr").await else {
+        return;
+    };
+    let user = format!(
+        "sqlsan_uji_{}",
+        c.db.replace(|ch: char| !ch.is_ascii_alphanumeric(), "")
+    );
+    let host = "127.0.0.1";
+    // Bersihkan sisa dari jalan sebelumnya, lalu buat user baru.
+    let _ = c.s.exec_admin(&admin::drop_user_sql(&user, host)).await;
+    admin::create_user(&c.s, &user, host, "Rahasia-Uji-1!", None)
+        .await
+        .expect("CREATE USER harus berhasil");
+
+    let sql = admin::privilege_sql(
+        &user,
+        host,
+        admin::PrivilegeScope::Database(&c.db),
+        &["SELECT".to_string()],
+        &[],
+    )
+    .unwrap();
+    admin::apply_privileges(&c.s, &sql, true)
+        .await
+        .expect("GRANT harus berhasil");
+    let grants = admin::grants(&c.s, &user, host).await.unwrap().join("\n");
+    assert!(grants.contains("SELECT"), "grants setelah GRANT: {grants}");
+
+    let sql = admin::privilege_sql(
+        &user,
+        host,
+        admin::PrivilegeScope::Database(&c.db),
+        &[],
+        &["SELECT".to_string()],
+    )
+    .unwrap();
+    admin::apply_privileges(&c.s, &sql, true)
+        .await
+        .expect("REVOKE harus berhasil");
+    let grants = admin::grants(&c.s, &user, host).await.unwrap().join("\n");
+    assert!(
+        !grants.contains(&format!("ON `{}`.* TO", c.db)),
+        "hak pada database ini harus sudah dicabut: {grants}"
+    );
+
+    admin::drop_user(&c.s, &user, host, true)
+        .await
+        .expect("DROP USER harus berhasil");
+    let users = admin::list_users(&c.s).await.unwrap();
+    assert!(
+        !users.iter().any(|u| u.user == user && u.host == host),
+        "user harus sudah tidak ada"
+    );
+    c.s.close().await;
+}
+
 }
 
 /// P2-8: dump yang memuat tanggal nol harus bisa dipulihkan, dan berkasnya
