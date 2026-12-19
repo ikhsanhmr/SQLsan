@@ -2,6 +2,7 @@
 import { copyText } from "./copy";
 import {
   explainError,
+  type ErrorExplanation,
   hasConnectionSettingsHandler,
   hasSessionLogHandler,
   openConnectionSettings,
@@ -256,6 +257,20 @@ export type ErrorModalOptions = {
  * "Open connection settings" hanya muncul untuk galat yang memang bisa
  * diperbaiki dari sana (auth, koneksi, read-only).
  */
+/**
+ * Teks yang disalin tombol "Copy message".
+ *
+ * Isinya pesan server APA ADANYA (`raw`), bukan ringkasan bahasa manusia dan
+ * bukan kalimat saran: penerima pesan itu, misalnya orang yang dimintai
+ * bantuan, butuh teks asli berikut nomor galatnya. Judul ikut disalin sebagai
+ * satu baris konteks tentang apa yang gagal.
+ */
+export function copyMessageText(title: string, info: ErrorExplanation): string {
+  const raw = (info.raw || info.message).trim();
+  const head = title.trim();
+  return head ? `${head}\n\n${raw}` : raw;
+}
+
 export function errorModal(title: string, err: unknown, opts: ErrorModalOptions = {}) {
   const info = explainError(err);
   const body = el("div", { class: "err-body" });
@@ -303,11 +318,13 @@ export function errorModal(title: string, err: unknown, opts: ErrorModalOptions 
     {
       label: "Copy message",
       onClick: async () => {
-        const text = [title, "", info.message, info.suggestion ? `\nWhat to do next: ${info.suggestion}` : ""]
-          .join("\n")
-          .trim();
-        const ok = await copyText(text);
-        toast(ok ? "Error message copied." : "Could not copy the message.", ok ? "ok" : "err");
+        const ok = await copyText(copyMessageText(title, info));
+        toast(
+          ok
+            ? "Error message copied."
+            : "The message could not be copied. Select the text in the dialog and press Ctrl+C.",
+          ok ? "ok" : "err",
+        );
         return false; // dialog tetap terbuka supaya pesan masih bisa dibaca
       },
     },

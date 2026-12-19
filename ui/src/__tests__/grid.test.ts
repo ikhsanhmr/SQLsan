@@ -70,7 +70,10 @@ describe("ResultGrid", () => {
     grid.setResult(rs);
     expect(grid.currentTable()).toBe("");
     grid.deleteSelected();
-    expect(document.querySelector(".toast")?.textContent).toContain("not from a single table");
+    const pesan = document.querySelector(".toast")?.textContent ?? "";
+    expect(pesan).toContain("from a result from one table");
+    // Langkah berikutnya ikut disebut, bukan hanya bahwa tombolnya tidak bekerja.
+    expect(pesan).toContain("Run a query that selects from one table");
   });
 
   it("mematikan edit bila ada kolom tanpa nama tabel (hasil hitungan)", () => {
