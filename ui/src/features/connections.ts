@@ -276,6 +276,9 @@ export function renderConnectionList(
       el("strong", { class: "name", text: c.name, title: c.name }),
       el("span", {
         class: "host",
+        // Baris ini terpotong elipsis saat panel kiri sempit; nama penuhnya harus
+        // tetap bisa dibaca lewat tooltip, seperti nama koneksi di atasnya.
+        title: `${c.user}@${c.host}:${c.port}${c.read_only ? " · read-only" : ""}${c.ssh ? " · SSH" : ""}`,
         text: `${c.user}@${c.host}:${c.port}${c.read_only ? " · read-only" : ""}${c.ssh ? " · SSH" : ""}`,
       }),
     );

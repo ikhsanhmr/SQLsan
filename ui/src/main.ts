@@ -298,11 +298,21 @@ const stopBtn = tbBtn(
 /// Tombol yang hanya berguna saat ada kueri berjalan. Stop selalu aktif adalah
 /// cacat keadaan: pengguna menekannya dan tidak terjadi apa pun.
 let queryRunning = false;
+/// Sedang mencoba menyambung: kueri, ekspor, dan batal tidak ada gunanya, dan
+/// katalog keadaan meminta ketiganya nonaktif selama percobaan berjalan.
+let connecting = false;
+
+function setConnecting(active: boolean) {
+  connecting = active;
+  runBtn.disabled = active || queryRunning;
+  stopBtn.disabled = active || !queryRunning;
+  exportBtn.disabled = active;
+}
 
 function setQueryRunning(running: boolean) {
   queryRunning = running;
   stopBtn.disabled = !running;
-  runBtn.disabled = running;
+  runBtn.disabled = running || connecting;
 }
 setQueryRunning(false);
 
@@ -319,7 +329,7 @@ const designerBtn = tbBtn("table", "Table designer", () => {
   void designerMod().then((m) => m.designTableDialog(state.currentDb, state.currentTable || null, () => refreshTree()));
 });
 const backupBtn = tbBtn("backup", "Backup (SQL dump)", () => void backupMod().then((m) => m.dumpDialog(state.databases)));
-const restoreBtn = tbBtn("restore", "Run script", () =>
+const restoreBtn = tbBtn("restore", "Run SQL file…", () =>
   void backupMod().then((m) => m.restoreDialog(() => refreshTree())),
 );
 const importBtn = tbBtn("import", "Import CSV", () => openImportCsv(state.databases, state.currentDb, state.currentTable));
@@ -541,7 +551,7 @@ whereButton.disabled = true;
 const rtNoteGroup = el("div", { class: "rt-group rt-note" });
 const resultToolbar = el("div", { class: "result-toolbar" }, [
   el("div", { class: "rt-group" }, [
-    tbBtn("refresh", "Run the query again", () => runCurrent(true), "Re-run"),
+    tbBtn("refresh", "Run the query again", () => runCurrent(true), "Run again"),
     tbBtn("export", "Export the result to a file", () => exportCurrent(), "Export"),
     addRowButton,
     deleteButton,
@@ -1019,7 +1029,11 @@ async function startupFromCommandLine(): Promise<boolean> {
 /// pohon objek, kombo Read-Only) selalu ikut disegarkan.
 async function connect(id: string, opts: { quiet?: boolean; keepDatabase?: boolean } = {}): Promise<boolean> {
   const previousDb = opts.keepDatabase ? state.currentDb : "";
-  if (!opts.quiet) setStatus("Connecting…");
+  // Keadaan 2 katalog: bilah status menyebut tujuan sambungan, bukan "Connecting…"
+  // tanpa nama; dengan beberapa koneksi, nama itulah yang dibutuhkan pengguna.
+  const target = state.connections.find((c) => c.id === id);
+  if (!opts.quiet) setStatus(`Connecting to ${target?.name ?? "this connection"}…`);
+  setConnecting(true);
   try {
     const res = await api.connect(id);
     applyConnected(res, id, state.connections.find((c) => c.id === id) ?? null, previousDb);
@@ -1029,6 +1043,7 @@ async function connect(id: string, opts: { quiet?: boolean; keepDatabase?: boole
       // Gagal di sini bukan diam-diam: sesi baru mulai di skema default server.
       void switchDatabase(state.currentDb, state.sessionDb);
     }
+    setConnecting(false);
     return true;
   } catch (e) {
     // tampilan tidak boleh tetap terlihat "tersambung" padahal sesinya gagal
@@ -1044,6 +1059,7 @@ async function connect(id: string, opts: { quiet?: boolean; keepDatabase?: boole
         retry: () => void connect(id, opts),
       });
     }
+    setConnecting(false);
     return false;
   }
 }
@@ -1216,6 +1232,7 @@ async function runSql(sql: string, db?: string, table?: string) {
     grid.setResult(rs);
     syncRowButtons();
     firstRow.value = "1";
+    exportBtn.disabled = rs.rows.length === 0;
     const pageSize = grid.getPageSize();
     // Kueri yang membatasi barisnya sendiri tidak bisa ditambah lewat paging:
     // backend tidak menempelkan OFFSET saat SQL sudah punya LIMIT, jadi tombolnya
@@ -1231,7 +1248,7 @@ async function runSql(sql: string, db?: string, table?: string) {
         title: "Query cancelled.",
         body: "No rows are shown. The statement was stopped before it finished.",
         status: "Cancelled.",
-        actionLabel: "Run the query again",
+        actionLabel: "Run again",
         onAction: () => void runSql(sql, db, table),
       });
       setStatus("Cancelled.");
@@ -1256,14 +1273,20 @@ async function runSql(sql: string, db?: string, table?: string) {
         title: "Query cancelled.",
         body: "No rows are shown. The statement was stopped before it finished.",
         status: "Cancelled.",
-        actionLabel: "Run the query again",
+        actionLabel: "Run again",
         onAction: () => void runSql(sql, db, table),
       });
       setStatus("Cancelled.");
       return;
     }
     // S6: hasil lama tidak boleh tampak seperti hasil query yang baru gagal.
-    grid.markStale("last query failed");
+    // Katalog keadaan 4: blok grid menyebut sebabnya, dan dialog galat yang
+    // sudah muncul memuat tindakannya, jadi blok ini tanpa tombol.
+    grid.showNotice({
+      title: "Query failed. No rows are shown.",
+      body: "The rows you saw before came from an earlier query and were cleared.",
+      status: "Query failed.",
+    });
     hideTruncation();
     setStatus("Query failed.");
     // Kalimat akibat diturunkan dari keadaan grid yang sebenarnya, bukan dari

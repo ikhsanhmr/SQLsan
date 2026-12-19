@@ -21,6 +21,10 @@
   --surface: #ffffff;
   --surface-alt: #fafbfc;
   --surface-sunken: #f7f8fa;
+  /* Hover untuk tombol, baris, ikon, dan item menu (rujukan: --hover).
+     --surface-sunken (#f7f8fa) hanya 8/255 di atas permukaan putih, jadi
+     sorotan hover tidak terlihat. */
+  --hover: #EEF1F4;
   --head-a: #ffffff;
   --head-b: #ffffff;
   --titlebar-text: #2b3440;
@@ -225,7 +229,7 @@ body {
 .tree-db { display: block; }
 .tree-section { display: block; }
 .tree-row { display: flex; align-items: center; gap: var(--sp-3); padding: 3px 8px; cursor: pointer; white-space: nowrap; border-radius: 7px; }
-.tree-row:hover { background: var(--surface-sunken); }
+.tree-row:hover { background: var(--hover); }
 .tree-row.root { font-weight: 600; }
 .tree-row.db { font-weight: 600; }
 .tree-row.sel { background: var(--accent-soft); color: var(--accent); }
@@ -294,7 +298,9 @@ body {
      memakai elipsis. */
   flex: 0 0 auto; min-width: 108px; max-width: 360px;
 }
-.qtab:hover { background: var(--surface-sunken); }
+/* Tab tidak aktif yang disorot: latar hover dinaikkan, dan teksnya ikut naik ke
+   warna teks penuh supaya kontras tidak turun di bawah 7:1 pada tema gelap. */
+.qtab:hover { background: var(--hover); color: var(--text); }
 .qtab.active { background: var(--accent-soft); color: var(--accent-tab-text); font-weight: 600; border-color: var(--accent-line); }
 .qtab .label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .qtab .x { border: none; background: transparent; font-size: var(--fs-100); padding: 0 1px; color: var(--tab-x-text); flex: 0 0 auto; }
@@ -530,7 +536,7 @@ button { font: inherit; }
   border: 1px solid var(--border); background: var(--surface); color: var(--text);
   border-radius: 8px; padding: 5px 14px; min-width: 74px;
 }
-.modal button:hover:not(:disabled), .form button:hover:not(:disabled) { background: var(--surface-sunken); }
+.modal button:hover:not(:disabled), .form button:hover:not(:disabled) { background: var(--hover); }
 .modal button:disabled, .form button:disabled { opacity: .5; cursor: not-allowed; }
 .modal button.primary { border-color: var(--primary-border); background: var(--primary-bg); color: var(--primary-text); font-weight: 650; }
 /* Tombol sekunder di kaki dialog: lebih tenang dari tombol utama. */
@@ -563,7 +569,7 @@ fieldset.sub { border: 1px solid var(--border-soft); border-radius: 10px; paddin
 .rows { display: flex; flex-direction: column; gap: 1px; max-height: 52vh; overflow: auto; background: var(--surface); border: 1px solid var(--border-soft); border-radius: 10px; }
 .drow { display: flex; gap: var(--sp-4); align-items: center; padding: 6px 9px; border-bottom: 1px solid var(--drow-line); }
 .drow:last-child { border-bottom: none; }
-.drow:hover { background: var(--surface-sunken); }
+.drow:hover { background: var(--hover); }
 .drow input[type="text"] { flex: 1; min-width: 60px; height: 24px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); }
 .drow .mono { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
 .split2 { display: grid; grid-template-columns: 1fr 1fr; gap: var(--sp-4); }
@@ -628,7 +634,7 @@ fieldset.sub { border: 1px solid var(--border-soft); border-radius: 10px; paddin
 .pref-row > span { display: flex; flex-direction: column; gap: var(--sp-1); }
 .theme-list { display: flex; flex-direction: column; gap: var(--sp-2); }
 .theme-row { display: flex; align-items: center; gap: var(--sp-4); padding: 6px 10px; border: 1px solid var(--border-soft); border-radius: 8px; background: var(--surface); cursor: pointer; }
-.theme-row:hover { background: var(--surface-sunken); }
+.theme-row:hover { background: var(--hover); }
 .theme-row.on { border-color: var(--accent); background: var(--accent-soft); }
 
 /* impor CSV: pratinjau + pemetaan kolom */
@@ -704,6 +710,9 @@ table.preview td.num { color: var(--muted); text-align: right; }
   --surface: #1c1f24;
   --surface-alt: #191c20;
   --surface-sunken: #20242a;
+  /* Hover gelap: #33383F hanya berselisih 0,026 luminans dari latar baris
+     (0,0128); #414a58 memberi 0,0545 dan teks di atasnya tetap 7,43:1. */
+  --hover: #414a58;
   --head-a: #1c1f24;
   --head-b: #1c1f24;
   --titlebar-text: #d8dbe0;

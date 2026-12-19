@@ -98,7 +98,7 @@ export class ResultGrid {
     this.scroll = el("div", { class: "grid-scroll" }, [this.spacer, this.body, this.noRows]);
     this.scroll.onscroll = () => this.onScroll();
 
-    const emptyRun = el("button", { type: "button", class: "empty-action", text: "Run the query (F9)" });
+    const emptyRun = el("button", { type: "button", class: "empty-action", text: "Run (F9)" });
     emptyRun.onclick = () => this.handlers.onRunRequest?.();
     this.emptyState = el("div", { class: "empty-state" }, [
       el("strong", { text: "No results yet" }),
@@ -541,7 +541,7 @@ export class ResultGrid {
       // Setiap keadaan kosong harus punya satu langkah yang bisa diklik.
       const action = filtering
         ? el("button", { type: "button", class: "empty-action", text: "Clear filters" })
-        : el("button", { type: "button", class: "empty-action", text: "Run the query again" });
+        : el("button", { type: "button", class: "empty-action", text: "Run again" });
       if (filtering) {
         action.onclick = () => this.clearFilters();
       } else {
@@ -1104,6 +1104,14 @@ export class ResultGrid {
     }
     const rows = this.view();
     const affected = this.rs.rows_affected;
+    // Katalog keadaan 3: hasil kosong yang sah disebut "0 rows · 0.42 s", bukan
+    // "0 rows shown" dengan satuan milidetik yang tidak berguna bagi pembaca.
+    if (rows.length === 0 && !this.filter && this.activeFilterCount() === 0) {
+      const seconds = (this.rs.elapsed_ms / 1000).toFixed(2);
+      this.statusText.textContent = `0 rows · ${seconds} s`;
+      this.root.classList.remove("filtering");
+      return;
+    }
     const target = this.editTarget ? `${this.editTarget.database}.${this.editTarget.table}` : "not a single table (edit off)";
     // Di bilah sempit ruang pager sempit: keterangan truncation sudah ada di toolbar
     // hasil dan target edit dipakai di tempat lain, jadi keduanya tidak ditulis di
