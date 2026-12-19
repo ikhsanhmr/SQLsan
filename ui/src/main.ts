@@ -936,6 +936,9 @@ editor.onTabsChanged = () => {
   renderQueryTabs();
   persistTabs();
 };
+// Tab yang ditutup tidak boleh menahan koneksi servernya: satu tab memakai satu
+// koneksi tetap selama hidupnya, jadi tutup tab berarti lepas koneksi itu.
+editor.onTabClosed = (id) => void api.releaseTab(id);
 // UI-22: Ln/Col dari kursor CodeMirror, bukan dari selection peramban.
 editor.onCursor = (line, col) => {
   cursorChip.textContent = `Ln ${line}, Col ${col}`;

@@ -906,6 +906,22 @@ async fn db_use_database(state: State<'_, Arc<AppState>>, db: String) -> CmdResu
         .await
 }
 
+/// Lepas koneksi tetap milik satu tab saat tab itu ditutup.
+///
+/// Satu tab memakai satu koneksi server selama hidupnya (supaya SET SESSION,
+/// @variabel, dan transaksi bertahan). Tanpa perintah ini, koneksi tab yang
+/// sudah ditutup baru dilepas saat batas jumlah tab tetap tercapai.
+#[tauri::command]
+async fn db_release_tab(state: State<'_, Arc<AppState>>, key: String) -> CmdResult<()> {
+    state
+        .with_session(move |s| async move {
+            let s = s.as_ref();
+            s.release_tab(&key).await;
+            Ok(())
+        })
+        .await
+}
+
 /// Klasifikasi pernyataan menurut guard yang sama dengan jalur eksekusi,
 /// supaya UI tidak punya aturan konfirmasi sendiri.
 #[tauri::command]
@@ -1995,6 +2011,7 @@ pub fn run(startup: Option<cli::StartupArgs>) {
             db_explain,
             db_classify_sql,
             db_use_database,
+            db_release_tab,
             db_analyze,
             db_profile,
             db_build_query,

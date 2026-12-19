@@ -67,6 +67,25 @@ impl Drop for AdminWorkGuard<'_> {
     }
 }
 
+/// Batas jumlah tab yang boleh memegang koneksi tetapnya sendiri.
+///
+/// Setiap tab tetap memakai satu koneksi server selama tab itu hidup. Batas ini
+/// menjaga agar membuka banyak tab tidak menghabiskan koneksi server: tab yang
+/// paling lama tidak dipakai dilepas lebih dulu, dan pengguna diberi tahu.
+pub const MAX_STICKY_TABS: usize = 6;
+
+/// Koneksi tetap milik satu tab.
+struct TabEntry {
+    /// Pool berisi tepat satu koneksi: acquire kedua menunggu, sehingga
+    /// perintah di satu tab berjalan berurutan di koneksi yang sama.
+    pool: MySqlPool,
+    last_used: std::time::Instant,
+    /// Id koneksi server yang sudah disiapkan (read-only, USE database aktif).
+    /// Bila pool mengganti koneksinya (mis. setelah server memutus), id berubah
+    /// dan penyiapan dijalankan lagi.
+    conn_id: Option<u64>,
+}
+
 pub struct Session {
     pub cfg: ConnectionConfig,
     admin: MySqlPool,
@@ -80,6 +99,10 @@ pub struct Session {
     admin_busy: Arc<AtomicUsize>,
     /// Database aktif (hasil USE terakhir) yang dipakai setiap koneksi baru.
     active_db: Arc<Mutex<String>>,
+    /// Setelan koneksi, dipakai membuat koneksi tetap per tab.
+    conn_opts: MySqlConnectOptions,
+    /// Koneksi tetap per tab, kuncinya id tab editor.
+    tabs: Mutex<std::collections::HashMap<String, TabEntry>>,
     tunnel: Option<TunnelHandle>,
 }
 
@@ -113,7 +136,7 @@ impl Session {
         let work = MySqlPoolOptions::new()
             .max_connections(4)
             .acquire_timeout(timeout)
-            .connect_with(opts)
+            .connect_with(opts.clone())
             .await?;
         let info = read_server_info(&admin, host, port).await?;
         Ok(Session {
@@ -125,6 +148,8 @@ impl Session {
             current_query_id: Arc::new(Mutex::new(std::collections::HashMap::new())),
             admin_busy: Arc::new(AtomicUsize::new(0)),
             active_db,
+            conn_opts: opts,
+            tabs: Mutex::new(std::collections::HashMap::new()),
             tunnel,
         })
     }
@@ -133,6 +158,105 @@ impl Session {
     pub async fn close(&self) {
         self.work.close().await;
         self.admin.close().await;
+        let lepas: Vec<MySqlPool> = match self.tabs.lock() {
+            Ok(mut g) => g.drain().map(|(_, e)| e.pool).collect(),
+            Err(_) => Vec::new(),
+        };
+        for p in lepas {
+            p.close().await;
+        }
+    }
+
+    /// Koneksi tetap untuk satu tab.
+    ///
+    /// Satu tab memakai satu koneksi server selama tab itu hidup, sehingga
+    /// `SET SESSION ...`, variabel `@x`, tabel sementara, dan `START TRANSACTION`
+    /// berperilaku seperti yang diharapkan pengguna. Tanpa ini, setiap perintah
+    /// bisa mendarat di koneksi pool yang berbeda dan keadaan sesi menghilang
+    /// tanpa penjelasan.
+    ///
+    /// `key` kosong berarti tidak menempel: pakai pool kerja biasa.
+    pub async fn tab_conn(&self, key: &str) -> DbResult<PoolConnection<MySql>> {
+        if key.is_empty() {
+            return self.work_conn().await;
+        }
+        let pool = self.tab_pool(key).await;
+        let mut conn = pool.acquire().await?;
+        let id = crate::query::connection_id(&mut conn).await.ok();
+        let sudah_disiapkan = match self.tabs.lock() {
+            Ok(g) => g.get(key).and_then(|e| e.conn_id) == id && id.is_some(),
+            Err(_) => false,
+        };
+        if !sudah_disiapkan {
+            self.enforce_read_only_on(&mut conn).await?;
+            if let Ok(mut g) = self.tabs.lock() {
+                if let Some(e) = g.get_mut(key) {
+                    e.conn_id = id;
+                    e.last_used = std::time::Instant::now();
+                }
+            }
+        }
+        Ok(conn)
+    }
+
+    /// Ambil (atau buat) pool satu koneksi milik tab ini, sekaligus melepas tab
+    /// yang paling lama tidak dipakai bila jumlahnya sudah mencapai batas.
+    async fn tab_pool(&self, key: &str) -> MySqlPool {
+        let (pool, dilepas) = {
+            let mut g = match self.tabs.lock() {
+                Ok(g) => g,
+                Err(p) => p.into_inner(),
+            };
+            if let Some(e) = g.get_mut(key) {
+                e.last_used = std::time::Instant::now();
+                (e.pool.clone(), None)
+            } else {
+                let mut dilepas = None;
+                if g.len() >= MAX_STICKY_TABS {
+                    // Lepas tab yang paling lama tidak dipakai.
+                    if let Some(lama) = g
+                        .iter()
+                        .min_by_key(|(_, e)| e.last_used)
+                        .map(|(k, _)| k.clone())
+                    {
+                        dilepas = g.remove(&lama).map(|e| e.pool);
+                    }
+                }
+                let pool = MySqlPoolOptions::new()
+                    .max_connections(1)
+                    .acquire_timeout(Duration::from_secs(self.cfg.connect_timeout_secs.max(1)))
+                    .connect_lazy_with(self.conn_opts.clone());
+                g.insert(
+                    key.to_string(),
+                    TabEntry {
+                        pool: pool.clone(),
+                        last_used: std::time::Instant::now(),
+                        conn_id: None,
+                    },
+                );
+                (pool, dilepas)
+            }
+        };
+        if let Some(p) = dilepas {
+            p.close().await;
+        }
+        pool
+    }
+
+    /// Lepas koneksi tetap sebuah tab (dipanggil saat tab ditutup).
+    pub async fn release_tab(&self, key: &str) {
+        let pool = match self.tabs.lock() {
+            Ok(mut g) => g.remove(key).map(|e| e.pool),
+            Err(p) => p.into_inner().remove(key).map(|e| e.pool),
+        };
+        if let Some(p) = pool {
+            p.close().await;
+        }
+    }
+
+    /// Id tab yang sedang memegang koneksi tetap, untuk diagnostik dan uji.
+    pub fn sticky_tab_count(&self) -> usize {
+        self.tabs.lock().map(|g| g.len()).unwrap_or(0)
     }
 
     pub fn info(&self) -> &ServerInfo {
@@ -316,6 +440,15 @@ impl Session {
             Ok(_) => {
                 if let Ok(mut g) = self.active_db.lock() {
                     *g = db.to_string();
+                }
+                // Koneksi tetap tiap tab harus ikut pindah database pada perintah
+                // berikutnya. Menandainya belum disiapkan membuat tab_conn()
+                // menjalankan USE lagi di koneksi tab itu, tanpa menunggu tab
+                // yang mungkin sedang menjalankan kueri panjang.
+                if let Ok(mut g) = self.tabs.lock() {
+                    for e in g.values_mut() {
+                        e.conn_id = None;
+                    }
                 }
                 Ok(())
             }

@@ -32,3 +32,33 @@ describe("tab editor saat start", () => {
     expect(editor.activeSql()).toContain("SELECT 1;");
   });
 });
+
+describe("tab yang ditutup", () => {
+  beforeEach(() => {
+    document.body.innerHTML = "";
+  });
+
+  it("memanggil onTabClosed dengan id tab yang ditutup", () => {
+    const editor = new SqlEditor();
+    document.body.append(editor.root);
+    ensureEditorTab(editor);
+    const id = editor.activeTab()!.id;
+    const ditutup: string[] = [];
+    editor.onTabClosed = (tabId) => ditutup.push(tabId);
+    editor.closeTab(id);
+    expect(ditutup).toEqual([id]);
+  });
+
+  it("tab yang masih kotor tidak melepas koneksinya sebelum dikonfirmasi", () => {
+    const editor = new SqlEditor();
+    document.body.append(editor.root);
+    ensureEditorTab(editor);
+    editor.setSql("SELECT 1;");
+    const id = editor.activeTab()!.id;
+    const ditutup: string[] = [];
+    editor.onTabClosed = (tabId) => ditutup.push(tabId);
+    editor.onCloseDirtyTab = () => Promise.resolve(false);
+    editor.closeTab(id);
+    expect(ditutup).toEqual([]);
+  });
+});

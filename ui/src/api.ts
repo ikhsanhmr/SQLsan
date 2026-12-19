@@ -358,6 +358,8 @@ export const api = {
   adminSql: (sql: string, confirmed: boolean) => call<void>("db_admin_sql", { sql, confirmed }),
 
   useDatabase: (db: string) => call<void>("db_use_database", { db }),
+  /// Lepas koneksi tetap tab ini (dipanggil saat tab ditutup).
+  releaseTab: (key: string) => call<void>("db_release_tab", { key }),
 
   // klasifikasi guard (satu sumber aturan dengan backend)
   classify: (sql: string) =>

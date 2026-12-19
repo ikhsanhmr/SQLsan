@@ -141,6 +141,11 @@ Batasan versi 0.1:
   karena klien `ssh` akan meminta input di terminal yang tidak ada di aplikasi GUI.
 - Diagram ER memakai tata letak grid sederhana, bukan tata letak otomatis yang rapi.
 - Satu jendela = satu koneksi aktif.
+- Setiap tab editor memakai satu koneksi server sendiri selama tab itu hidup, jadi
+  `SET SESSION`, variabel `@x`, tabel sementara, dan `START TRANSACTION` bertahan
+  antar perintah di tab yang sama. Batasnya 6 tab; tab yang paling lama tidak
+  dipakai dilepas lebih dulu dan keadaan sesinya hilang (tab lain tidak
+  terpengaruh). Menutup tab langsung melepas koneksinya.
 
 ## Angka yang benar-benar diukur
 

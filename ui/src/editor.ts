@@ -86,6 +86,9 @@ export class SqlEditor {
    *  kalau tab boleh ditutup. Tanpa hook ini, tab kotor tidak bisa ditutup -
    *  lebih baik tab tertinggal daripada kueri hilang tanpa peringatan. */
   onCloseDirtyTab?: (title: string) => Promise<boolean>;
+  /// Dipanggil setelah sebuah tab benar-benar ditutup, dengan id tab itu.
+  /// Dipakai untuk melepas koneksi tetap tab tersebut.
+  onTabClosed?: (id: string) => void;
 
   constructor() {
     this.root = el("div", { class: "editor" });
@@ -359,6 +362,7 @@ export class SqlEditor {
       }
     } else this.renderTabs();
     this.onTabsChanged?.();
+    this.onTabClosed?.(id);
   }
 
   private renderTabs() {
