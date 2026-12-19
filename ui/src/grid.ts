@@ -67,6 +67,8 @@ export class ResultGrid {
   private checkedIds = new Set<number>();
   /// Benar saat renderRows() memulihkan fokus sendiri (bukan aksi pengguna).
   private restoringFocus = false;
+  /// Teks bilah status untuk keadaan yang dipasang showNotice(), bukan hasil kueri.
+  private noticeStatus: string | null = null;
   private rowIds = new Map<Cell[], number>();
   private editTarget: { database: string; table: string } | null = null;
   private keys: string[] = [];
@@ -203,6 +205,7 @@ export class ResultGrid {
   }
 
   setResult(rs: ResultSet) {
+    this.noticeStatus = null;
     this.rs = rs;
     this.sort = null;
     this.filter = "";
@@ -1091,7 +1094,9 @@ export class ResultGrid {
 
   private updateStatus() {
     if (!this.rs) {
-      this.statusText.textContent = "No results yet.";
+      // Keadaan yang dipasang showNotice() menyebut keadaannya sendiri; render
+      // ulang apa pun tidak boleh menimpanya dengan "No results yet."
+      this.statusText.textContent = this.noticeStatus ?? "No results yet.";
       return;
     }
     const rows = this.view();
@@ -1171,10 +1176,12 @@ export class ResultGrid {
       this.emptyState.append(action);
     }
     this.emptyState.style.display = "flex";
+    this.noticeStatus = notice.status;
     this.statusText.textContent = notice.status;
   }
 
   markStale(reason: string) {
+    this.noticeStatus = null;
     this.rs = null;
     this.resetSelection();
     this.renderEmpty();
