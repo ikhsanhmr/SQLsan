@@ -45,6 +45,34 @@ impl From<serde_json::Error> for DbError {
 
 pub type DbResult<T> = Result<T, DbError>;
 
+/// Penanda pengganti klausa yang ditempelkan aplikasi di dalam pesan galat.
+const APP_CLAUSE_MARK: &str = "/* added by SQLsan */";
+
+impl DbError {
+    /// Sembunyikan klausa yang ditempelkan aplikasi (mis. " LIMIT 10 OFFSET 0")
+    /// dari pesan galat server.
+    ///
+    /// P3-12: server mengutip potongan SQL di sekitar galat. Karena SQLsan
+    /// menempelkan LIMIT/OFFSET sendiri untuk paginasi, pengguna melihat teks yang
+    /// tidak pernah ia tulis ("near 'GROUP LIMIT 10 OFFSET 0'"). Klausa itu diganti
+    /// penanda supaya jelas bagian mana yang ditambahkan aplikasi, dan sisanya
+    /// tetap SQL pengguna.
+    pub fn hide_appended_clauses(self, clauses: &[String]) -> DbError {
+        let teks = self.to_string();
+        let mut hasil = teks.clone();
+        for c in clauses {
+            if !c.trim().is_empty() && hasil.contains(c.as_str()) {
+                hasil = hasil.replace(c.as_str(), APP_CLAUSE_MARK);
+            }
+        }
+        if hasil == teks {
+            self
+        } else {
+            DbError::Msg(hasil)
+        }
+    }
+}
+
 fn describe_sqlx(e: &sqlx::Error) -> String {
     if let sqlx::Error::Database(db) = e {
         let code = db.code().map(|c| c.into_owned()).unwrap_or_default();

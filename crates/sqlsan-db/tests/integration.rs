@@ -1632,6 +1632,39 @@ async fn setelah_batas_baris_koneksi_tetap_bisa_dipakai() {
     c.s.close().await;
 }
 
+/// P3-12: galat sintaks tidak boleh mengutip LIMIT/OFFSET yang ditempelkan
+/// aplikasi, karena pengguna tidak pernah menulisnya.
+#[tokio::test]
+async fn galat_sintaks_tidak_mengutip_limit_sisipan() {
+    let Some(c) = setup("SQLSAN_TEST_MYSQL", "scrub").await else {
+        return;
+    };
+    let opts = query::QueryOptions {
+        key: String::new(),
+        page: 1,
+        page_size: 10,
+        max_rows: 1000,
+    };
+    let err = query::run(
+        &c.s,
+        &format!("SELECT * FROM `{}`.`barang` GROUP", c.db),
+        &opts,
+        true,
+    )
+    .await
+    .expect_err("kueri dengan sintaks salah harus mengembalikan galat");
+    let msg = err.to_string();
+    assert!(
+        !msg.contains("OFFSET 0"),
+        "pesan tidak boleh mengutip klausa sisipan aplikasi: {msg}"
+    );
+    assert!(
+        msg.contains("GROUP"),
+        "pesan harus tetap mengutip bagian SQL pengguna: {msg}"
+    );
+    c.s.close().await;
+}
+
 #[tokio::test]
 async fn impor_csv_multibaris_dan_kutip() {
     let Some(c) = setup("SQLSAN_TEST_MYSQL", "csvml").await else {

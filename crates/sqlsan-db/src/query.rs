@@ -115,14 +115,24 @@ pub struct PagedQuery {
 
 /// Bungkus SELECT dengan LIMIT/OFFSET bila aman. Klausa ditempatkan sebelum
 /// komentar di ujung teks, bukan setelahnya.
+/// Klausa batas halaman yang ditempelkan aplikasi, atau None bila tidak ada.
+///
+/// Satu sumber untuk dua pemakai: build_paged_sql() yang menempelkannya, dan
+/// run() yang perlu tahu teks persisnya untuk membersihkan pesan galat (P3-12).
+pub fn paged_clause(page: u32, page_size: u32) -> Option<String> {
+    if page == 0 || page_size == 0 {
+        return None;
+    }
+    let offset = (page.saturating_sub(1)) as u64 * page_size as u64;
+    Some(format!(" LIMIT {} OFFSET {}", page_size, offset))
+}
+
 pub fn build_paged_sql(sql: &str, page: u32, page_size: u32) -> PagedQuery {
     let body = trim_trailing_semicolon(sql);
-    if page > 0 && page_size > 0 && can_paginate(body) {
-        let offset = (page.saturating_sub(1)) as u64 * page_size as u64;
+    if let Some(clause) = paged_clause(page, page_size).filter(|_| can_paginate(body)) {
         // Tempelkan LIMIT/OFFSET langsung: membungkusnya dalam derived table
         // ("SELECT * FROM (...) AS x") gagal pada join yang punya nama kolom kembar
         // dan mengubah arti ORDER BY.
-        let clause = format!(" LIMIT {} OFFSET {}", page_size, offset);
         return match append_clause(body, &clause) {
             Ok(sql) => PagedQuery {
                 sql,
@@ -464,10 +474,20 @@ pub async fn run(
     // S7: bila tanpa paginasi tetapi ada batas baris, minta batas itu ke server.
     // Syaratnya sama dengan syarat paginasi (can_paginate), jadi kueri ber-lock
     // atau non-SELECT tidak pernah diakhiri LIMIT yang bikin galat sintaks.
+    // Klausa yang kita tempelkan sendiri, untuk dibersihkan dari pesan galat (P3-12).
+    let mut klausa_aplikasi: Vec<String> = Vec::new();
+    if paged.paginated {
+        if let Some(c) = paged_clause(opts.page, opts.page_size) {
+            klausa_aplikasi.push(c);
+        }
+    }
     if opts.page == 0 && opts.max_rows > 0 && can_paginate(sql) {
         let clause = format!(" LIMIT {}", opts.max_rows.saturating_add(1));
         match append_clause(&paged_sql, &clause) {
-            Ok(s) => paged_sql = s,
+            Ok(s) => {
+                paged_sql = s;
+                klausa_aplikasi.push(clause);
+            }
             Err(_) => return Err(DbError::Msg(unterminated_comment_msg())),
         }
     }
@@ -476,7 +496,9 @@ pub async fn run(
     // Penjaga: slot dibersihkan juga kalau fetch_rows galat atau dibatalkan.
     let _slot = session.hold_query_slot(&opts.key, id);
     let result = fetch_rows(&mut conn, &paged_sql, opts.max_rows).await;
-    let mut rs = result?;
+    // P3-12: galat server mengutip SQL yang sudah dipaginasi. Buang klausa yang
+    // kita tempelkan supaya pengguna melihat SQL yang benar-benar ia tulis.
+    let mut rs = result.map_err(|e| e.hide_appended_clauses(&klausa_aplikasi))?;
     // Peringatan sudah dibaca di dalam fetch_rows, tepat setelah stream habis dan
     // sebelum pernyataan lain di koneksi ini. Membacanya lagi di sini akan
     // mengembalikan daftar kosong, karena SHOW WARNINGS hanya berlaku untuk
@@ -522,11 +544,12 @@ pub async fn run_all(
         // Sama seperti run(): kalau ada batas baris, minta batas itu ke server.
         // Tanpa ini, hasil yang dipotong meninggalkan sisa baris yang harus
         // dibuang hanya untuk membuat koneksi bisa dipakai pernyataan berikutnya.
+        let mut klausa_aplikasi: Vec<String> = Vec::new();
         if opts.max_rows > 0 && can_paginate(&stmt) {
-            if let Ok(dibatasi) =
-                append_clause(&sql, &format!(" LIMIT {}", opts.max_rows.saturating_add(1)))
-            {
+            let clause = format!(" LIMIT {}", opts.max_rows.saturating_add(1));
+            if let Ok(dibatasi) = append_clause(&sql, &clause) {
                 sql = dibatasi;
+                klausa_aplikasi.push(clause);
             }
         }
         match fetch_rows(&mut conn, &sql, opts.max_rows).await {
@@ -535,7 +558,7 @@ pub async fn run_all(
                 out.push(rs);
             }
             Err(e) => {
-                result = Err(e);
+                result = Err(e.hide_appended_clauses(&klausa_aplikasi));
                 break;
             }
         }
@@ -678,6 +701,58 @@ mod tests {
         // 534 MB. Angka itu sekarang di atas batas aman, bukan di dalamnya.
         assert_eq!(estimated_result_mb(200_000), 522);
         assert!(estimated_result_mb(200_000) > estimated_result_mb(MAX_SAFE_ROWS));
+    }
+
+    #[test]
+    fn klausa_paginasi_sama_dengan_yang_ditempelkan() {
+        // Satu sumber untuk dua pemakai: yang menempelkan dan yang membersihkan
+        // pesan galat. Kalau keduanya berbeda, P3-12 diam-diam tidak bekerja.
+        for (page, size) in [(1u32, 10u32), (2, 100), (7, 25)] {
+            let clause = paged_clause(page, size).expect("harus ada klausa");
+            let PagedQuery { sql, paginated, .. } = build_paged_sql("SELECT * FROM t", page, size);
+            assert!(paginated);
+            assert!(
+                sql.ends_with(&clause),
+                "SQL {sql} harus berakhir dengan klausa {clause}"
+            );
+        }
+        assert!(
+            paged_clause(0, 10).is_none(),
+            "tanpa halaman tidak ada klausa"
+        );
+        assert!(
+            paged_clause(1, 0).is_none(),
+            "tanpa ukuran halaman tidak ada klausa"
+        );
+    }
+
+    #[test]
+    fn pesan_galat_tidak_lagi_mengutip_limit_sisipan() {
+        // Bentuk pesan MySQL 8 untuk kueri yang salah di dekat ujungnya.
+        let asli = DbError::Msg(
+            "[42000] (errno 1064) You have an error in your SQL syntax; check the manual \
+             near 'GROUP LIMIT 10 OFFSET 0' at line 1"
+                .to_string(),
+        );
+        let bersih = asli.hide_appended_clauses(&[" LIMIT 10 OFFSET 0".to_string()]);
+        let teks = bersih.to_string();
+        assert!(!teks.contains("OFFSET 0"), "pesan: {teks}");
+        assert!(
+            teks.contains("near 'GROUP"),
+            "SQL pengguna harus tetap ada: {teks}"
+        );
+        assert!(
+            teks.contains("added by SQLsan"),
+            "penanda harus jelas: {teks}"
+        );
+
+        // Tanpa klausa sisipan, pesan tidak boleh berubah sama sekali.
+        let asli2 = DbError::Msg("[42000] (errno 1064) near 'FROM' at line 1".to_string());
+        let sama = asli2.hide_appended_clauses(&[" LIMIT 10 OFFSET 0".to_string()]);
+        assert_eq!(
+            sama.to_string(),
+            "[42000] (errno 1064) near 'FROM' at line 1"
+        );
     }
 
     #[test]
