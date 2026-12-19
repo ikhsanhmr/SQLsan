@@ -373,8 +373,24 @@ export const api = {
   privileges: () => call<string[]>("db_privileges"),
   dropUserPreview: (user: string, host: string) => call<string>("db_drop_user_preview", { user, host }),
   dropUser: (user: string, host: string) => call<void>("db_drop_user", { user, host, confirmed: true }),
-  privilegePreview: (user: string, host: string, database: string, grant: string[], revoke: string[]) =>
-    call<string>("db_privilege_preview", { user, host, database, grant, revoke }),
+  privilegePreview: (
+    user: string,
+    host: string,
+    scope: "global" | "database" | "table",
+    database: string,
+    table: string,
+    grant: string[],
+    revoke: string[],
+  ) =>
+    call<string>("db_privilege_preview", {
+      user,
+      host,
+      scope,
+      database: database || null,
+      table: table || null,
+      grant,
+      revoke,
+    }),
   applyPrivileges: (sql: string) => call<void>("db_apply_privileges", { sql, confirmed: true }),
 
   // klasifikasi guard (satu sumber aturan dengan backend)
