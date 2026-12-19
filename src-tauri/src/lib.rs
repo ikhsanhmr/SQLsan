@@ -1716,18 +1716,18 @@ async fn update_install_claim(
     // Sudah ada penanda. Dipakai lagi hanya kalau jelas sudah tidak hidup:
     // versinya lain, atau usianya melewati batas.
     let stale = match read_install_claim(&path) {
-        Some(held) => {
-            if held.version == version {
-                let at = chrono::DateTime::parse_from_rfc3339(&held.at)
-                    .map(|t| t.with_timezone(&chrono::Utc))
-                    .unwrap_or(now);
-                (now - at).num_seconds() > INSTALL_CLAIM_MAX_AGE_SECS
-            } else {
-                true
-            }
+        // Penanda untuk versi yang sama dipegang instance lain, kecuali umurnya
+        // sudah melewati batas: pemasangan yang berjalan lebih lama dari itu
+        // dianggap gagal.
+        Some(held) if held.version == version => {
+            let at = chrono::DateTime::parse_from_rfc3339(&held.at)
+                .map(|t| t.with_timezone(&chrono::Utc))
+                .unwrap_or(now);
+            (now - at).num_seconds() > INSTALL_CLAIM_MAX_AGE_SECS
         }
-        // Penanda yang tidak terbaca tidak bisa dipegang siapa pun.
-        None => true,
+        // Versi lain, atau penanda yang tidak terbaca: tidak bisa dipegang
+        // siapa pun.
+        Some(_) | None => true,
     };
     if !stale {
         return Ok(false);
@@ -1860,10 +1860,11 @@ pub fn run(startup: Option<cli::StartupArgs>) {
             // dibuang supaya tidak menahan pembaruan berikutnya.
             {
                 let lock = install_lock_path(&update_state);
-                if let Some(held) = read_install_claim(&lock) {
-                    if !compare_versions(&held.version, env!("CARGO_PKG_VERSION")).is_gt() {
-                        let _ = std::fs::remove_file(&lock);
-                    }
+                let sudah_terpasang = read_install_claim(&lock).is_some_and(|held| {
+                    !compare_versions(&held.version, env!("CARGO_PKG_VERSION")).is_gt()
+                });
+                if sudah_terpasang {
+                    let _ = std::fs::remove_file(&lock);
                 }
             }
             if !removed.is_empty() {
