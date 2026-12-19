@@ -147,7 +147,7 @@ describe("rute relasi tidak melewati kotak tabel", () => {
     }
   });
 
-  it("rute yang terhalang memakai jalur belok sendiri, bukan garis lurus", () => {
+  it("tabel yang dirujuk berdiri di kolom kiri, perujuknya di kolom kanan", () => {
     const { nodes, edges } = layoutErd(
       [
         { name: "pesanan", columns: ["id", "kategori_id", "kurir_id"] },
@@ -155,28 +155,32 @@ describe("rute relasi tidak melewati kotak tabel", () => {
         { name: "kurir", columns: ["id"] },
       ],
       [
-        // Sejak rute berangkat dari baris kolom FK-nya, yang menentukan lurus
-        // atau tidak adalah kesejajaran baris: "id" ada di baris pertama kedua
-        // kotak, jadi rute ini boleh lurus.
-        { table: "pesanan", ref_table: "kategori", columns: ["id"] },
+        { table: "pesanan", ref_table: "kategori", columns: ["kategori_id"] },
         { table: "pesanan", ref_table: "kurir", columns: ["kurir_id"] },
       ],
       { columns: 3 },
     );
-    // pesanan di kiri, kategori di tengah, kurir di kanan: rute pesanan->kurir
-    // terhalang kotak kategori.
-    expect(nodes.map((n) => n.name)).toEqual(["pesanan", "kategori", "kurir"]);
+    // kategori dan kurir tidak merujuk siapa pun, jadi keduanya di lapis 0;
+    // pesanan merujuk keduanya, jadi di lapis 1 (kolom kanan).
+    expect(nodes.map((n) => n.name)).toEqual(["kategori", "kurir", "pesanan"]);
+    const pesanan = nodes.find((n) => n.name === "pesanan")!;
+    for (const n of nodes) {
+      if (n.name !== "pesanan") expect(n.x).toBeLessThan(pesanan.x);
+    }
+
     const svg = renderErdSvg(nodes, edges);
     const paths = [...svg.querySelectorAll("path.erd-edge")].map((p) => p.getAttribute("d") ?? "");
-    const lurus = paths.filter((d) => segments(d).length === 1);
-    const belok = paths.filter((d) => segments(d).length >= 4);
-    expect(lurus).toHaveLength(1);
-    expect(belok).toHaveLength(1);
-    // Jalur belok memakai jalur di atas kotak teratas, bukan menyusup di antara
-    // baris: y-nya di atas kotak mana pun.
-    const titik = belok[0].match(/-?\d+/g)!.map(Number);
+    expect(paths).toHaveLength(2);
     const yMin = Math.min(...nodes.map((n) => n.y));
-    expect(Math.min(titik[1], ...titik.filter((_, i) => i % 2 === 1))).toBeLessThan(yMin);
+    for (const d of paths) {
+      const titik = d.match(/-?\d+/g)!.map(Number);
+      // Garis berangkat dari tepi kotak pesanan, bukan dari tengah kanvas.
+      expect(titik[0]).toBe(pesanan.x);
+      // Rute yang tidak lurus memakai jalur di atas kotak teratas, tidak
+      // menyusup di antara baris kotak.
+      const ys = titik.filter((_, i) => i % 2 === 1);
+      expect(Math.min(...ys)).toBeLessThan(yMin);
+    }
   });
 
   it("blocked() mengenali kotak yang menghalangi dan mengabaikan sumber/tujuan", () => {
