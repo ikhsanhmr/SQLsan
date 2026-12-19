@@ -923,12 +923,16 @@ input:disabled, select:disabled, textarea:disabled, button:disabled {
 }
 
 .tb-group { display: flex; flex-direction: column; gap: var(--sp-2); padding-right: 16px; border-right: 1px solid var(--border-soft); flex: 0 0 auto; }
-/* Lebar 900-1099 px: label grup dan jarak dirapatkan supaya bilah alat tetap
-   satu baris tanpa menggulir. Ikon dan tooltip tetap memberi nama aksinya. */
-@media (max-width: 1099px) {
-  .tb-group-label { display: none; }
-  .tb-group { padding-right: 8px; gap: 0; }
-  .toolbar { gap: 6px 8px; padding: 4px 8px 6px; }
+/* Di bawah 1250 px bilah alat membungkus menjadi dua baris: semua tombol
+   terlihat sekaligus. Bilah yang menggulir mendatar menyembunyikan tombol tanpa
+   tanda apa pun, dan tombol yang tidak terlihat sama saja dengan tidak ada.
+   Biayanya sekitar 46 px tinggi grid; itu diterima. Di atas 1250 px satu baris. */
+@media (max-width: 1249px) {
+  .toolbar { flex-wrap: wrap; overflow-x: visible; gap: 8px 10px; padding: 6px 10px; }
+  .tb-group { padding-right: 10px; }
+}
+@media (min-width: 1250px) {
+  .toolbar { flex-wrap: nowrap; }
 }
 .tb-group:last-child { border-right: none; padding-right: 0; }
 .tb-group-end { margin-left: auto; flex-direction: row; align-items: center; gap: var(--sp-3); }
