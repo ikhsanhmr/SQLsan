@@ -298,11 +298,21 @@ const stopBtn = tbBtn(
 /// Tombol yang hanya berguna saat ada kueri berjalan. Stop selalu aktif adalah
 /// cacat keadaan: pengguna menekannya dan tidak terjadi apa pun.
 let queryRunning = false;
+/// Sedang mencoba menyambung: kueri, ekspor, dan batal tidak ada gunanya, dan
+/// katalog keadaan meminta ketiganya nonaktif selama percobaan berjalan.
+let connecting = false;
+
+function setConnecting(active: boolean) {
+  connecting = active;
+  runBtn.disabled = active || queryRunning;
+  stopBtn.disabled = active || !queryRunning;
+  exportBtn.disabled = active;
+}
 
 function setQueryRunning(running: boolean) {
   queryRunning = running;
   stopBtn.disabled = !running;
-  runBtn.disabled = running;
+  runBtn.disabled = running || connecting;
 }
 setQueryRunning(false);
 
@@ -1019,7 +1029,11 @@ async function startupFromCommandLine(): Promise<boolean> {
 /// pohon objek, kombo Read-Only) selalu ikut disegarkan.
 async function connect(id: string, opts: { quiet?: boolean; keepDatabase?: boolean } = {}): Promise<boolean> {
   const previousDb = opts.keepDatabase ? state.currentDb : "";
-  if (!opts.quiet) setStatus("Connecting…");
+  // Keadaan 2 katalog: bilah status menyebut tujuan sambungan, bukan "Connecting…"
+  // tanpa nama; dengan beberapa koneksi, nama itulah yang dibutuhkan pengguna.
+  const target = state.connections.find((c) => c.id === id);
+  if (!opts.quiet) setStatus(`Connecting to ${target?.name ?? "this connection"}…`);
+  setConnecting(true);
   try {
     const res = await api.connect(id);
     applyConnected(res, id, state.connections.find((c) => c.id === id) ?? null, previousDb);
@@ -1029,6 +1043,7 @@ async function connect(id: string, opts: { quiet?: boolean; keepDatabase?: boole
       // Gagal di sini bukan diam-diam: sesi baru mulai di skema default server.
       void switchDatabase(state.currentDb, state.sessionDb);
     }
+    setConnecting(false);
     return true;
   } catch (e) {
     // tampilan tidak boleh tetap terlihat "tersambung" padahal sesinya gagal
@@ -1044,6 +1059,7 @@ async function connect(id: string, opts: { quiet?: boolean; keepDatabase?: boole
         retry: () => void connect(id, opts),
       });
     }
+    setConnecting(false);
     return false;
   }
 }

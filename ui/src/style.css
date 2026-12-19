@@ -298,7 +298,9 @@ body {
      memakai elipsis. */
   flex: 0 0 auto; min-width: 108px; max-width: 360px;
 }
-.qtab:hover { background: var(--hover); }
+/* Tab tidak aktif yang disorot: latar hover dinaikkan, dan teksnya ikut naik ke
+   warna teks penuh supaya kontras tidak turun di bawah 7:1 pada tema gelap. */
+.qtab:hover { background: var(--hover); color: var(--text); }
 .qtab.active { background: var(--accent-soft); color: var(--accent-tab-text); font-weight: 600; border-color: var(--accent-line); }
 .qtab .label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .qtab .x { border: none; background: transparent; font-size: var(--fs-100); padding: 0 1px; color: var(--tab-x-text); flex: 0 0 auto; }
@@ -708,7 +710,9 @@ table.preview td.num { color: var(--muted); text-align: right; }
   --surface: #1c1f24;
   --surface-alt: #191c20;
   --surface-sunken: #20242a;
-  --hover: #33383F;
+  /* Hover gelap: #33383F hanya berselisih 0,026 luminans dari latar baris
+     (0,0128); #414a58 memberi 0,0545 dan teks di atasnya tetap 7,43:1. */
+  --hover: #414a58;
   --head-a: #1c1f24;
   --head-b: #1c1f24;
   --titlebar-text: #d8dbe0;
