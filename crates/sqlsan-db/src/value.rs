@@ -83,7 +83,15 @@ pub fn is_zero_date(v: &str) -> bool {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ColumnMeta {
     pub name: String,
+    /// Label yang ditampilkan. Untuk kolom tabel ini tipe persis dari server;
+    /// untuk hasil ekspresi (COUNT(*), SUM(...), literal) ini keluarga tipenya,
+    /// karena server menjawab dengan tipe internal yang berbeda-beda untuk hasil
+    /// yang sama (MySQL: BIGINT, MariaDB: INT).
     pub type_name: String,
+    /// Tipe persis yang dikirim server, dipakai sebagai keterangan tambahan
+    /// (tooltip) supaya informasinya tidak hilang.
+    #[serde(default)]
+    pub server_type: String,
     pub nullable: bool,
     pub table: String,
     pub org_table: String,
