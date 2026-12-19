@@ -124,6 +124,8 @@ teruji ditandai, bukan disembunyikan.
 | Backup (SQL dump) + restore | lengkap (tabel, view, trigger, procedure, function, event) | ya (dump → database dihapus → restore → isi sama; routine dan event ikut dipulihkan) |
 | Impor CSV | lengkap | ya |
 | Manajemen user + hak akses | sebagian: daftar user, lihat grants, buat user | ya (daftar user + grants). **Hapus user dan ubah hak akses (GRANT/REVOKE) belum ada**; `crates/sqlsan-db/src/admin.rs` hanya punya list_users, grants, create_user, dan run_admin_sql untuk SQL manual |
+
+| Manajemen user + hak akses | lengkap untuk buat/hapus user dan beri/cabut hak per database | ya (daftar user + grants; hapus user dan GRANT/REVOKE memakai SQL yang ditampilkan lebih dulu). Mengubah definisi grants yang sudah ada (mis. mengganti host) tetap lewat SQL manual |
 | Process list + KILL | lengkap | ya |
 | Variabel server (lihat/ubah) | lengkap | ya |
 | EXPLAIN + EXPLAIN ANALYZE | lengkap | ya (MariaDB pakai `ANALYZE FORMAT=JSON`) |

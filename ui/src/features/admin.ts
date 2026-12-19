@@ -20,6 +20,26 @@ export async function usersDialog() {
             grants.textContent = describeError(e);
           }
         };
+        // Hapus user dan ubah hak akses: keduanya menampilkan SQL lebih dulu.
+        const priv = el("button", { class: "icon", text: "🔑", title: "Change privileges" });
+        priv.onclick = (ev) => {
+          ev.stopPropagation();
+          void privilegeDialog(u.user, u.host, () => void load());
+        };
+        const drop = el("button", { class: "icon", text: "🗑", title: "Drop user" });
+        drop.onclick = async (ev) => {
+          ev.stopPropagation();
+          const sql = await api.dropUserPreview(u.user, u.host);
+          if (!(await confirmDialog("Drop user", sql, true, "Drop user"))) return;
+          try {
+            await api.dropUser(u.user, u.host);
+            toast(`User ${u.user}@${u.host} dropped.`);
+            void load();
+          } catch (e) {
+            errorModal("Failed to drop user", e);
+          }
+        };
+        r.append(priv, drop);
         list.append(r);
       }
     } catch (e) {
@@ -57,6 +77,84 @@ export async function usersDialog() {
     wide: true,
     body: el("div", { class: "split" }, [list, grants]),
     buttons: [{ label: "Close" }, { label: "＋ New user", onClick: newUser }],
+  });
+}
+
+/// Ubah hak akses satu user pada satu database. SQL-nya ditampilkan lebih dulu;
+/// tidak ada jalur yang mencabut atau memberi hak tanpa pratinjau.
+async function privilegeDialog(user: string, host: string, setelah: () => void) {
+  const cakupan = el("select", { "aria-label": "Scope" }) as HTMLSelectElement;
+  cakupan.append(
+    el("option", { value: "database", text: "This database (db.*)" }) as HTMLOptionElement,
+    el("option", { value: "table", text: "One table (db.table)" }) as HTMLOptionElement,
+    el("option", { value: "global", text: "Entire server (*.*)" }) as HTMLOptionElement,
+  );
+  const database = el("input", { type: "text", placeholder: "database" }) as HTMLInputElement;
+  const tabel = el("input", { type: "text", placeholder: "table" }) as HTMLInputElement;
+  const syncCakupan = () => {
+    const v = cakupan.value;
+    database.disabled = v === "global";
+    tabel.disabled = v !== "table";
+  };
+  cakupan.onchange = syncCakupan;
+  syncCakupan();
+  const daftar = await api.privileges();
+  const pilih = (judul: string) => {
+    const sel = el("select", { multiple: "multiple", size: "8", "aria-label": judul }) as HTMLSelectElement;
+    for (const p of daftar) sel.append(el("option", { value: p, text: p }) as HTMLOptionElement);
+    return sel;
+  };
+  const beri = pilih("Privileges to grant");
+  const cabut = pilih("Privileges to revoke");
+  const pilihan = (sel: HTMLSelectElement) =>
+    [...sel.selectedOptions].map((o) => o.value);
+
+  modal({
+    title: `Privileges · ${user}@${host}`,
+    body: el("div", { class: "form" }, [
+      el("label", { class: "field" }, [el("span", { text: "Scope" }), cakupan]),
+      el("label", { class: "field" }, [el("span", { text: "Database" }), database]),
+      el("label", { class: "field" }, [el("span", { text: "Table" }), tabel]),
+      el("label", { class: "field" }, [el("span", { text: "Grant" }), beri]),
+      el("label", { class: "field" }, [el("span", { text: "Revoke" }), cabut]),
+      el("p", { class: "hint", text: "The GRANT/REVOKE statements are shown before anything runs." }),
+    ]),
+    buttons: [
+      { label: "Close" },
+      {
+        label: "Review SQL",
+        primary: true,
+        onClick: async () => {
+          const scope = cakupan.value as "global" | "database" | "table";
+          const db = database.value.trim();
+          const tb = tabel.value.trim();
+          if (scope !== "global" && !db) {
+            toast("Enter the database first.", "err");
+            return false;
+          }
+          if (scope === "table" && !tb) {
+            toast("Enter the table name first.", "err");
+            return false;
+          }
+          let sql = "";
+          try {
+            sql = await api.privilegePreview(user, host, scope, db, tb, pilihan(beri), pilihan(cabut));
+          } catch (e) {
+            errorModal("Failed to prepare the statements", e);
+            return false;
+          }
+          if (!(await confirmDialog("Run these statements", sql, true, "Run statements"))) return false;
+          try {
+            await api.applyPrivileges(sql);
+            toast("Privileges updated.");
+            setelah();
+          } catch (e) {
+            errorModal("Failed to change privileges", e);
+          }
+          return true;
+        },
+      },
+    ],
   });
 }
 
