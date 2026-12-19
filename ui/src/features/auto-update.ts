@@ -87,6 +87,9 @@ const EMPTY: AutoUpdateSnapshot = {
  *  dipakai lagi pada pembukaan berikutnya. Kalau ini tidak diberikan, updater
  *  memakai jalur plugin seperti sebelumnya. */
 export type UpdateCache = {
+  /** Versi yang ditawarkan server, tanpa mengunduh apa pun. Dipakai untuk
+   *  memutuskan apakah paket tersimpan masih bisa dipakai ulang. */
+  check?: () => Promise<string | null>;
   fetch: () => Promise<{ version: string; bytes: number } | null>;
   cached: () => Promise<string | null>;
   install: () => Promise<void>;
@@ -95,6 +98,26 @@ export type UpdateCache = {
    *  punya jalan mengunduh ulang tanpa menutup aplikasi. */
   discard?: () => Promise<void>;
 };
+
+/**
+ * Apakah `a` lebih baru dari `b`? Bentuknya `x.y.z`; akhiran pra-rilis
+ * diabaikan, sama seperti perbandingan versi di sisi Rust.
+ */
+export function isNewerVersion(a: string, b: string): boolean {
+  const parts = (v: string): number[] =>
+    v
+      .split("-")[0]
+      .split(".")
+      .map((p) => Number.parseInt(p, 10) || 0);
+  const pa = parts(a);
+  const pb = parts(b);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i += 1) {
+    const x = pa[i] ?? 0;
+    const y = pb[i] ?? 0;
+    if (x !== y) return x > y;
+  }
+  return false;
+}
 
 export function createAutoUpdater(options: {
   /** Apakah ada pekerjaan yang tidak boleh dipotong oleh pemasangan. */
@@ -185,6 +208,21 @@ export function createAutoUpdater(options: {
       // Unduhan disimpan di folder data, jadi unduhan yang sudah siap tidak
       // hilang saat aplikasi ditutup.
       try {
+        // Siklus berikutnya tidak boleh mengunduh ulang paket yang sudah ada:
+        // cukup tanya versi yang ditawarkan server, lalu pakai paket tersimpan
+        // kalau versinya sama atau lebih baru.
+        if (cachedVersion !== null && options.cache.check) {
+          const offered = await options.cache.check();
+          if (offered === null) {
+            // Server tidak menawarkan apa pun lagi: paket tersimpan akan
+            // ditolak saat dipasang ("no longer offered"), jadi dibuang.
+            await discardCache();
+            return emit({ phase: "uptodate", version: null, downloaded: 0, total: null, error: null });
+          }
+          if (!isNewerVersion(offered, cachedVersion)) {
+            return emit({ phase: "ready", version: cachedVersion, error: null });
+          }
+        }
         const saved = await options.cache.fetch();
         if (saved === null) {
           return emit({ phase: "uptodate", version: null, downloaded: 0, total: null });

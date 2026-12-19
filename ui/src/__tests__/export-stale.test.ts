@@ -20,7 +20,7 @@ describe("ekspor memakai tabel hasil query", () => {
 });
 
 describe("hasil basi", () => {
-  it("markStale mengosongkan grid dan memberi alasan", () => {
+  it("halaman yang gagal dimuat memakai pola keadaan yang sama, tanpa tanda kurung", () => {
     const grid = new ResultGrid({ onPage: () => {}, getEditable: () => false, keyColumns: async () => [] });
     document.body.append(grid.root);
     const rs = {
@@ -35,9 +35,16 @@ describe("hasil basi", () => {
     } as unknown as ResultSet;
     grid.setResult(rs);
     expect(document.querySelectorAll(".grid-row:not(.head-row)").length).toBeGreaterThan(0);
-    grid.markStale("last query failed");
+    grid.markPageFailed();
     expect(document.querySelectorAll(".grid-row:not(.head-row)").length).toBe(0);
-    expect(document.querySelector(".grid-status")?.textContent).toContain("last query failed");
+    // Satu pola: judul keadaan, satu kalimat langkah berikutnya, bilah status
+    // memakai kalimat keadaan yang sama, dan tidak ada keterangan dalam kurung.
+    const panel = document.querySelector(".empty-state")?.textContent ?? "";
+    expect(panel).toContain("Query failed. No rows are shown.");
+    expect(panel).toContain("run the query again");
+    const status = document.querySelector(".status-text")?.textContent ?? "";
+    expect(status).toBe("Query failed.");
+    expect(status).not.toContain("(");
     expect(grid.currentSql()).toBe("");
   });
 
@@ -76,7 +83,7 @@ describe("hasil basi", () => {
   it("main.ts membuang hasil lama pada kedua jalur galat", () => {
     // markStale() dan showNotice() sama-sama mengosongkan hasil: keduanya
     // menghapus baris lama supaya tidak tampak seperti hasil kueri yang gagal.
-    const stale = main.match(/grid\.markStale\(/g) ?? [];
+    const stale = main.match(/grid\.markPageFailed\(/g) ?? [];
     const notice = main.match(/grid\.showNotice\(/g) ?? [];
     expect(stale.length + notice.length).toBeGreaterThanOrEqual(2);
   });

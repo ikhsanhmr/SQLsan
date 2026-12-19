@@ -2,7 +2,8 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { confirmDialog, describeError, el, modal } from "../dialogs";
+import { explainError } from "../errors";
+import { confirmDialog, copyMessageText, describeError, el, errorModal, modal } from "../dialogs";
 
 describe("modal aksesibilitas", () => {
   beforeEach(() => {
@@ -94,10 +95,50 @@ describe("modal aksesibilitas", () => {
   });
 
   it("describeError merapikan Error, string, dan galat IPC", () => {
-    expect(describeError(new Error("boom"))).toBe("boom");
-    expect(describeError("Error: bad")).toBe("bad");
-    expect(describeError({ message: "ipc failed" })).toBe("ipc failed");
-    expect(describeError(null)).toBe("Unknown error.");
+    // Galat yang tidak cocok pola mana pun tetap menyebut langkah berikutnya,
+    // jadi bentuknya "<langkah>\n\nDetails: <pesan server>".
+    expect(describeError(new Error("boom"))).toMatch(/^That did not finish\.[\s\S]*Details: boom$/);
+    expect(describeError("Error: bad")).toMatch(/Details: bad$/);
+    expect(describeError({ message: "ipc failed" })).toMatch(/Details: ipc failed$/);
+    expect(describeError(null)).toMatch(/Details: Unknown error\.$/);
+  });
+
+  it("teks yang disalin memuat pesan server apa adanya, tanpa kalimat saran", () => {
+    const err = new Error("Data too long for column 'name' at row 1");
+    const teks = copyMessageText("Failed to save changes", explainError(err));
+    expect(teks).toBe("Failed to save changes\n\nData too long for column 'name' at row 1");
+    expect(teks).not.toContain("What to do next");
+    expect(teks).not.toContain("That did not finish");
+
+    // Pesan protokol yang sudah diterjemahkan: yang disalin tetap teks asli,
+    // karena itulah yang dibutuhkan orang yang dimintai bantuan.
+    const protokol = explainError(new Error("expected to read 826 bytes, got 46 bytes at EOF"));
+    expect(protokol.message).not.toBe(protokol.raw);
+    expect(copyMessageText("Query failed", protokol)).toContain("expected to read 826 bytes");
+  });
+
+  it("tombol Copy message menyalin teks asli ke papan klip", async () => {
+    const writes: string[] = [];
+    Object.assign(navigator, {
+      clipboard: { writeText: async (t: string) => { writes.push(t); } },
+    });
+    errorModal("Failed to save changes", new Error("Data too long for column 'name' at row 1"));
+    const tombol = [...document.querySelectorAll<HTMLButtonElement>(".modal-foot button")].find(
+      (b) => b.textContent?.trim() === "Copy message",
+    ) as HTMLButtonElement;
+    expect(tombol).toBeTruthy();
+    tombol.click();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(writes[0]).toContain("Data too long for column 'name' at row 1");
+    expect(writes[0]).not.toContain("What to do next");
+  });
+
+  it("galat yang cocok pola tetap memakai saran pola itu, bukan saran cadangan", () => {
+    const teks = describeError(new Error("Access denied for user 'x' (1045)"));
+    expect(teks).toMatch(/^Access denied/);
+    expect(teks).toMatch(/Details: Access denied for user/);
+    expect(teks).not.toContain("That did not finish");
   });
 
   it("confirmDialog mengembalikan true hanya kalau dikonfirmasi", async () => {

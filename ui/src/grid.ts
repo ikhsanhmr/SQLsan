@@ -18,6 +18,16 @@ function isNarrowViewport(): boolean {
   return typeof mm === "function" ? mm.call(window, "(max-width: 1100px)").matches : false;
 }
 
+// Pesan "hasil bukan dari satu tabel": satu kalimat akibat, satu kalimat
+// langkah berikutnya. Tanpa langkahnya pengguna hanya tahu bahwa tombolnya tidak
+// bekerja, bukan kueri seperti apa yang harus dijalankan supaya bisa.
+export const SINGLE_TABLE_CELLS =
+  "Cells can only be edited in a result from one table. Run a query that selects from one table, then edit the cell.";
+export const SINGLE_TABLE_DELETE =
+  "Rows can only be deleted from a result from one table. Run a query that selects from one table, then delete the row.";
+export const SINGLE_TABLE_INSERT =
+  "Rows can only be added to a result from one table. Run a query that selects from one table, then add the row.";
+
 export type GridHandlers = {
   onPage: (page: number) => void;
   getEditable: () => boolean;
@@ -650,7 +660,7 @@ export class ResultGrid {
           this.select(id, ci);
           if (editable) void this.editCell(row, this.rs!.columns[ci].name, cell);
           else if (this.editTarget) toast("Editing needs a primary key in this result.", "err");
-          else toast("This result is not from a single table, so cells cannot be edited.", "err");
+          else toast(SINGLE_TABLE_CELLS, "err");
         };
         div.oncontextmenu = (ev) => {
           ev.preventDefault();
@@ -1044,7 +1054,7 @@ export class ResultGrid {
 
   async deleteSelected() {
     if (!this.rs || !this.editTarget) {
-      toast("This result is not from a single table, so rows cannot be deleted.", "err");
+      toast(SINGLE_TABLE_DELETE, "err");
       return;
     }
     if (!this.keys.length) {
@@ -1103,7 +1113,7 @@ export class ResultGrid {
 
   async insertRow(values: [string, Cell][]) {
     if (!this.editTarget) {
-      toast("This result is not from a single table, so rows cannot be inserted.", "err");
+      toast(SINGLE_TABLE_INSERT, "err");
       return;
     }
     await this.submitEdit({
@@ -1231,15 +1241,22 @@ export class ResultGrid {
     this.loadMoreBtn.style.display = "none";
   }
 
-  /// Buang hasil dan sebut alasannya. Dipakai saat kueri GAGAL: baris lama tidak
-  /// boleh tampak seperti hasil kueri yang baru gagal (S6).
-  markStale(reason: string) {
-    this.noticeStatus = null;
-    this.rs = null;
-    this.resetSelection();
-    this.renderEmpty();
-    this.statusText.textContent = `No results (${reason}).`;
-    this.notifyRows();
+  /// Halaman berikutnya gagal dimuat. Baris lama tidak boleh tampak seperti
+  /// hasil kueri yang baru gagal (S6).
+  ///
+  /// Panel dan bilah status memakai pola yang sama dengan keadaan lain: satu
+  /// kalimat keadaan, satu kalimat langkah berikutnya, dan bilah status memakai
+  /// kalimat keadaan yang sama. Dulu keadaan ini kembali ke panel "No results
+  /// yet" dan bilah status menulis "No results (last query failed)": dua bentuk
+  /// untuk satu keadaan, dengan keterangan gagalnya hanya di dalam tanda kurung.
+  markPageFailed() {
+    this.showNotice({
+      title: "Query failed. No rows are shown.",
+      body: "That page did not load. The rows from the previous page were cleared; run the query again.",
+      status: "Query failed.",
+      actionLabel: "Run again",
+      onAction: () => this.handlers.onRunRequest?.(),
+    });
   }
 
   /// Baris yang sedang tampil ditandai basi: isinya dari kueri sebelumnya.

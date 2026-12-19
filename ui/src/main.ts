@@ -42,7 +42,7 @@ const prefsMod = () => import("./features/preferences");
 import { filterTree, renderTree, showDdl } from "./features/browse";
 import { connectionDialog, emptyConnection, renderConnectionList, setLoadNotes } from "./features/connections";
 import { formatSql, statementCount } from "./format";
-import { ResultGrid } from "./grid";
+import { ResultGrid, SINGLE_TABLE_INSERT } from "./grid";
 import { addEntry, clearHistory, listEntries } from "./history";
 import { cellText, needsConfirmation } from "./lib";
 import { largeExportMessage, nullBoxState, planColumns, shouldWarnLargeExport, type ColumnPlan } from "./rowplan";
@@ -176,6 +176,7 @@ const autoUpdater = createAutoUpdater({
   // berikutnya, dengan verifikasi tanda tangan ulang saat dibaca dari disk.
   cache: inTauri()
     ? {
+        check: () => api.updateCheck(),
         fetch: () => api.updateFetch(),
         cached: () => api.updateCached(),
         install: () => api.updateInstallCached(),
@@ -213,6 +214,12 @@ const titlebar = el("div", { class: "titlebar" }, [
   titleText,
   el("div", { class: "titlebar-right" }, [updaterControl.element]),
 ]);
+
+// Bilah judul di dalam jendela: seret dan klik-dua-kali, sama seperti bilah
+// judul Windows. Dimuat hanya di dalam aplikasi; di peramban uji tidak ada
+// jendela yang bisa diseret. Kontrol di dalam strip (tombol pembaruan, teks
+// status) tidak ikut jadi bidang seret, jadi kliknya tetap sampai.
+if (inTauri()) void import("./window-drag").then((m) => m.installWindowDrag(titlebar));
 
 // UI-28: menu Favorites tidak pernah berisi apa pun, jadi dihapus.
 const menuNames = ["File", "Edit", "Database", "Table", "Others", "Tools", "Window", "Help"];
@@ -326,19 +333,19 @@ function setDisconnected(active: boolean) {
 }
 
 /// Keadaan 1 katalog dipasang di satu tempat: grid menyebut "Not connected",
-/// bilah status "No connection.", dan tombol yang tidak ada gunanya nonaktif.
+/// bilah status "Not connected.", dan tombol yang tidak ada gunanya nonaktif.
 /// Dipanggil setelah percobaan sambung otomatis selesai, bukan saat modul dimuat,
 /// supaya sesi yang tersambung tidak tertimpa.
 function showNotConnectedState() {
   grid.showNotice({
     title: "Not connected",
     body: "Choose a connection on the left, or create one. Rows appear here after you run a query.",
-    status: "No connection.",
+    status: "Not connected.",
     actionLabel: "New connection…",
     onAction: () => connectionDialog(null, refreshConnections),
   });
   setDisconnected(true);
-  setStatus("No connection.");
+  setStatus("Not connected.");
 }
 
 function setQueryRunning(running: boolean) {
@@ -1300,11 +1307,11 @@ async function runSql(sql: string, db?: string, table?: string) {
       grid.showNotice({
         title: "Query cancelled.",
         body: "No rows are shown. The statement was stopped before it finished.",
-        status: "Cancelled.",
+        status: "Query cancelled.",
         actionLabel: "Run again",
         onAction: () => void runSql(sql, db, table),
       });
-      setStatus("Cancelled.");
+      setStatus("Query cancelled.");
       return;
     }
     setStatus(`Query finished in ${(total / 1000).toFixed(2)} s.`);
@@ -1325,11 +1332,11 @@ async function runSql(sql: string, db?: string, table?: string) {
       grid.showNotice({
         title: "Query cancelled.",
         body: "No rows are shown. The statement was stopped before it finished.",
-        status: "Cancelled.",
+        status: "Query cancelled.",
         actionLabel: "Run again",
         onAction: () => void runSql(sql, db, table),
       });
-      setStatus("Cancelled.");
+      setStatus("Query cancelled.");
       return;
     }
     // Koneksi putus berbeda dari kueri yang salah: baris lama DIPERTAHANKAN
@@ -1414,7 +1421,7 @@ async function runCurrent(resetPage: boolean, page?: number) {
       setStatus(`page ${page} · ${rs.rows.length} rows`);
     } catch (e) {
       // S6: hasil lama tidak boleh tampak seperti hasil query yang baru gagal.
-      grid.markStale("last query failed");
+      grid.markPageFailed();
       hideTruncation();
       const cleared = grid.rowCount() === 0;
       errorModal("Query failed", e, {
@@ -1478,7 +1485,7 @@ async function addRowDialog() {
   const db = grid.currentDatabase();
   const table = grid.currentTable();
   if (!table) {
-    toast("This result is not from a single table, so rows cannot be inserted.", "err");
+    toast(SINGLE_TABLE_INSERT, "err");
     return;
   }
   // N26: nullability dan default diambil dari metadata tabel. Tanpa itu semua
@@ -2275,4 +2282,4 @@ editor.onCloseDirtyTab = (title) =>
 guardWindowClose();
 // Zoom aplikasi: batas jelas dan Ctrl+0 selalu kembali ke 100%.
 initZoom();
-setStatus(inTauri() ? "No connection. Choose one on the left to start." : "Preview mode without backend.");
+setStatus(inTauri() ? "Not connected. Choose one on the left to start." : "Preview mode without backend.");
