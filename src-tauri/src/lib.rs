@@ -13,7 +13,11 @@ use serde::{Deserialize, Serialize};
 use sqlsan_db::config::ConnectionConfig;
 use sqlsan_db::value::ResultSet;
 use sqlsan_db::{admin, builder, ddl, dump, edit, explain, export, introspect, output, query, schedule, store, sync, Session};
-use tauri::State;
+// Trait Tauri harus diimpor di tingkat modul: `get_webview_window` dan `state`
+// datang dari tauri::Manager, `emit` dari tauri::Emitter. Impor di dalam satu
+// blok (dulu di baris setup) tidak menolong pemakaian di fungsi lain, dan
+// kompiler baru menemuinya di CI karena crate ini tidak dikompilasi di mesin dev.
+use tauri::{Emitter, Manager, State};
 use tokio::sync::Mutex;
 
 pub mod cli;
@@ -1523,7 +1527,6 @@ pub fn run(startup: Option<cli::StartupArgs>) {
             // dan UI diminta memutuskan. Pengawas 5 detik menjaga agar jendela
             // tidak menggantung selamanya kalau UI tidak menjawab.
             if let Some(window) = _app.get_webview_window("main") {
-                use tauri::{Emitter, Manager};
                 let state_for_close = _app.state::<Arc<AppState>>().inner().clone();
                 let win = window.clone();
                 window.on_window_event(move |event| {
