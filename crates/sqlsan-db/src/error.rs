@@ -60,6 +60,15 @@ fn describe_sqlx(e: &sqlx::Error) -> String {
             s.push_str(&format!("(errno {}) ", state));
         }
         s.push_str(db.message());
+        // Collation: MySQL 8 dan MariaDB 10.11 membawa daftar collation yang
+        // berbeda, jadi collation yang sah di satu server bisa tidak dikenal di
+        // server lain. Pesan server menyebut namanya; yang perlu ditambahkan
+        // adalah sebabnya dan langkah berikutnya.
+        if state == 1273 || db.message().to_lowercase().contains("unknown collation") {
+            s.push_str(
+                " This server does not know that collation. MySQL 8 and MariaDB ship different collation lists, so a collation that works on one server may not exist on the other. Pick a collation this server supports, or create the table on the server that has it.",
+            );
+        }
         return s;
     }
     match e {

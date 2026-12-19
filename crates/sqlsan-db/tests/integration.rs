@@ -2493,6 +2493,7 @@ async fn mysql_single_table_of_propagates_prepare_errors() {
     );
 }
 
+
 /// MySQL 8 dengan `caching_sha2_password` harus bisa masuk TANPA TLS.
 ///
 /// Plugin itu bawaan MySQL 8, jadi mematikan SSL tidak boleh membuat akun biasa
@@ -2559,4 +2560,63 @@ async fn mysql8_caching_sha2_tanpa_tls_bisa_masuk() {
     // Kalau gagal, pesannya harus bisa dibaca pengguna: tanpa nama fitur Cargo.
     assert!(!pesan.contains("mysql-rsa"), "pesan: {pesan}");
     assert!(!pesan.to_lowercase().contains("cargo"), "pesan: {pesan}");
+
+/// P2 collation: tabel yang dibuat dari desain yang sama melaporkan collation
+/// yang SAMA di MySQL 8 dan MariaDB 10.11.
+///
+/// Bawaan kedua server berbeda (utf8mb4_0900_ai_ci vs utf8mb4_general_ci), jadi
+/// tanpa dipatok, skrip yang sama menghasilkan ORDER BY dan perbandingan teks
+/// yang berbeda tanpa satu pun tanda.
+async fn collation_dipatok(env: &str, tag: &str) {
+    let Some(ctx) = setup(env, tag).await else {
+        return;
+    };
+    let design = ddl::TableDesign::blank(&ctx.db, "collate_check");
+    assert_eq!(design.collation, ddl::DEFAULT_COLLATION);
+    let create = ddl::create_table_sql(&design).unwrap();
+    ctx.s
+        .exec_admin(&create)
+        .await
+        .unwrap_or_else(|e| panic!("CREATE TABLE gagal: {e}\nsql: {create}"));
+
+    let opts = query::QueryOptions {
+        key: String::new(),
+        page: 1,
+        page_size: 5,
+        max_rows: 100,
+    };
+    let rs = query::run(
+        &ctx.s,
+        &format!(
+            "SELECT TABLE_COLLATION FROM information_schema.TABLES \
+             WHERE TABLE_SCHEMA = '{}' AND TABLE_NAME = 'collate_check'",
+            ctx.db
+        ),
+        &opts,
+        true,
+    )
+    .await
+    .expect("kueri information_schema gagal");
+    let got = rs
+        .rows
+        .first()
+        .map(|r| r[0].to_display())
+        .unwrap_or_default();
+    assert_eq!(
+        got,
+        ddl::DEFAULT_COLLATION,
+        "collation tabel harus {} di server ini, dapat: {got}",
+        ddl::DEFAULT_COLLATION
+    );
+    ctx.s.close().await;
+}
+
+#[tokio::test]
+async fn mysql8_collation_tabel_dipatok() {
+    collation_dipatok("SQLSAN_TEST_MYSQL", "col_my").await;
+}
+
+#[tokio::test]
+async fn mariadb_collation_tabel_dipatok() {
+    collation_dipatok("SQLSAN_TEST_MARIADB", "col_ma").await;
 }
