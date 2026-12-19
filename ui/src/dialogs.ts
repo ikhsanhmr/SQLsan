@@ -271,6 +271,13 @@ export function errorModal(title: string, err: unknown, opts: ErrorModalOptions 
   const message = el("blockquote", { class: "err-quote" });
   message.textContent = info.message;
   body.append(message);
+  // Teks mentah tetap bisa dibaca: kalau pesan sudah diterjemahkan, yang asli
+  // ditampilkan sebagai detail kecil, bukan disembunyikan.
+  if (info.raw && info.raw.trim() !== info.message.trim()) {
+    body.append(
+      el("p", { class: "err-detail", text: `Technical detail: ${info.raw.trim()}` }),
+    );
+  }
   const rest = info.suggestion.slice(summary.length).trim();
   if (rest) {
     body.append(

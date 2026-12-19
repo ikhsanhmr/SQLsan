@@ -428,6 +428,8 @@ body {
    bersama pager, bukan hanya pager-nya. */
 .pane-bottom:has(.grid.notice) .rt-num { display: none; }
 
+.err-detail { margin: 4px 0 0; color: var(--muted); font-size: var(--fs-105); word-break: break-word; }
+
 /* Peringatan (bukan galat): pengaturan yang diubah saat dimuat, dan ikon kecil
    di baris koneksi yang punya catatan. Merah disimpan untuk kegagalan yang
    membuat aplikasi berhenti. */

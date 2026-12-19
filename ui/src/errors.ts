@@ -12,8 +12,10 @@ export type ErrorKind =
   | "other";
 
 export type ErrorExplanation = {
-  /** Pesan asli dari server/backend, tanpa tambahan. */
+  /** Pesan yang dibaca pengguna; untuk galat protokol, sudah diterjemahkan. */
   message: string;
+  /** Teks mentah dari server/backend, untuk bagian detail dan log. */
+  raw: string;
   /** Satu langkah berikutnya yang bisa dikerjakan pengguna. */
   suggestion: string;
   kind: ErrorKind;
@@ -37,6 +39,11 @@ const RULES: Rule[] = [
   // jatuh ke "other", saran langkah berikutnya kosong, dan sambung-ulang
   // otomatis (withReconnect) tidak pernah jalan.
   { re: /peer closed connection|close_notify|unexpected eof|unexpected end of (file|stream)|got 0 bytes|connection closed/i, kind: "connection-lost", settings: true, suggestion: "The server closed the connection. SQLsan reconnects and retries the query once; if it fails again, reconnect from the connection list." },
+  // Galat protokol MySQL: pengguna tidak bisa berbuat apa pun dengan "expected to
+  // read 826 bytes, got 46 bytes at EOF", jadi kalimatnya diterjemahkan dan teks
+  // aslinya tetap disimpan untuk detail.
+  { re: /expected to read .* (at eof|bytes)|got \d+ bytes at eof/i, kind: "connection-lost", settings: true, suggestion: "The connection stopped in the middle of a reply from the server, so the result was incomplete. SQLsan reconnects and retries the query once; if it happens again, check the network, VPN or proxy between you and the server." },
+  { re: /packets? out of order|malformed packet|protocol error|unexpected packet/i, kind: "connection-lost", settings: true, suggestion: "The reply from the server was not a valid MySQL reply, which usually means a proxy, VPN or load balancer is rewriting traffic. SQLsan reconnects and retries once; if it repeats, connect directly without the proxy." },
   { re: /\b1045\b|access denied for user/i, kind: "auth", settings: true, suggestion: "Access denied: the user name, password, or host is wrong. Check them in the connection settings and reconnect." },
   { re: /\b1130\b|is not allowed to connect/i, kind: "auth", settings: true, suggestion: "The server does not allow this host. Grant access for this host or connect from an allowed one." },
   { re: /\b1044\b|access denied for database/i, kind: "auth", settings: true, suggestion: "The user has no rights on that database. Pick another database or grant the privilege." },
@@ -73,6 +80,13 @@ export function rawErrorText(err: unknown): string {
 /// (rawErrorText), jadi tidak ada informasi yang hilang untuk penelusuran.
 export function cleanMessage(raw: string): string {
   let out = raw.replace(/https?:\/\/\S+/gi, "");
+  // Kalimat protokol diganti kalimat manusia; teks aslinya tetap ada di `raw`
+  // dan di bagian detail dialog, jadi penelusuran tidak kehilangan apa pun.
+  out = out.replace(
+    /expected to read \d+ bytes,? got \d+ bytes at eof/i,
+    "the server stopped sending in the middle of a reply",
+  );
+  out = out.replace(/packets? out of order/i, "the server sent a reply out of order");
   out = out.replace(/^connection failed:\s*/i, "");
   out = out.replace(/\s+([:,;.])/g, "$1");
   out = out.replace(/\s{2,}/g, " ");
@@ -85,10 +99,16 @@ export function explainError(err: unknown): ErrorExplanation {
   const message = cleanMessage(raw);
   for (const rule of RULES) {
     if (rule.re.test(raw)) {
-      return { message, suggestion: rule.suggestion, kind: rule.kind, settings: rule.settings === true };
+      return {
+        message,
+        raw,
+        suggestion: rule.suggestion,
+        kind: rule.kind,
+        settings: rule.settings === true,
+      };
     }
   }
-  return { message, suggestion: "", kind: "other", settings: false };
+  return { message, raw, suggestion: "", kind: "other", settings: false };
 }
 
 /** Koneksi putus di tengah kueri: satu kali sambung ulang lalu ulangi kueri. */

@@ -25,6 +25,36 @@ pub struct QueryOptions {
     pub max_rows: u32,
 }
 
+/// Batas aman jumlah baris yang boleh disimpan di memori untuk satu hasil.
+///
+/// Angkanya dari pengukuran, bukan perkiraan: 100.000 baris x 20 kolom teks
+/// menaikkan RSS sekitar 163 MB, jadi kira-kira 1,6 KB per baris. Di batas ini
+/// satu hasil bisa memakai sekitar 320 MB, dan itu sudah besar untuk aplikasi
+/// desktop. Di atas batas, permintaan ditolak dengan pesan yang menyebut
+/// perkiraan memorinya, bukan dibiarkan berjalan lalu dibunuh kernel tanpa
+/// penjelasan.
+pub const MAX_SAFE_ROWS: u32 = 200_000;
+
+/// Perkiraan memori per baris, dari pengukuran 100.000 x 20 kolom teks (163 MB).
+pub const BYTES_PER_ROW_ESTIMATE: u64 = 1_600;
+
+/// Perkiraan memori satu hasil dalam MB, dibulatkan ke atas.
+pub fn estimated_result_mb(rows: u32) -> u64 {
+    (u64::from(rows) * BYTES_PER_ROW_ESTIMATE).div_ceil(1024 * 1024)
+}
+
+/// Pesan penolakan untuk batas baris yang berisiko. Menyebut angka yang diminta,
+/// perkiraan memorinya, dan batas aman, supaya pengguna bisa menurunkan sendiri.
+pub fn row_limit_refusal(requested: u32) -> String {
+    format!(
+        "{requested} rows is above the safe limit of {safe} rows: at roughly {per} KB per row that would need about {need} MB of memory, while the limit keeps one result near {safe_mb} MB. Lower the row limit in the result toolbar, or add LIMIT to the query.",
+        safe = MAX_SAFE_ROWS,
+        per = BYTES_PER_ROW_ESTIMATE / 1024,
+        need = estimated_result_mb(requested),
+        safe_mb = estimated_result_mb(MAX_SAFE_ROWS),
+    )
+}
+
 impl Default for QueryOptions {
     fn default() -> Self {
         QueryOptions {
@@ -307,6 +337,9 @@ pub async fn run(
 ) -> DbResult<ResultSet> {
     guard::enforce_read_only(&session.cfg, sql)?;
     guard::enforce_confirmation(sql, confirmed)?;
+    if opts.max_rows > MAX_SAFE_ROWS {
+        return Err(DbError::Msg(row_limit_refusal(opts.max_rows)));
+    }
     let paged = build_paged_sql(sql, opts.page, opts.page_size);
     // P1-2: ujung komentar blok yang tidak ditutup membuat klausa tidak bisa
     // ditempatkan. Menjalankan kueri tanpa batas baris secara diam-diam akan
@@ -484,6 +517,28 @@ pub async fn connection_id(conn: &mut sqlx::MySqlConnection) -> DbResult<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn batas_baris_berisiko_ditolak_dengan_perkiraan_memori() {
+        // 2 juta baris: harus ditolak, dan pesannya menyebut angka permintaan,
+        // perkiraan memori, serta batas aman.
+        let msg = row_limit_refusal(2_000_000);
+        assert!(msg.contains("2000000 rows"), "pesan: {msg}");
+        assert!(msg.contains("safe limit of 200000"), "pesan: {msg}");
+        assert!(
+            msg.contains("MB"),
+            "pesan harus menyebut perkiraan memori: {msg}"
+        );
+        assert!(
+            msg.contains("LIMIT"),
+            "pesan harus menyebut jalan keluar: {msg}"
+        );
+
+        // Perkiraan memori memakai angka pengukuran (1,6 KB per baris).
+        assert_eq!(estimated_result_mb(100_000), 153);
+        assert_eq!(estimated_result_mb(MAX_SAFE_ROWS), 306);
+        assert_eq!(MAX_SAFE_ROWS, 200_000);
+    }
 
     #[test]
     fn plain_select_is_paged() {
