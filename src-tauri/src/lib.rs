@@ -1577,10 +1577,15 @@ async fn app_update_cached(
 
 /// Pasang pembaruan tersimpan. Byte dibaca dari disk dan diverifikasi ulang di
 /// sini; paket dihapus setelah pemasangan dimulai.
+///
+/// `restart` menentukan apakah aplikasi dibuka lagi sesudah pemasangan. Jalur
+/// pasang-saat-tutup memakai `false`: pengguna baru saja menutup SQLsan, jadi
+/// membukanya kembali akan terasa seperti aplikasi yang menolak ditutup.
 #[tauri::command]
 async fn app_update_install_cached(
     app: tauri::AppHandle,
     state: State<'_, Arc<AppState>>,
+    restart: Option<bool>,
 ) -> CmdResult<()> {
     use tauri_plugin_updater::UpdaterExt;
     let Some((version, bytes, raw)) = read_cached_update(&app, &state)? else {
@@ -1590,6 +1595,7 @@ async fn app_update_install_cached(
     let Some(update) = updater.restore_update(raw).map_err(err)? else {
         return Err("the saved update is no longer offered".into());
     };
+    let update = update.restart_after_install(restart.unwrap_or(true));
     update.install(&bytes).map_err(err)?;
     let dir = updates_dir(&state);
     let _ = std::fs::remove_file(dir.join(format!("{version}.pkg")));
@@ -1630,6 +1636,112 @@ async fn app_update_discard(
     Ok(())
 }
 
+
+/// Jenis pemasangan aplikasi yang sedang berjalan, dibaca dari penanda di biner.
+///
+/// Dipakai UI untuk memutuskan kapan pembaruan dipasang: pemasangan NSIS menulis
+/// ke folder pengguna dan tidak meminta izin Windows, sedangkan MSI bersifat
+/// per-mesin sehingga Windows menampilkan jendela izin lebih dulu. Jendela izin
+/// itu tidak bisa dijawab tanpa orang di depan layar, jadi pemasangan MSI
+/// ditunda ke saat aplikasi ditutup.
+#[tauri::command]
+fn update_installer_kind() -> String {
+    match tauri::utils::platform::bundle_type() {
+        Some(tauri::utils::config::BundleType::Nsis) => "nsis",
+        Some(tauri::utils::config::BundleType::Msi) => "msi",
+        _ => "unknown",
+    }
+    .to_string()
+}
+
+// ------------------------------------------------------------ kunci pemasangan
+
+/// Lama klaim pemasangan dianggap hidup. Pemasangan yang berjalan lebih lama
+/// dari ini dianggap gagal, supaya penanda yang tertinggal tidak memblokir
+/// pembaruan selamanya.
+const INSTALL_CLAIM_MAX_AGE_SECS: i64 = 30 * 60;
+
+fn install_lock_path(state: &AppState) -> PathBuf {
+    updates_dir(state).join("install.lock")
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct InstallClaim {
+    version: String,
+    pid: u32,
+    at: String,
+}
+
+fn read_install_claim(path: &std::path::Path) -> Option<InstallClaim> {
+    let text = std::fs::read_to_string(path).ok()?;
+    serde_json::from_str::<InstallClaim>(&text).ok()
+}
+
+/// Klaim hak memasang untuk satu versi.
+///
+/// SQLsan tidak memakai kunci satu-instance: dua jendela bisa hidup bersamaan,
+/// dan keduanya bisa melihat unduhan yang sama sudah siap. Tanpa klaim, dua
+/// installer dijalankan untuk versi yang sama. Berkas penanda di folder data
+/// dipakai karena kedua instance berbagi folder itu, dan `create_new` membuat
+/// pembuatannya atomik.
+#[tauri::command]
+async fn update_install_claim(
+    state: State<'_, Arc<AppState>>,
+    version: String,
+) -> CmdResult<bool> {
+    let dir = updates_dir(&state);
+    std::fs::create_dir_all(&dir).map_err(err)?;
+    let path = install_lock_path(&state);
+    let now = chrono::Utc::now();
+    let claim = InstallClaim {
+        version: version.clone(),
+        pid: std::process::id(),
+        at: now.to_rfc3339(),
+    };
+    let body = serde_json::to_string(&claim).map_err(err)?;
+    // Coba buat baru: berhasil berarti tidak ada instance lain yang memegangnya.
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+    {
+        Ok(mut f) => {
+            use std::io::Write;
+            f.write_all(body.as_bytes()).map_err(err)?;
+            return Ok(true);
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(err(e)),
+    }
+    // Sudah ada penanda. Dipakai lagi hanya kalau jelas sudah tidak hidup:
+    // versinya lain, atau usianya melewati batas.
+    let stale = match read_install_claim(&path) {
+        Some(held) => {
+            if held.version == version {
+                let at = chrono::DateTime::parse_from_rfc3339(&held.at)
+                    .map(|t| t.with_timezone(&chrono::Utc))
+                    .unwrap_or(now);
+                (now - at).num_seconds() > INSTALL_CLAIM_MAX_AGE_SECS
+            } else {
+                true
+            }
+        }
+        // Penanda yang tidak terbaca tidak bisa dipegang siapa pun.
+        None => true,
+    };
+    if !stale {
+        return Ok(false);
+    }
+    std::fs::write(&path, body).map_err(err)?;
+    Ok(true)
+}
+
+/// Lepaskan klaim pemasangan. Aman dipanggil walau tidak pernah memegangnya.
+#[tauri::command]
+async fn update_install_release(state: State<'_, Arc<AppState>>) -> CmdResult<()> {
+    let _ = std::fs::remove_file(install_lock_path(&state));
+    Ok(())
+}
 
 // ---------------------------------------------------------------- aplikasi
 
@@ -1742,6 +1854,18 @@ pub fn run(startup: Option<cli::StartupArgs>) {
             // versinya sudah tidak lebih baru dari aplikasi yang berjalan.
             let update_state = _app.state::<Arc<AppState>>().inner().clone();
             let _ = discard_stale_update_packages(&update_state);
+            // Penanda pemasangan tertinggal kalau pemasangan sebelumnya menutup
+            // proses di dalam installer. Kalau versinya sudah tidak lebih baru
+            // dari yang berjalan, pemasangan itu sudah terjadi: penandanya
+            // dibuang supaya tidak menahan pembaruan berikutnya.
+            {
+                let lock = install_lock_path(&update_state);
+                if let Some(held) = read_install_claim(&lock) {
+                    if !compare_versions(&held.version, env!("CARGO_PKG_VERSION")).is_gt() {
+                        let _ = std::fs::remove_file(&lock);
+                    }
+                }
+            }
             if !removed.is_empty() {
                 eprintln!(
                     "sqlsan: removed {} leftover updater folder(s) from the temp directory",
@@ -1791,6 +1915,9 @@ pub fn run(startup: Option<cli::StartupArgs>) {
             app_update_cached,
             app_update_install_cached,
             app_update_discard,
+            update_installer_kind,
+            update_install_claim,
+            update_install_release,
             app_close_window,
             app_cancel_close,
             app_log_update,

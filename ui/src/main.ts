@@ -165,10 +165,17 @@ function tbGroup(name: string, items: HTMLElement[]): HTMLElement {
 const brandMark = el("img", { class: "brand-mark", src: appIcon, alt: "", width: "20", height: "20" });
 const titleText = el("span", { class: "title", text: "SQLsan" });
 
-// Unduhan pembaruan berjalan sendiri di latar belakang; pemasangan menunggu
-// tombol Install now dan ditahan selama ada kueri berjalan.
+// Unduhan dan pemasangan pembaruan berjalan sendiri di latar belakang. Tidak
+// ada tombol pasang: pemasangan berjalan begitu unduhan siap dan keadaannya
+// aman (tidak ada kueri berjalan, tidak ada isian belum disimpan).
 let updaterControl: ReturnType<typeof createUpdaterControl> | null = null;
 let announcedUpdate: string | null = null;
+/** Tab dengan perubahan yang belum disimpan. Pemasangan menutup proses, jadi
+ *  pekerjaan seperti itu harus disimpan dulu. */
+function hasUnsavedTabs(): boolean {
+  return editor.tabsList().some((t) => t.dirty);
+}
+
 const autoUpdater = createAutoUpdater({
   // Pemasangan menutup proses tanpa beforeunload; simpan susunan tab dulu.
   beforeInstall: () => persistTabs(),
@@ -179,7 +186,7 @@ const autoUpdater = createAutoUpdater({
         check: () => api.updateCheck(),
         fetch: () => api.updateFetch(),
         cached: () => api.updateCached(),
-        install: () => api.updateInstallCached(),
+        install: (options) => api.updateInstallCached(options),
         discard: () => api.updateDiscard(),
       }
     : undefined,
@@ -199,15 +206,40 @@ const autoUpdater = createAutoUpdater({
       return true;
     }
   },
+  hasUnsavedInput: hasUnsavedTabs,
+  // Jenis pemasangan dibaca dari biner oleh backend: MSI meminta izin Windows
+  // (per-mesin), jadi pemasangannya menunggu aplikasi ditutup. NSIS tidak.
+  installerKind: async () => {
+    if (!inTauri()) return "unknown" as const;
+    try {
+      const kind = await api.updateInstallerKind();
+      return kind === "msi" || kind === "nsis" ? kind : "unknown";
+    } catch {
+      return "unknown" as const;
+    }
+  },
+  // Dua instance SQLsan bisa hidup bersamaan; klaim pemasangan lewat berkas
+  // penanda di folder data supaya hanya satu yang menjalankan installer.
+  claimInstall: (version) => (inTauri() ? api.updateInstallClaim(version) : Promise.resolve(true)),
+  releaseInstall: () => (inTauri() ? api.updateInstallRelease() : Promise.resolve()),
+  // Pemberitahuan singkat sebelum jendela hilang karena pemasangan.
+  onNotice: (text) => toast(text, "ok", 4000),
   onState: (snapshot) => {
     updaterControl?.render(snapshot);
     if (snapshot.phase === "ready" && snapshot.version !== null && announcedUpdate !== snapshot.version) {
       announcedUpdate = snapshot.version;
-      toast(`SQLsan ${snapshot.version} is downloaded and ready to install. Open the update button in the title bar.`);
+      toast(
+        snapshot.auto === "on-exit"
+          ? `SQLsan ${snapshot.version} is downloaded and installs when you close SQLsan.`
+          : `SQLsan ${snapshot.version} is downloaded and installs automatically.`,
+      );
+    }
+    if (snapshot.phase === "blocked" && snapshot.version !== null) {
+      toast(`SQLsan ${snapshot.version} could not be installed. The next version installs automatically.`, "warn");
     }
   },
 });
-updaterControl = createUpdaterControl(autoUpdater, { beforeRelaunch: () => persistTabs() });
+updaterControl = createUpdaterControl(autoUpdater);
 
 const titlebar = el("div", { class: "titlebar" }, [
   brandMark,
@@ -2191,6 +2223,30 @@ function guardWindowClose() {
   });
 }
 
+/**
+ * Tutup jendela, dengan satu kesempatan terakhir memasang pembaruan.
+ *
+ * Pemasangan MSI meminta izin Windows, dan jendela izin itu hanya bisa dijawab
+ * kalau ada orang di depan layar. Saat aplikasi ditutup, orangnya ada di sana.
+ * Kalau pemasangan tidak jadi berjalan (masih ada kueri atau tab belum
+ * tersimpan), jendela tetap ditutup seperti biasa dan pembaruan dicoba lagi
+ * pada pembukaan berikutnya.
+ */
+async function closeWindowNow(): Promise<void> {
+  if (autoUpdater.willInstallOnExit()) {
+    const outcome = await autoUpdater.installOnExit();
+    if (outcome.ok) {
+      // Di Windows proses sudah berakhir di dalam pemasangan; baris ini hanya
+      // tercapai kalau pemasangan tidak menutup aplikasi.
+      return;
+    }
+    if (outcome.reason === "failed") {
+      toast("The update could not be installed. SQLsan will try again on the next release.", "warn");
+    }
+  }
+  await api.closeWindow();
+}
+
 async function handleCloseRequest(): Promise<void> {
   // Batal dulu: apa pun yang terjadi setelah ini (Escape, klik overlay, galat),
   // jendela tetap terbuka. Hanya tombol tutup yang benar-benar menutup.
@@ -2202,7 +2258,7 @@ async function handleCloseRequest(): Promise<void> {
   const dirty = editor.tabsList().filter((t) => t.dirty);
   if (dirty.length === 0) {
     persistTabs();
-    await api.closeWindow();
+    await closeWindowNow();
     return;
   }
   const names = dirty.map((t) => t.title).slice(0, 3).join(", ");
@@ -2223,7 +2279,7 @@ async function handleCloseRequest(): Promise<void> {
       {
         label: "Close without saving",
         onClick: () => {
-          void api.closeWindow();
+          void closeWindowNow();
         },
       },
       {
@@ -2231,7 +2287,7 @@ async function handleCloseRequest(): Promise<void> {
         primary: true,
         onClick: () => {
           persistTabs();
-          void api.closeWindow();
+          void closeWindowNow();
         },
       },
     ],

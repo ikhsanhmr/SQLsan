@@ -2,10 +2,10 @@
 // popover kecil di bawahnya.
 //
 // Kontrol ini hanya tampilan. Pemeriksaan, unduhan, dan pemasangan ada di
-// `auto-update.ts`: unduhan berjalan sendiri di latar belakang, dan tombol di
-// sini hanya meminta unduhan sekarang atau memasang unduhan yang sudah siap.
-import { relaunch } from "@tauri-apps/plugin-process";
-
+// `auto-update.ts`: keduanya berjalan sendiri di latar belakang, tanpa tombol
+// pasang. Popover ini menjelaskan apa yang sedang terjadi dan kapan pemasangan
+// akan berjalan; satu-satunya tombol yang tersisa adalah "Check now" untuk
+// memeriksa lebih awal.
 import { el } from "../dialogs";
 import type { AutoUpdateSnapshot, AutoUpdater } from "./auto-update";
 
@@ -49,14 +49,7 @@ export function explainUpdateFailure(raw: string): string {
   return "The update could not be fetched. Try again; the raw message is in the update log.";
 }
 
-export function createUpdaterControl(
-  updater: AutoUpdater,
-  hooks: {
-    /** Dipanggil sebelum relaunch: relaunch juga mengakhiri proses tanpa
-     *  beforeunload. */
-    beforeRelaunch?: () => void;
-  } = {},
-): UpdaterControl {
+export function createUpdaterControl(updater: AutoUpdater): UpdaterControl {
   const wrap = el("div", { class: "upd-wrap" });
   const btn = el("button", { class: "upd-btn", title: "Check for updates" });
   btn.innerHTML = ICON;
@@ -99,8 +92,8 @@ export function createUpdaterControl(
     notes.style.display = "none";
     switch (snapshot.phase) {
       case "off":
-        status.textContent = "Automatic update download is turned off.";
-        detail.textContent = "Turn it back on in Preferences to check and download updates automatically.";
+        status.textContent = "Automatic updates are turned off.";
+        detail.textContent = "Turn them back on in Preferences to check, download and install updates automatically.";
         setActions([{ label: "Check now", onClick: () => void updater.download() }]);
         return;
       case "checking":
@@ -121,15 +114,49 @@ export function createUpdaterControl(
         detail.textContent = "The download runs in the background; you can keep working.";
         setActions([]);
         return;
-      case "ready":
-        status.textContent = `Version ${snapshot.version ?? "?"} is downloaded and ready to install.`;
+      case "ready": {
+        const version = snapshot.version ?? "the update";
+        switch (snapshot.auto) {
+          case "installing":
+            status.textContent = `Installing ${version}…`;
+            detail.textContent = "SQLsan closes while the installer runs, then opens again.";
+            setActions([]);
+            return;
+          case "on-exit":
+            status.textContent = `Version ${version} is downloaded.`;
+            detail.textContent =
+              "Windows asks for permission while installing this type of update, so SQLsan installs it when you close the app. " +
+              "It will not open again by itself; start it as usual afterwards.";
+            setActions([]);
+            return;
+          case "waiting":
+            status.textContent = `Version ${version} is downloaded.`;
+            detail.textContent =
+              "It installs as soon as the running query finishes and nothing is left unsaved. " +
+              "SQLsan closes for the install, then opens again.";
+            setActions([]);
+            return;
+          case "other-instance":
+            status.textContent = `Another SQLsan window is installing version ${version}.`;
+            detail.textContent =
+              "Wait for that window to finish installing, or close this window and let it finish. " +
+              "Only one window installs the update.";
+            setActions([]);
+            return;
+          default:
+            status.textContent = `Version ${version} is downloaded.`;
+            detail.textContent =
+              "It installs automatically. SQLsan closes while the installer runs, then opens again.";
+            setActions([]);
+            return;
+        }
+      }
+      case "blocked":
+        status.textContent = `Version ${snapshot.version ?? "the update"} could not be installed.`;
         detail.textContent =
-          "Installing is up to you: the app never installs an update by itself. " +
-          "Installing closes SQLsan first, so save what you need before you press Install now.";
-        setActions([
-          { label: "Install now", primary: true, onClick: () => void install() },
-          { label: "Later", onClick: close },
-        ]);
+          "SQLsan will not try this version again. The next release installs automatically; " +
+          "the reason is in the update log.";
+        setActions([{ label: "Check now", onClick: () => void updater.download() }]);
         return;
       case "uptodate":
         status.textContent = "You are on the latest version.";
@@ -144,52 +171,11 @@ export function createUpdaterControl(
         setActions([{ label: "Try again", onClick: () => void updater.download() }]);
         return;
       default:
-        status.textContent = "Updates are checked automatically after the app starts.";
+        status.textContent = "Updates are checked and installed automatically.";
         detail.textContent = "";
         setActions([{ label: "Check now", onClick: () => void updater.download() }]);
         return;
     }
-  };
-
-  const install = async () => {
-    status.textContent = "Installing…";
-    detail.textContent = "";
-    setActions([]);
-    const outcome = await updater.install();
-    if (outcome.ok) {
-      // Di Windows pemasangan menutup aplikasi dan installer menjalankannya
-      // lagi. Kalau kontrol ini masih hidup, berarti aplikasi perlu dijalankan
-      // ulang sendiri.
-      status.textContent = "Update installed.";
-      detail.textContent = "Restart SQLsan to finish.";
-      setActions([
-        {
-          label: "Restart",
-          primary: true,
-          onClick: () => {
-            hooks.beforeRelaunch?.();
-            void relaunch();
-          },
-        },
-      ]);
-      return;
-    }
-    if (outcome.reason === "busy") {
-      status.textContent = "A query is still running.";
-      detail.textContent = "Let the query finish or cancel it, then press Install now again.";
-      setActions([{ label: "Install now", primary: true, onClick: () => void install() }]);
-      return;
-    }
-    if (outcome.reason === "failed") {
-      status.textContent = "The update could not be installed.";
-      detail.textContent = explainUpdateFailure(outcome.message ?? "");
-      setActions([{ label: "Check now", onClick: () => void updater.download() }]);
-      return;
-    }
-    // Belum ada unduhan yang siap: tawarkan unduh sekarang.
-    status.textContent = "No update has been downloaded yet.";
-    detail.textContent = "";
-    setActions([{ label: "Check now", onClick: () => void updater.download() }]);
   };
 
   btn.onclick = (ev) => {
@@ -214,8 +200,12 @@ export function createUpdaterControl(
   const renderWithHint = (snapshot: AutoUpdateSnapshot) => {
     btn.title =
       snapshot.phase === "ready" && snapshot.version !== null
-        ? `Update ${snapshot.version} is ready to install`
-        : "Check for updates";
+        ? snapshot.auto === "on-exit"
+          ? `Update ${snapshot.version} installs when you close SQLsan`
+          : `Update ${snapshot.version} installs automatically`
+        : snapshot.phase === "blocked"
+          ? "The last update could not be installed"
+          : "Check for updates";
     if (pop.style.display !== "none") render(snapshot);
   };
 
