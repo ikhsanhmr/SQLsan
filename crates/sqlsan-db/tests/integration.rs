@@ -1589,6 +1589,72 @@ async fn max_rows_menghentikan_stream() {
     );
 }
 
+/// P2-8: dump yang memuat tanggal nol harus bisa dipulihkan, dan berkasnya
+/// sendiri harus melaporkan baris itu.
+///
+/// MariaDB menyimpan 0000-00-00; MySQL 8 menolaknya saat NO_ZERO_DATE aktif.
+/// Dump sekarang mematikan pemeriksaan itu untuk sesi restore dan mencatat
+/// berapa baris yang terkena.
+#[tokio::test]
+async fn mariadb_dump_tanggal_nol_dilaporkan_dan_bisa_dipulihkan() {
+    let Some(c) = setup("SQLSAN_TEST_MARIADB", "zero").await else {
+        return;
+    };
+    let t = format!("`{}`.`tanggal_nol`", c.db);
+    c.s.exec_admin(&format!("CREATE TABLE {} (id INT PRIMARY KEY, dt DATE)", t))
+        .await
+        .unwrap();
+    c.s.exec_admin(&format!("INSERT INTO {} VALUES (1, '0000-00-00')", t))
+        .await
+        .unwrap();
+
+    let mut buf: Vec<u8> = Vec::new();
+    let opts = dump::DumpOptions::new(&c.db);
+    let stats = dump::dump(&c.s, &opts, &mut buf, &mut |_, _, _| {})
+        .await
+        .unwrap();
+    assert_eq!(
+        stats.zero_date_rows, 1,
+        "satu baris bertanggal nol harus dilaporkan di statistik"
+    );
+    let script = String::from_utf8(buf).unwrap();
+    assert!(
+        script.contains("NO_ZERO_DATE"),
+        "dump harus mematikan NO_ZERO_DATE supaya bisa dipulihkan ke MySQL"
+    );
+    assert!(
+        script.contains("1 row(s) contain a zero date"),
+        "dump harus melaporkan barisnya di berkas"
+    );
+
+    // Pulihkan ke database kosong, lalu tanggalnya harus kembali apa adanya.
+    c.s.exec_admin(&format!("DROP DATABASE `{}`", c.db))
+        .await
+        .unwrap();
+    c.s.exec_admin(&format!("CREATE DATABASE `{}` CHARACTER SET utf8mb4", c.db))
+        .await
+        .unwrap();
+    let mut reader = Cursor::new(script.into_bytes());
+    dump::restore(&c.s, &mut reader, true, &mut |_, _| {})
+        .await
+        .unwrap();
+    let opts_q = query::QueryOptions {
+        key: String::new(),
+        page: 1,
+        page_size: 10,
+        max_rows: 100,
+    };
+    let rs = query::run(&c.s, &format!("SELECT dt FROM {}", t), &opts_q, true)
+        .await
+        .expect("SELECT setelah restore gagal");
+    assert_eq!(
+        cell_of(&rs, 0, "dt").to_display(),
+        "0000-00-00",
+        "tanggal nol harus kembali apa adanya"
+    );
+    c.s.close().await;
+}
+
 #[tokio::test]
 async fn impor_csv_multibaris_dan_kutip() {
     let Some(c) = setup("SQLSAN_TEST_MYSQL", "csvml").await else {
