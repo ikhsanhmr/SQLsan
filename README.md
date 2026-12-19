@@ -276,6 +276,17 @@ Tes integrasi membuat database sendiri bernama `sqlsan_it_<tag>_<pid>` dan
 menghapusnya lagi setelah selesai. Tes yang servernya tidak diset akan dilewati
 dengan pesan jelas, bukan gagal diam-diam.
 
+## Batas baris hasil
+
+Satu hasil kueri dibatasi 200.000 baris (sekitar 306 MB pada perkiraan 1,6 KB per
+baris, diukur dari 100.000 baris x 20 kolom teks = 163 MB). Permintaan di atas
+batas ditolak dengan pesan yang menyebut perkiraan memorinya, bukan dibiarkan
+berjalan lalu mematikan proses.
+
+Untuk mengambil data besar, jangan menaikkan batas ini: pakai `LIMIT` pada kueri,
+atau **Export** yang menulis seluruh hasil langsung ke berkas tanpa menahan
+semuanya di grid.
+
 ## Keamanan data
 
 - `DROP`, `TRUNCATE`, serta `DELETE`/`UPDATE` tanpa `WHERE` selalu meminta konfirmasi

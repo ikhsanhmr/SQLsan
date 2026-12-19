@@ -47,9 +47,11 @@ pub fn estimated_result_mb(rows: u32) -> u64 {
 /// perkiraan memorinya, dan batas aman, supaya pengguna bisa menurunkan sendiri.
 pub fn row_limit_refusal(requested: u32) -> String {
     format!(
-        "{requested} rows is above the safe limit of {safe} rows: at roughly {per} KB per row that would need about {need} MB of memory, while the limit keeps one result near {safe_mb} MB. Lower the row limit in the result toolbar, or add LIMIT to the query.",
+        "{requested} rows is above the safe limit of {safe} rows: at roughly {per:.1} KB per row that would need about {need} MB of memory, while the limit keeps one result near {safe_mb} MB. Lower the row limit in the result toolbar, or add LIMIT to the query. For large extracts, use Export instead of raising this limit: Export streams the whole result to a file.",
         safe = MAX_SAFE_ROWS,
-        per = BYTES_PER_ROW_ESTIMATE / 1024,
+        // Dibagi sebagai pecahan: pembagian bulat pernah membuat pesan menulis
+        // "1 KB" padahal angkanya dihitung dari 1,6 KB.
+        per = BYTES_PER_ROW_ESTIMATE as f64 / 1024.0,
         need = estimated_result_mb(requested),
         safe_mb = estimated_result_mb(MAX_SAFE_ROWS),
     )
@@ -533,6 +535,12 @@ mod tests {
             msg.contains("LIMIT"),
             "pesan harus menyebut jalan keluar: {msg}"
         );
+        // Angka di pesan harus sama dengan konstanta: 1,6 KB per baris, dan
+        // 2.000.000 baris = 3052 MB. Kalau pengguna mengalikan sendiri dan
+        // hasilnya beda, seluruh pesan kehilangan kepercayaan.
+        assert!(msg.contains("1.6 KB per row"), "pesan: {msg}");
+        assert!(msg.contains("3052 MB"), "pesan: {msg}");
+        assert!(msg.contains("Export"), "pesan harus menyebut Export: {msg}");
 
         // Perkiraan memori memakai angka pengukuran (1,6 KB per baris).
         assert_eq!(estimated_result_mb(100_000), 153);
