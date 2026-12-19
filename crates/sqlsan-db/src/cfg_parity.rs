@@ -112,4 +112,112 @@ mod tests {
             );
         }
     }
+
+    /// Nama field sebuah `struct` di teks sumber. Atribut (`#[serde(...)]`)
+    /// dilewati, dan hanya baris `nama: Tipe,` yang dihitung.
+    fn field_struct(src: &str, nama: &str) -> Vec<String> {
+        let kepala = format!("struct {nama} {{");
+        let pos = src
+            .find(&kepala)
+            .unwrap_or_else(|| panic!("struct {nama} tidak ditemukan di lib.rs"));
+        let isi = &src[pos..];
+        let akhir = isi.find("\n}\n").expect("struct tidak ditutup");
+        let mut out = Vec::new();
+        for baris in isi[..akhir].lines().skip(1) {
+            let t = baris.trim();
+            if t.is_empty() || t.starts_with('#') || t.starts_with("//") {
+                continue;
+            }
+            if let Some((kiri, _)) = t.split_once(':') {
+                let nama_field = kiri.trim().trim_end_matches(',').trim();
+                if !nama_field.is_empty() && !nama_field.contains(' ') {
+                    out.push(nama_field.to_string());
+                }
+            }
+        }
+        out
+    }
+
+    /// Nama field yang dipakai lewat `self.<nama>` di dalam blok `impl <tipe> {`.
+    fn self_field_dipakai(src: &str, tipe: &str) -> BTreeSet<String> {
+        let kepala = format!("impl {tipe} {{");
+        let pos = src
+            .find(&kepala)
+            .unwrap_or_else(|| panic!("impl {tipe} tidak ditemukan di lib.rs"));
+        let isi = &src[pos..];
+        let akhir = isi.find("\n}\n").expect("impl tidak ditutup");
+        let mut out = BTreeSet::new();
+        let blok = &isi[..akhir];
+        let mut sisa = blok;
+        while let Some(i) = sisa.find("self.") {
+            let ekor = &sisa[i + 5..];
+            let nama: String = ekor
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || *c == '_')
+                .collect();
+            if !nama.is_empty() {
+                out.insert(nama);
+            }
+            sisa = ekor;
+        }
+        out
+    }
+
+    #[test]
+    fn tidak_ada_struct_dengan_field_ganda() {
+        // E0124: satu field dideklarasikan dua kali membuat crate tidak bisa
+        // dikompilasi sama sekali, dan mesin pengembang mungkin tidak pernah
+        // mengompilasi jalur ini.
+        let src = baca_lib();
+        let mut diperiksa = 0usize;
+        for (i, _) in src.match_indices("struct ") {
+            let ekor = &src[i + 7..];
+            let nama: String = ekor
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || *c == '_')
+                .collect();
+            if nama.is_empty() || !src[i..].contains("struct ".to_string().as_str()) {
+                continue;
+            }
+            // Hanya struct dengan badan `{ ... }` yang bisa punya field ganda.
+            let kepala = format!("struct {nama} {{");
+            if !src.contains(&kepala) {
+                continue;
+            }
+            let field = field_struct(&src, &nama);
+            let unik: BTreeSet<&String> = field.iter().collect();
+            diperiksa += 1;
+            assert_eq!(
+                field.len(),
+                unik.len(),
+                "struct {nama} mendeklarasikan field yang sama dua kali: {:?}",
+                field
+                    .iter()
+                    .filter(|f| field.iter().filter(|g| g == f).count() > 1)
+                    .collect::<BTreeSet<_>>()
+            );
+        }
+        assert!(
+            diperiksa > 0,
+            "tidak ada struct yang diperiksa; pola berkas berubah"
+        );
+    }
+
+    #[test]
+    fn setiap_self_field_di_impl_jobinput_benar_benar_dideklarasikan() {
+        // E0609: memakai `self.keep` padahal `JobInput` tidak punya field itu.
+        let src = baca_lib();
+        let dideklarasi: BTreeSet<String> = field_struct(&src, "JobInput").into_iter().collect();
+        let dipakai = self_field_dipakai(&src, "JobInput");
+        assert!(
+            !dipakai.is_empty(),
+            "impl JobInput tidak memakai self.* sama sekali"
+        );
+        let hilang: Vec<&String> = dipakai.difference(&dideklarasi).collect();
+        assert!(
+            hilang.is_empty(),
+            "impl JobInput memakai field yang tidak dideklarasikan: {hilang:?}. \
+             Ini galat E0609 saat crate dikompilasi."
+        );
+    }
 }

@@ -375,8 +375,6 @@ pub struct JobDto {
     database: String,
     output_dir: String,
     every_minutes: u32,
-    #[serde(default = "sqlsan_db::schedule::keep_bawaan")]
-    keep: u32,
     enabled: bool,
     include_data: bool,
     last_run: Option<String>,
@@ -417,6 +415,10 @@ pub struct JobInput {
     database: String,
     output_dir: String,
     every_minutes: u32,
+    /// Job lama yang disimpan sebelum retensi ada tidak punya kolom ini; nilai
+    /// bawaannya 7, sama seperti job baru.
+    #[serde(default = "sqlsan_db::schedule::keep_bawaan")]
+    keep: u32,
     enabled: bool,
     include_data: bool,
 }
