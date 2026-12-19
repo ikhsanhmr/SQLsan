@@ -98,7 +98,16 @@ export type ForeignKeyInfo = {
 };
 
 export type ResultSet = {
-  columns: { name: string; type_name: string; nullable: boolean; table: string; org_table: string }[];
+  columns: {
+    name: string;
+    type_name: string;
+    /// Tipe persis dari server. Untuk hasil ekspresi, type_name adalah keluarga
+    /// tipenya (number/text/...), dan tipe aslinya ada di sini untuk tooltip.
+    server_type?: string;
+    nullable: boolean;
+    table: string;
+    org_table: string;
+  }[];
   rows: import("./lib").Cell[][];
   rows_affected: number;
   last_insert_id: number;

@@ -170,12 +170,48 @@ fn column_table<C: Column>(c: &C) -> String {
 
 fn column_meta<C: Column>(c: &C) -> ColumnMeta {
     let table = column_table(c);
+    let server_type = c.type_info().name().to_string();
+    // P3-14: hasil ekspresi dilaporkan server dengan tipe internal yang berbeda
+    // antar server untuk nilai yang sama (COUNT(*) = BIGINT di MySQL 8, INT di
+    // MariaDB). Untuk kolom yang benar-benar berasal dari tabel, tipe persis
+    // server tetap dipakai: itu metadata yang dicari pengguna.
+    let type_name = if table.is_empty() {
+        neutral_type(&server_type)
+            .map(str::to_string)
+            .unwrap_or_else(|| server_type.clone())
+    } else {
+        server_type.clone()
+    };
     ColumnMeta {
         name: c.name().to_string(),
-        type_name: c.type_info().name().to_string(),
+        type_name,
+        server_type,
         nullable: false,
         table: table.clone(),
         org_table: table,
+    }
+}
+
+/// Keluarga tipe untuk label hasil ekspresi.
+///
+/// Hanya dipakai bila kolom tidak berasal dari tabel mana pun, jadi keputusan
+/// pengeditan (angka vs teks) tidak pernah bergantung pada label ini.
+pub fn neutral_type(server_type: &str) -> Option<&'static str> {
+    let t = server_type.to_ascii_uppercase();
+    let t = t.split('(').next().unwrap_or("").trim();
+    match t {
+        "TINYINT" | "SMALLINT" | "MEDIUMINT" | "INT" | "INTEGER" | "BIGINT" | "DECIMAL"
+        | "NUMERIC" | "FLOAT" | "DOUBLE" | "REAL" | "BIT" | "YEAR" => Some("number"),
+        "DATE" | "DATETIME" | "TIMESTAMP" | "TIME" => Some("date/time"),
+        "JSON" => Some("json"),
+        "BLOB" | "TINYBLOB" | "MEDIUMBLOB" | "LONGBLOB" | "BINARY" | "VARBINARY" | "GEOMETRY" => {
+            Some("binary")
+        }
+        "CHAR" | "VARCHAR" | "TINYTEXT" | "TEXT" | "MEDIUMTEXT" | "LONGTEXT" | "ENUM" | "SET" => {
+            Some("text")
+        }
+        // Tipe yang tidak dikenal tidak ditebak: pemanggil memakai nama aslinya.
+        _ => None,
     }
 }
 
@@ -1048,5 +1084,20 @@ mod paging_rules {
         let built = build_paged_sql("SELECT id FROM t /* belum", 2, 200);
         assert!(built.comment_blocks_clause);
         assert!(!built.paginated);
+    }
+
+    #[test]
+    fn label_tipe_hasil_ekspresi_dinetralkan() {
+        // P3-14: COUNT(*) = BIGINT di MySQL 8 dan INT di MariaDB; keduanya
+        // dilaporkan sebagai "number" supaya pengguna tidak mengira hasilnya beda.
+        assert_eq!(neutral_type("BIGINT"), Some("number"));
+        assert_eq!(neutral_type("INT"), Some("number"));
+        assert_eq!(neutral_type("DECIMAL(12,2)"), Some("number"));
+        assert_eq!(neutral_type("json"), Some("json"));
+        assert_eq!(neutral_type("LONGTEXT"), Some("text"));
+        assert_eq!(neutral_type("DATETIME"), Some("date/time"));
+        assert_eq!(neutral_type("GEOMETRY"), Some("binary"));
+        // Tipe yang tidak dikenal tidak ditebak.
+        assert_eq!(neutral_type("SOMETHING_NEW"), None);
     }
 }
