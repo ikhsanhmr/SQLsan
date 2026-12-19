@@ -1081,7 +1081,12 @@ let lastCharsetNote = "";
 
 function applyConnected(
   res: {
-    server: { version: string; flavor?: "my_sql" | "maria_db"; charset?: string };
+    server: {
+      version: string;
+      flavor?: "my_sql" | "maria_db";
+      charset?: string;
+      ssh_fingerprint?: string | null;
+    };
     databases: DatabaseInfo[];
   },
   id: string,
@@ -1102,6 +1107,10 @@ function applyConnected(
   state.connectionId = id;
   state.connectionName = cfg?.name ?? "connection";
   state.connected = true;
+  // Sambungan pertama lewat tunnel memakai kepercayaan-saat-pertama: pengguna
+  // diberi tahu sidik jari host key yang baru dipercaya, bukan dibiarkan menebak.
+  const fp = res.server.ssh_fingerprint;
+  if (fp) toast(`SSH host key trusted: ${fp}. A changed key will be refused.`, "warn");
   dbCombo.innerHTML = "";
   for (const d of res.databases) dbCombo.append(el("option", { value: d.name, text: d.name }) as HTMLOptionElement);
   const firstUser = res.databases.find(
