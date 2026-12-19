@@ -161,6 +161,70 @@ describe("unduhan pembaruan otomatis", () => {
     warn.mockRestore();
   });
 
+  it("memakai paket tersimpan tanpa mengunduh ulang, dan memasangnya dari disk", async () => {
+    const cache = {
+      fetch: vi.fn(async () => ({ version: "0.1.9", bytes: 2048 })),
+      cached: vi.fn(async () => null),
+      install: vi.fn(async () => {}),
+    };
+    const states: AutoUpdateSnapshot[] = [];
+    const updater = createAutoUpdater({
+      isBusy: async () => false,
+      onState: (s) => states.push({ ...s }),
+      cache,
+    });
+    active = updater;
+    await updater.download();
+    expect(cache.fetch).toHaveBeenCalledTimes(1);
+    expect(checkMock).not.toHaveBeenCalled();
+    expect(states[states.length - 1]).toMatchObject({ phase: "ready", version: "0.1.9" });
+    const outcome = await updater.install();
+    expect(outcome.ok).toBe(true);
+    expect(cache.install).toHaveBeenCalledTimes(1);
+  });
+
+  it("menawarkan paket tersimpan saat start tanpa menunggu jaringan", async () => {
+    const cache = {
+      fetch: vi.fn(async () => null),
+      cached: vi.fn(async () => "0.1.9"),
+      install: vi.fn(async () => {}),
+    };
+    const states: AutoUpdateSnapshot[] = [];
+    const updater = createAutoUpdater({
+      isBusy: async () => false,
+      onState: (s) => states.push({ ...s }),
+      cache,
+    });
+    active = updater;
+    updater.start();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(cache.cached).toHaveBeenCalled();
+    expect(states.some((s) => s.phase === "ready" && s.version === "0.1.9")).toBe(true);
+    expect(checkMock).not.toHaveBeenCalled();
+  });
+
+  it("kegagalan jalur paket tersimpan dicatat, bukan dilempar", async () => {
+    const logged: string[] = [];
+    const cache = {
+      fetch: vi.fn(async () => {
+        throw "Download request failed with status: 404 Not Found";
+      }),
+      cached: vi.fn(async () => null),
+      install: vi.fn(async () => {}),
+    };
+    const updater = createAutoUpdater({
+      isBusy: async () => false,
+      onState: () => {},
+      logFailure: (m) => logged.push(m),
+      cache,
+    });
+    active = updater;
+    const snap = await updater.download();
+    expect(snap.phase).toBe("failed");
+    expect(logged.join(" ")).toContain("404");
+  });
+
   it("tidak memeriksa apa pun kalau pengguna mematikan unduhan otomatis", async () => {
     setAutoUpdateEnabled(false);
     expect(autoUpdateEnabled()).toBe(false);

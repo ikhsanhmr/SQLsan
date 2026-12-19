@@ -79,6 +79,15 @@ const EMPTY: AutoUpdateSnapshot = {
   error: null,
 };
 
+/** Jalur paket tersimpan (sisi Rust): unduhan disimpan di folder data dan
+ *  dipakai lagi pada pembukaan berikutnya. Kalau ini tidak diberikan, updater
+ *  memakai jalur plugin seperti sebelumnya. */
+export type UpdateCache = {
+  fetch: () => Promise<{ version: string; bytes: number } | null>;
+  cached: () => Promise<string | null>;
+  install: () => Promise<void>;
+};
+
 export function createAutoUpdater(options: {
   /** Apakah ada pekerjaan yang tidak boleh dipotong oleh pemasangan. */
   isBusy: () => Promise<boolean>;
@@ -90,6 +99,7 @@ export function createAutoUpdater(options: {
    *  (std::process::exit), jadi beforeunload tidak jalan dan pekerjaan yang
    *  belum disimpan harus disimpan di sini. */
   beforeInstall?: () => void;
+  cache?: UpdateCache;
 }): AutoUpdater {
   const logFailure = (message: string): void => {
     if (options.logFailure) options.logFailure(message);
@@ -97,6 +107,8 @@ export function createAutoUpdater(options: {
   };
   let snapshot: AutoUpdateSnapshot = { ...EMPTY };
   let pending: Update | null = null;
+  /** Versi yang paketnya sudah tersimpan di folder data. */
+  let cachedVersion: string | null = null;
   let working = false;
   let startupTimer = 0;
   let intervalTimer = 0;
@@ -130,6 +142,30 @@ export function createAutoUpdater(options: {
     }
     working = true;
     emit({ phase: "checking", error: null, downloaded: 0, total: null });
+    if (options.cache) {
+      // Unduhan disimpan di folder data, jadi unduhan yang sudah siap tidak
+      // hilang saat aplikasi ditutup.
+      try {
+        const saved = await options.cache.fetch();
+        if (saved === null) {
+          return emit({ phase: "uptodate", version: null, downloaded: 0, total: null });
+        }
+        cachedVersion = saved.version;
+        return emit({
+          phase: "ready",
+          version: saved.version,
+          downloaded: saved.bytes,
+          total: saved.bytes,
+          error: null,
+        });
+      } catch (error) {
+        const message = String(error).slice(0, 200);
+        logFailure(`update download failed: ${message}`);
+        return emit({ phase: "failed", error: message });
+      } finally {
+        working = false;
+      }
+    }
     try {
       let found: Update | null = null;
       try {
@@ -175,7 +211,8 @@ export function createAutoUpdater(options: {
 
   const install = async (): Promise<InstallOutcome> => {
     const ready = pending;
-    if (ready === null || snapshot.phase !== "ready") {
+    const fromCache = options.cache !== undefined && cachedVersion !== null;
+    if (!fromCache && (ready === null || snapshot.phase !== "ready")) {
       return { ok: false, reason: "not-ready" };
     }
     let busy = true;
@@ -192,7 +229,14 @@ export function createAutoUpdater(options: {
       // Simpan dulu, baru akhiri proses: pemasangan tidak memberi kesempatan
       // beforeunload berjalan.
       options.beforeInstall?.();
-      await ready.install();
+      if (options.cache && cachedVersion !== null) {
+        await options.cache.install();
+        cachedVersion = null;
+        return { ok: true };
+      }
+      // Tanpa paket tersimpan, jalur plugin yang dipakai: `ready` dijamin ada
+      // oleh pemeriksaan di atas.
+      await ready!.install();
       return { ok: true };
     } catch (error) {
       const message = String(error).slice(0, 200);
@@ -221,6 +265,20 @@ export function createAutoUpdater(options: {
 
   let unlisten: (() => void) | null = null;
 
+  const restoreCached = async (): Promise<void> => {
+    if (!options.cache) return;
+    try {
+      const version = await options.cache.cached();
+      if (version === null) return;
+      cachedVersion = version;
+      emit({ phase: "ready", version, downloaded: 0, total: null, error: null });
+    } catch (error) {
+      // Paket tersimpan yang tidak lolos verifikasi sudah dihapus backend;
+      // cukup dicatat, lalu pemeriksaan biasa berjalan seperti semula.
+      logFailure(`saved update could not be used: ${String(error).slice(0, 200)}`);
+    }
+  };
+
   const start = (): void => {
     if (unlisten === null) {
       preferenceListeners.add(applyPreference);
@@ -229,6 +287,8 @@ export function createAutoUpdater(options: {
     if (startupTimer !== 0 || intervalTimer !== 0) {
       return;
     }
+    // Paket yang tersimpan ditawarkan lebih dulu, tanpa menunggu jaringan.
+    void restoreCached();
     startupTimer = window.setTimeout(() => {
       startupTimer = 0;
       runCycle();

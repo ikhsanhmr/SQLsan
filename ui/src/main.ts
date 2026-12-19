@@ -155,6 +155,15 @@ let announcedUpdate: string | null = null;
 const autoUpdater = createAutoUpdater({
   // Pemasangan menutup proses tanpa beforeunload; simpan susunan tab dulu.
   beforeInstall: () => persistTabs(),
+  // Unduhan disimpan di folder data (backend) dan dipakai lagi pada pembukaan
+  // berikutnya, dengan verifikasi tanda tangan ulang saat dibaca dari disk.
+  cache: inTauri()
+    ? {
+        fetch: () => api.updateFetch(),
+        cached: () => api.updateCached(),
+        install: () => api.updateInstallCached(),
+      }
+    : undefined,
   // Kegagalan pembaruan juga ditulis ke <data_dir>/logs/update.log lewat backend,
   // supaya laporan "pembaruan tidak pernah jalan" meninggalkan jejak yang bisa
   // diperiksa, bukan hanya baris console yang hilang saat jendela ditutup.

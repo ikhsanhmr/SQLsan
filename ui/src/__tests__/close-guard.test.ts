@@ -48,7 +48,7 @@ describe("pekerjaan tidak hilang lewat jalur pembaruan", () => {
     const auto = readFileSync(resolve(__dirname, "../features/auto-update.ts"), "utf8");
     const upd = readFileSync(resolve(__dirname, "../features/updater.ts"), "utf8");
     // Urutannya penting: simpan dulu, baru akhiri proses.
-    expect(auto.indexOf("options.beforeInstall?.()")).toBeLessThan(auto.indexOf("await ready.install()"));
+    expect(auto.indexOf("options.beforeInstall?.()")).toBeLessThan(auto.indexOf("ready!.install()"));
     expect(upd.indexOf("hooks.beforeRelaunch?.()")).toBeLessThan(upd.indexOf("void relaunch()"));
     expect(mainSrc).toContain("beforeInstall: () => persistTabs()");
     expect(mainSrc).toContain("beforeRelaunch: () => persistTabs()");
