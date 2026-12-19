@@ -78,8 +78,11 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      # User tes butuh WITH GRANT OPTION: uji manajemen user menjalankan GRANT
+      # ke user lain, dan MySQL menolaknya dengan 1044 tanpa hak itu. Tanpa ini
+      # ujinya merah karena keadaan lingkungan tes, bukan karena kode aplikasi.
       - name: Siapkan user tes MySQL
-        run: mysql -h127.0.0.1 -P3306 -uroot -prootpw -e "CREATE USER 'sqlsan'@'%' IDENTIFIED BY 'sqlsan_pw'; GRANT ALL PRIVILEGES ON *.* TO 'sqlsan'@'%'; FLUSH PRIVILEGES;"
+        run: mysql -h127.0.0.1 -P3306 -uroot -prootpw -e "CREATE USER 'sqlsan'@'%' IDENTIFIED BY 'sqlsan_pw'; GRANT ALL PRIVILEGES ON *.* TO 'sqlsan'@'%' WITH GRANT OPTION; FLUSH PRIVILEGES;"
       # Runner tidak punya biner `mariadb`; MariaDB menerima klien MySQL, jadi pakai klien yang sama.
       - name: Siapkan user tes MariaDB (klien mysql ke port 3307)
         run: |
@@ -87,7 +90,7 @@ jobs:
             mysql -h127.0.0.1 -P3307 -uroot -prootpw -e "SELECT 1" >/dev/null 2>&1 && break
             echo "menunggu MariaDB siap ($i/30)"; sleep 2
           done
-          mysql -h127.0.0.1 -P3307 -uroot -prootpw -e "CREATE USER IF NOT EXISTS 'sqlsan'@'%' IDENTIFIED BY 'sqlsan_pw'; GRANT ALL PRIVILEGES ON *.* TO 'sqlsan'@'%'; FLUSH PRIVILEGES;"
+          mysql -h127.0.0.1 -P3307 -uroot -prootpw -e "CREATE USER IF NOT EXISTS 'sqlsan'@'%' IDENTIFIED BY 'sqlsan_pw'; GRANT ALL PRIVILEGES ON *.* TO 'sqlsan'@'%' WITH GRANT OPTION; FLUSH PRIVILEGES;"
           mysql -h127.0.0.1 -P3307 -usqlsan -psqlsan_pw -e "SELECT VERSION();"
       - name: Unit test
         run: |
