@@ -2,7 +2,9 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    # Cabang kerja ikut diuji: sebelumnya perbaikan P0 bisa hidup di cabang
+    # yang tidak pernah lewat CI sampai digabung ke main.
+    branches: [main, "fix/**", "review/**"]
   pull_request:
 
 jobs:
@@ -151,7 +153,10 @@ jobs:
         run: |
           set -euo pipefail
           npx vitest run --config vitest.db.config.ts 2>&1 | tee /tmp/csv-db.log
-          grep -q "0 failed" /tmp/csv-db.log || { echo "::error::ada uji impor CSV yang gagal"; exit 1; }
+          # Vitest tidak mencetak "0 failed" saat semua tes lulus (ia hanya
+          # mencetak "Tests  N passed"), jadi gerbang ini gagal hanya kalau ada
+          # baris "N failed" atau exit code vitest bukan nol (pipefail).
+          ! grep -Eq "[0-9]+ failed" /tmp/csv-db.log || { echo "::error::ada uji impor CSV yang gagal"; exit 1; }
           grep -Eq "Tests +4 passed" /tmp/csv-db.log || { echo "::error::uji impor CSV tidak berjalan (bukan 4 tes)"; exit 1; }
           echo "Impor CSV: 4 tes integrasi lulus (baris dihitung di MySQL)" >> "$GITHUB_STEP_SUMMARY"
 
