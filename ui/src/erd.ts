@@ -14,7 +14,7 @@ export const ERD_NODE_WIDTH = 200;
 export const ERD_HEADER = 26;
 export const ERD_ROW = 16;
 export const ERD_MAX_COLUMNS = 8;
-export const ERD_GAP_X = 120;
+export const ERD_GAP_X = 200;
 export const ERD_GAP_Y = 40;
 export const ERD_MARGIN = 40;
 
@@ -109,6 +109,33 @@ export function erdSize(nodes: ErdNode[]): { width: number; height: number } {
   return { width: w + ERD_MARGIN, height: h + ERD_MARGIN };
 }
 
+/** Lebar label maksimum dalam karakter: kolom antar-tabel harus cukup. */
+const LABEL_MAX_CHARS = 28;
+
+/**
+ * Pendekkan label yang lebih panjang dari ruang antar-kolom. Label yang
+ * menembus kotak tabel berikutnya membuat namanya terpotong tanpa tanda, jadi
+ * dipotong di sini dengan "…" supaya jelas bahwa namanya diringkas.
+ */
+export function fitLabel(text: string): string {
+  return text.length <= LABEL_MAX_CHARS ? text : `${text.slice(0, LABEL_MAX_CHARS - 1)}…`;
+}
+
+/**
+ * Kalimat untuk relasi yang menunjuk ke luar database. Bentuk tunggal dan jamak
+ * mengikuti jumlahnya, dan kalimatnya tidak mengaku ada daftar di layar: yang
+ * ada hanya kalimat ini, jadi ia menyebut nama tabelnya sendiri.
+ */
+export function externalRelationNote(external: ErdEdge[]): string {
+  if (external.length === 0) return "";
+  const names = [...new Set(external.map((e) => e.to))].sort();
+  const daftar = names.join(", ");
+  if (external.length === 1) {
+    return `1 relation points outside this database: ${daftar}. It is not drawn.`;
+  }
+  return `${external.length} relations point outside this database: ${daftar}. They are not drawn.`;
+}
+
 const SVG_NS = "http://www.w3.org/2000/svg";
 
 /**
@@ -181,7 +208,9 @@ export function renderErdSvg(nodes: ErdNode[], edges: ErdEdge[]): SVGSVGElement 
     label.setAttribute("y", String(y1 + 14 + slot * 12));
     label.setAttribute("text-anchor", fromRight ? "start" : "end");
     label.setAttribute("class", "erd-edge-label");
-    label.textContent = e.label;
+    // Nama tabel tujuan ikut ditulis: dengan tiga relasi dari satu tabel, label
+    // tanpa nama tujuan tidak bisa dipastikan milik garis yang mana.
+    label.textContent = fitLabel(`${e.to}.${e.label}`);
     svg.append(label);
   }
 

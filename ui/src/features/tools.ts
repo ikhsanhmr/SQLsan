@@ -3,7 +3,7 @@ import { applyPickedFolder } from "../backup-folder";
 import { api, type BackupJob, type DatabaseInfo, type QuerySpec, type SchemaDiff } from "../api";
 import { confirmDialog, describeError, el, errorModal, modal, toast } from "../dialogs";
 import { destructiveSql, needsConfirmation } from "../lib";
-import { erdSvgText, layoutErd, renderErdSvg } from "../erd";
+import { erdSvgText, externalRelationNote, layoutErd, renderErdSvg } from "../erd";
 import { buildSpec, type BuilderFilterRow, type BuilderJoinRow, type BuilderOrderRow } from "./builder-spec";
 
 export async function explainDialog(sql: string) {
@@ -247,17 +247,14 @@ export async function erdDialog(db: string) {
     if (external.length) {
       // Relasi ke tabel di database lain tidak bisa digambar karena tabelnya
       // tidak ada di kanvas; menyembunyikannya membuat diagram tampak lengkap
-      // padahal tidak. Jadi disebutkan, lengkap dengan namanya.
-      const names = [...new Set(external.map((e) => e.to))].sort();
-      body.prepend(
-        el("p", {
-          class: "hint",
-          text: `${external.length} relation(s) point outside this database: ${names.join(", ")}. They are listed here but not drawn.`,
-        }),
-      );
+      // padahal tidak. Kalimatnya jujur: menyebut nama tabelnya, dan tidak
+      // mengaku ada daftar di layar.
+      body.prepend(el("p", { class: "hint", text: externalRelationNote(external) }));
     }
     modal({
-      title: `ER diagram · ${db} (${nodes.length} tables, ${edges.length} relations)`,
+      title:
+        `ER diagram · ${db} (${nodes.length} tables, ${edges.length} relations` +
+        (external.length ? `, ${external.length} outside)` : ")"),
       body,
       wide: true,
       buttons: [

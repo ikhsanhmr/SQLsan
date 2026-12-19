@@ -3,7 +3,7 @@
 // panah serta nama kolom penghubung.
 import { describe, expect, it } from "vitest";
 
-import { erdNodeHeight, erdSize, erdSvgText, layoutErd, renderErdSvg, ERD_MAX_COLUMNS, ERD_NODE_WIDTH } from "../erd";
+import { erdNodeHeight, erdSize, erdSvgText, externalRelationNote, layoutErd, renderErdSvg, ERD_MAX_COLUMNS, ERD_NODE_WIDTH } from "../erd";
 
 const manyColumns = (n: number) => Array.from({ length: n }, (_, i) => `c${i}`);
 
@@ -73,6 +73,24 @@ describe("layoutErd", () => {
   });
 });
 
+describe("externalRelationNote", () => {
+  it("tunggal dan jamak mengikuti jumlah, tanpa mengaku ada daftar", () => {
+    const satu = externalRelationNote([
+      { from: "orders", to: "auth.tenant", label: "tenant_id", external: true },
+    ]);
+    expect(satu).toBe("1 relation points outside this database: auth.tenant. It is not drawn.");
+    const dua = externalRelationNote([
+      { from: "orders", to: "auth.tenant", label: "tenant_id", external: true },
+      { from: "orders", to: "billing.invoice", label: "invoice_id", external: true },
+    ]);
+    expect(dua).toBe(
+      "2 relations point outside this database: auth.tenant, billing.invoice. They are not drawn.",
+    );
+    expect(dua).not.toContain("listed");
+    expect(externalRelationNote([])).toBe("");
+  });
+});
+
 describe("renderErdSvg", () => {
   it("menggambar panah, nama kolom penghubung, dan tanda +N more", () => {
     const { nodes, edges } = layoutErd(
@@ -89,7 +107,7 @@ describe("renderErdSvg", () => {
     // Rute siku, bukan diagonal yang menembus kotak tabel.
     expect(garis[0].getAttribute("d")).toMatch(/^M \d+ \d+ H \d+ V \d+ H \d+$/);
     expect(svg.querySelector("marker#erd-arrow")).not.toBeNull();
-    expect(svg.querySelector(".erd-edge-label")?.textContent).toBe("user_id");
+    expect(svg.querySelector(".erd-edge-label")?.textContent).toBe("users.user_id");
     expect([...svg.querySelectorAll(".erd-col")].some((t) => t.textContent === "+2 more")).toBe(true);
   });
 

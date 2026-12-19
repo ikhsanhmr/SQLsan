@@ -731,7 +731,9 @@ table.preview td.num { color: var(--muted); text-align: right; }
 .drow .hdr { font-size: var(--fs-110); color: var(--muted); }
 .design h3 { margin: 12px 0 4px; font-size: var(--fs-110); font-weight: 700; letter-spacing: .06em; color: var(--muted); }
 .erd-wrap { overflow: auto; background: var(--surface); border: 1px solid var(--border-soft); border-radius: 10px; }
-.erd { background: var(--surface); }
+/* Diagram lebar diperkecil agar seluruhnya terlihat; berkas SVG yang disimpan
+   tetap memakai ukuran aslinya, karena skala ini hanya di layar. */
+.erd { background: var(--surface); max-width: 100%; height: auto; }
 .erd-node { fill: var(--erd-fill); stroke: var(--erd-stroke); }
 .erd-title { font: 600 var(--fs-120) "Segoe UI", sans-serif; fill: var(--erd-title); }
 .erd-col { font: var(--fs-110) var(--mono); fill: var(--titlebar-text); }
