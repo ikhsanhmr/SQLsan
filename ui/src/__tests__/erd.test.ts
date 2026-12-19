@@ -155,7 +155,10 @@ describe("rute relasi tidak melewati kotak tabel", () => {
         { name: "kurir", columns: ["id"] },
       ],
       [
-        { table: "pesanan", ref_table: "kategori", columns: ["kategori_id"] },
+        // Sejak rute berangkat dari baris kolom FK-nya, yang menentukan lurus
+        // atau tidak adalah kesejajaran baris: "id" ada di baris pertama kedua
+        // kotak, jadi rute ini boleh lurus.
+        { table: "pesanan", ref_table: "kategori", columns: ["id"] },
         { table: "pesanan", ref_table: "kurir", columns: ["kurir_id"] },
       ],
       { columns: 3 },
