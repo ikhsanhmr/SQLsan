@@ -73,6 +73,15 @@ pub struct ColumnMeta {
     pub org_table: String,
 }
 
+/// Satu peringatan dari server (SHOW WARNINGS), misalnya GROUP_CONCAT yang
+/// dipotong di group_concat_max_len atau data yang dipotong pada mode non-strict.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerWarning {
+    pub level: String,
+    pub code: u32,
+    pub message: String,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct ResultSet {
     pub columns: Vec<ColumnMeta>,
@@ -91,6 +100,10 @@ pub struct ResultSet {
     pub sql: String,
     /// Nama database yang dipakai saat query (untuk tabel tanpa kualifikasi).
     pub database: String,
+    /// Peringatan server untuk pernyataan ini. Tanpa ini GROUP_CONCAT yang
+    /// dipotong senyap di 1.024 byte pada MySQL tidak pernah terlihat pengguna.
+    #[serde(default)]
+    pub warnings: Vec<ServerWarning>,
 }
 
 impl ResultSet {
@@ -135,6 +148,7 @@ mod serde_result {
                 "rows_affected",
                 "sql",
                 "truncated",
+                "warnings",
             ]
         );
     }

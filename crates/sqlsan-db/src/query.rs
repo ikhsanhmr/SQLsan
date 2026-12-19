@@ -81,7 +81,12 @@ impl Default for QueryOptions {
 pub fn can_paginate(sql: &str) -> bool {
     let body = trim_trailing_semicolon(sql);
     let kw = first_keyword(body);
-    let select_like = matches!(kw.as_str(), "SELECT" | "WITH" | "TABLE");
+    // `TABLE t` (MySQL 8.0.19+) adalah bentuk pernyataan sendiri, bukan SELECT.
+    // MariaDB tidak mengenalnya, dan LIMIT yang ditempelkan ke bentuk apa pun
+    // yang tidak menerimanya menghasilkan galat sintaks 1064 yang menyebut
+    // LIMIT sisipan kita. Karena itu hanya SELECT/WITH yang boleh dipaginasi;
+    // bentuk lain berjalan apa adanya.
+    let select_like = matches!(kw.as_str(), "SELECT" | "WITH");
     let has_limit = has_top_level_keyword(body, "LIMIT");
     // LIMIT setelah FOR UPDATE / LOCK IN SHARE MODE adalah galat sintaks di MySQL,
     // jadi kueri yang mengunci baris tidak boleh dipaginasi.
@@ -90,7 +95,12 @@ pub fn can_paginate(sql: &str) -> bool {
     let masked = crate::sqltext::scan(body).masked;
     let up = crate::sqltext::normalize_for_match(&masked);
     let locks = up.contains("FOR UPDATE") || up.contains("LOCK IN SHARE MODE");
-    select_like && !has_limit && !locks
+    // SELECT ... INTO OUTFILE/DUMPFILE: klausa LIMIT harus datang SEBELUM INTO,
+    // jadi LIMIT yang ditempelkan di ujung pernyataan selalu jadi galat sintaks.
+    // Bentuk ini menulis berkas di server; memotong hasilnya juga tidak masuk
+    // akal, jadi ia berjalan apa adanya tanpa paginasi.
+    let writes_file = up.contains("INTO OUTFILE") || up.contains("INTO DUMPFILE");
+    select_like && !has_limit && !locks && !writes_file
 }
 
 /// Hasil penyiapan kueri: SQL final plus apa yang benar-benar dilakukan.
@@ -105,14 +115,24 @@ pub struct PagedQuery {
 
 /// Bungkus SELECT dengan LIMIT/OFFSET bila aman. Klausa ditempatkan sebelum
 /// komentar di ujung teks, bukan setelahnya.
+/// Klausa batas halaman yang ditempelkan aplikasi, atau None bila tidak ada.
+///
+/// Satu sumber untuk dua pemakai: build_paged_sql() yang menempelkannya, dan
+/// run() yang perlu tahu teks persisnya untuk membersihkan pesan galat (P3-12).
+pub fn paged_clause(page: u32, page_size: u32) -> Option<String> {
+    if page == 0 || page_size == 0 {
+        return None;
+    }
+    let offset = (page.saturating_sub(1)) as u64 * page_size as u64;
+    Some(format!(" LIMIT {} OFFSET {}", page_size, offset))
+}
+
 pub fn build_paged_sql(sql: &str, page: u32, page_size: u32) -> PagedQuery {
     let body = trim_trailing_semicolon(sql);
-    if page > 0 && page_size > 0 && can_paginate(body) {
-        let offset = (page.saturating_sub(1)) as u64 * page_size as u64;
+    if let Some(clause) = paged_clause(page, page_size).filter(|_| can_paginate(body)) {
         // Tempelkan LIMIT/OFFSET langsung: membungkusnya dalam derived table
         // ("SELECT * FROM (...) AS x") gagal pada join yang punya nama kolom kembar
         // dan mengubah arti ORDER BY.
-        let clause = format!(" LIMIT {} OFFSET {}", page_size, offset);
         return match append_clause(body, &clause) {
             Ok(sql) => PagedQuery {
                 sql,
@@ -311,7 +331,45 @@ fn bytes_or_text(row: &MySqlRow, i: usize) -> Cell {
     }
 }
 
+/// Baca peringatan server untuk pernyataan yang baru dijalankan.
+///
+/// sqlx tidak meneruskan hitungan peringatan dari paket OK/EOF ke API-nya, jadi
+/// satu-satunya jalan adalah `SHOW WARNINGS` di koneksi yang SAMA dan segera
+/// sesudah pernyataannya. Kegagalan membaca peringatan tidak boleh menggagalkan
+/// hasil kueri: hasilnya tetap dikembalikan, hanya tanpa daftar peringatan.
+pub async fn collect_warnings(
+    conn: &mut sqlx::MySqlConnection,
+) -> Vec<crate::value::ServerWarning> {
+    use sqlx::Row;
+    // Protokol TEKS, bukan prepared statement. MySQL 8 menolak SHOW di protokol
+    // prepared ("1295 (HY000): This command is not supported in the prepared
+    // statement protocol yet"), dan sqlx::query() selalu memakai prepared.
+    // MariaDB menerima keduanya, jadi kesalahannya hanya muncul di MySQL 8.
+    let rows = match sqlx::raw_sql("SHOW WARNINGS").fetch_all(&mut *conn).await {
+        Ok(r) => r,
+        Err(e) => {
+            // Tidak menggagalkan kueri, tetapi jangan hilang tanpa jejak: tanpa
+            // baris ini, peringatan yang gagal dibaca tampak seperti "tidak ada
+            // peringatan".
+            eprintln!("sqlsan: SHOW WARNINGS failed: {e}");
+            return Vec::new();
+        }
+    };
+    rows.iter()
+        .map(|r| crate::value::ServerWarning {
+            level: r.try_get::<String, _>("Level").unwrap_or_default(),
+            code: r.try_get::<u32, _>("Code").unwrap_or(0),
+            message: r.try_get::<String, _>("Message").unwrap_or_default(),
+        })
+        .filter(|w| !w.message.is_empty() || w.code != 0)
+        .collect()
+}
+
 /// Baca hasil satu statement dari koneksi yang diberikan.
+/// Jaring pengaman: berapa baris sisa yang masih dibaca setelah batas baris
+/// tercapai, supaya koneksi bersih untuk SHOW WARNINGS tanpa membaca hasil raksasa.
+const DRAIN_MAX_ROWS: u32 = 20_000;
+
 pub async fn fetch_rows(
     conn: &mut sqlx::MySqlConnection,
     sql: &str,
@@ -322,8 +380,20 @@ pub async fn fetch_rows(
         sql: sql.to_string(),
         ..Default::default()
     };
+    let mut tuntas = true;
     {
         let mut stream = sqlx::raw_sql(sqlx::AssertSqlSafe(sql)).fetch_many(&mut *conn);
+        // Baris yang melewati batas tidak disimpan, tetapi stream TETAP dibaca
+        // sampai habis. Dulu loop ini langsung `break`, sehingga sisa hasil
+        // tertinggal di koneksi: SHOW WARNINGS sesudahnya gagal ("commands out of
+        // sync"), peringatan hilang tanpa jejak, dan pernyataan berikutnya di
+        // skrip yang sama bisa galat. Mahal? Tidak untuk kasus normal: SQL yang
+        // dikirim sudah dibatasi (LIMIT max_rows+1, atau LIMIT/OFFSET halaman),
+        // jadi sisanya paling banyak satu baris. DRAIN_MAX_ROWS hanya jaring
+        // pengaman untuk kueri tak terbatas, supaya batas baris tetap benar-benar
+        // menghentikan streaming.
+        let mut penuh = false;
+        let mut terbuang = 0u32;
         while let Some(item) = stream.try_next().await? {
             match item {
                 Either::Left(res) => {
@@ -342,12 +412,28 @@ pub async fn fetch_rows(
                     // tidak boleh dilaporkan terpotong. max_rows = 0 berarti tanpa batas.
                     if max_rows > 0 && rs.rows.len() as u32 >= max_rows {
                         rs.truncated = true;
-                        break;
+                        penuh = true;
                     }
-                    rs.rows.push(decode_row(&row));
+                    if penuh {
+                        terbuang += 1;
+                        if terbuang > DRAIN_MAX_ROWS {
+                            // Terlalu banyak: berhenti, dan jangan mengarang
+                            // peringatan dari koneksi yang belum tuntas.
+                            tuntas = false;
+                            break;
+                        }
+                    } else {
+                        rs.rows.push(decode_row(&row));
+                    }
                 }
             }
         }
+    }
+    // Peringatan dibaca SEKARANG: sebelum pernyataan lain apa pun di koneksi ini.
+    // Pernyataan berikutnya (termasuk prepare untuk metadata kolom di bawah)
+    // akan mengganti isi SHOW WARNINGS.
+    if tuntas {
+        rs.warnings = collect_warnings(conn).await;
     }
     // Hasil tanpa baris tetap harus punya kolom: kepala grid, ekspor CSV, dan
     // dialog Add row memakai metadata itu. Tanpa baris, metadata diambil dari
@@ -392,10 +478,20 @@ pub async fn run(
     // S7: bila tanpa paginasi tetapi ada batas baris, minta batas itu ke server.
     // Syaratnya sama dengan syarat paginasi (can_paginate), jadi kueri ber-lock
     // atau non-SELECT tidak pernah diakhiri LIMIT yang bikin galat sintaks.
+    // Klausa yang kita tempelkan sendiri, untuk dibersihkan dari pesan galat (P3-12).
+    let mut klausa_aplikasi: Vec<String> = Vec::new();
+    if paged.paginated {
+        if let Some(c) = paged_clause(opts.page, opts.page_size) {
+            klausa_aplikasi.push(c);
+        }
+    }
     if opts.page == 0 && opts.max_rows > 0 && can_paginate(sql) {
         let clause = format!(" LIMIT {}", opts.max_rows.saturating_add(1));
         match append_clause(&paged_sql, &clause) {
-            Ok(s) => paged_sql = s,
+            Ok(s) => {
+                paged_sql = s;
+                klausa_aplikasi.push(clause);
+            }
             Err(_) => return Err(DbError::Msg(unterminated_comment_msg())),
         }
     }
@@ -404,7 +500,14 @@ pub async fn run(
     // Penjaga: slot dibersihkan juga kalau fetch_rows galat atau dibatalkan.
     let _slot = session.hold_query_slot(&opts.key, id);
     let result = fetch_rows(&mut conn, &paged_sql, opts.max_rows).await;
-    let mut rs = result?;
+    // P3-12: galat server mengutip SQL yang sudah dipaginasi. Buang klausa yang
+    // kita tempelkan supaya pengguna melihat SQL yang benar-benar ia tulis.
+    let mut rs = result.map_err(|e| e.hide_appended_clauses(&klausa_aplikasi))?;
+    // Peringatan sudah dibaca di dalam fetch_rows, tepat setelah stream habis dan
+    // sebelum pernyataan lain di koneksi ini. Membacanya lagi di sini akan
+    // mengembalikan daftar kosong, karena SHOW WARNINGS hanya berlaku untuk
+    // pernyataan terakhir.
+
     // P1-1: hasil melaporkan apakah paging BENAR-BENAR bisa dipakai untuk kueri
     // ini, diisi dari fungsi yang sama yang memutuskan menempelkan LIMIT/OFFSET.
     // UI hanya membaca medan ini; aturannya tidak dihitung ulang di sana.
@@ -441,14 +544,25 @@ pub async fn run_all(
             result = Err(e);
             break;
         }
-        let sql = build_paged_sql(&stmt, 0, 0).sql;
+        let mut sql = build_paged_sql(&stmt, 0, 0).sql;
+        // Sama seperti run(): kalau ada batas baris, minta batas itu ke server.
+        // Tanpa ini, hasil yang dipotong meninggalkan sisa baris yang harus
+        // dibuang hanya untuk membuat koneksi bisa dipakai pernyataan berikutnya.
+        let mut klausa_aplikasi: Vec<String> = Vec::new();
+        if opts.max_rows > 0 && can_paginate(&stmt) {
+            let clause = format!(" LIMIT {}", opts.max_rows.saturating_add(1));
+            if let Ok(dibatasi) = append_clause(&sql, &clause) {
+                sql = dibatasi;
+                klausa_aplikasi.push(clause);
+            }
+        }
         match fetch_rows(&mut conn, &sql, opts.max_rows).await {
             Ok(mut rs) => {
                 rs.sql = stmt.clone();
                 out.push(rs);
             }
             Err(e) => {
-                result = Err(e);
+                result = Err(e.hide_appended_clauses(&klausa_aplikasi));
                 break;
             }
         }
@@ -591,6 +705,82 @@ mod tests {
         // 534 MB. Angka itu sekarang di atas batas aman, bukan di dalamnya.
         assert_eq!(estimated_result_mb(200_000), 522);
         assert!(estimated_result_mb(200_000) > estimated_result_mb(MAX_SAFE_ROWS));
+    }
+
+    #[test]
+    fn klausa_paginasi_sama_dengan_yang_ditempelkan() {
+        // Satu sumber untuk dua pemakai: yang menempelkan dan yang membersihkan
+        // pesan galat. Kalau keduanya berbeda, P3-12 diam-diam tidak bekerja.
+        for (page, size) in [(1u32, 10u32), (2, 100), (7, 25)] {
+            let clause = paged_clause(page, size).expect("harus ada klausa");
+            let PagedQuery { sql, paginated, .. } = build_paged_sql("SELECT * FROM t", page, size);
+            assert!(paginated);
+            assert!(
+                sql.ends_with(&clause),
+                "SQL {sql} harus berakhir dengan klausa {clause}"
+            );
+        }
+        assert!(
+            paged_clause(0, 10).is_none(),
+            "tanpa halaman tidak ada klausa"
+        );
+        assert!(
+            paged_clause(1, 0).is_none(),
+            "tanpa ukuran halaman tidak ada klausa"
+        );
+    }
+
+    #[test]
+    fn pesan_galat_tidak_lagi_mengutip_limit_sisipan() {
+        // Bentuk pesan disalin dari keluaran server sungguhan: tanpa spasi di
+        // depan klausa, di dalam tanda kutip, dan diakhiri "at line 1". Pesan
+        // buatan sendiri yang "nyaman" untuk kode pernah menyembunyikan bug di
+        // sini, jadi bentuknya harus seperti aslinya.
+        let asli = DbError::Msg(
+            "[42000] (errno 1064) You have an error in your SQL syntax; check the manual that \
+             corresponds to your MySQL server version for the right syntax to use near \
+             'GROUP LIMIT 10 OFFSET 0' at line 1"
+                .to_string(),
+        );
+        let bersih = asli.hide_appended_clauses(&[" LIMIT 10 OFFSET 0".to_string()]);
+        let teks = bersih.to_string();
+        assert!(!teks.contains("OFFSET 0"), "pesan: {teks}");
+        assert!(
+            teks.contains("near 'GROUP"),
+            "SQL pengguna harus tetap ada: {teks}"
+        );
+        assert!(
+            teks.contains("added by SQLsan"),
+            "penanda harus jelas: {teks}"
+        );
+        assert!(teks.ends_with("at line 1"), "ekor pesan harus utuh: {teks}");
+
+        // Kutipan server dipotong sekitar 80 karakter: klausa hanya muncul
+        // sebagian dan tetap harus hilang dari pesan.
+        let terpotong = DbError::Msg(
+            "[42000] (errno 1064) ... right syntax to use near 'ORDER BY nama LIMIT 10 OFFS' \
+             at line 1"
+                .to_string(),
+        );
+        let bersih2 = terpotong.hide_appended_clauses(&[" LIMIT 10 OFFSET 0".to_string()]);
+        let teks2 = bersih2.to_string();
+        assert!(!teks2.contains("LIMIT 10 OFFS"), "pesan: {teks2}");
+        assert!(
+            teks2.contains("ORDER BY nama"),
+            "SQL pengguna harus tetap ada: {teks2}"
+        );
+        assert!(
+            teks2.contains("added by SQLsan"),
+            "penanda harus jelas: {teks2}"
+        );
+
+        // Tanpa klausa sisipan, pesan tidak boleh berubah sama sekali.
+        let asli2 = DbError::Msg("[42000] (errno 1064) ... near 'FROM' at line 1".to_string());
+        let sama = asli2.hide_appended_clauses(&[" LIMIT 10 OFFSET 0".to_string()]);
+        assert_eq!(
+            sama.to_string(),
+            "[42000] (errno 1064) ... near 'FROM' at line 1"
+        );
     }
 
     #[test]
@@ -779,6 +969,13 @@ mod paging_rules {
             "CALL p()",
             "VALUES ROW(1), ROW(2)",
             "UPDATE t SET a = 1 WHERE id = 2",
+            // MySQL 8.0.19+ mengenal bentuk ini, MariaDB tidak; LIMIT yang
+            // ditempelkan ke bentuk yang tidak menerimanya = galat sintaks 1064.
+            "TABLE t",
+            "TABLE t ORDER BY id",
+            // LIMIT harus sebelum INTO; ditempelkan di ujung = galat sintaks.
+            "SELECT * FROM t INTO OUTFILE '/tmp/x.csv'",
+            "SELECT * FROM t INTO DUMPFILE '/tmp/x.bin'",
         ] {
             assert!(!can_paginate(sql), "harus ditolak: {sql}");
             let built = build_paged_sql(sql, 2, 200);
@@ -793,7 +990,6 @@ mod paging_rules {
             "SELECT id FROM t",
             "SELECT id FROM t ORDER BY id",
             "WITH x AS (SELECT 1) SELECT * FROM x",
-            "TABLE t",
             "SELECT id FROM t WHERE id IN (SELECT id FROM t2 LIMIT 10)",
             "SELECT id, 'FOR UPDATE' AS x FROM t",
             "SELECT id FROM t /* komentar */",

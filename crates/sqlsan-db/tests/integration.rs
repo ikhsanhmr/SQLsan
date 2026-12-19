@@ -2259,7 +2259,12 @@ async fn p1_1_kasus_bersih_tetap_dipaginasi() {
         ),
     )
     .await;
-    assert_paged_distinct(&s, &format!("TABLE {}", t)).await;
+    // P1-3: `TABLE t` TIDAK boleh dipaginasi. Server menolak `TABLE t LIMIT n`
+    // sebagai galat sintaks, jadi menuntut paginasi di sini berarti menuntut
+    // aplikasi mengirim SQL yang pasti ditolak. Kasus ini pindah dari daftar
+    // "harus dipaginasi" ke daftar "tidak boleh dipaginasi"; asersi SELECT di
+    // atas tetap apa adanya.
+    assert_not_paged(&s, &format!("TABLE {}", t)).await;
 
     // LIMIT di subkueri (derived table) bukan LIMIT tingkat atas
     assert_paged_distinct(
@@ -2619,4 +2624,271 @@ async fn mysql8_collation_tabel_dipatok() {
 #[tokio::test]
 async fn mariadb_collation_tabel_dipatok() {
     collation_dipatok("SQLSAN_TEST_MARIADB", "col_ma").await;
+}
+
+/// P1-2: batas baris tidak boleh meninggalkan koneksi dalam keadaan kotor.
+///
+/// Dulu fetch_rows berhenti (`break`) begitu batas baris tercapai, sehingga sisa
+/// hasil tertinggal di koneksi: SHOW WARNINGS sesudahnya gagal, dan pernyataan
+/// berikutnya di skrip yang sama menerima galat "commands out of sync". Sekarang
+/// sisa hasil dibuang sampai habis, jadi pernyataan berikutnya tetap jalan.
+#[tokio::test]
+async fn setelah_batas_baris_koneksi_tetap_bisa_dipakai() {
+    let Some(c) = setup("SQLSAN_TEST_MYSQL", "drain").await else {
+        return;
+    };
+    let opts = query::QueryOptions {
+        key: String::new(),
+        page: 0,
+        page_size: 0,
+        max_rows: 2,
+    };
+    let hasil = query::run_all(
+        &c.s,
+        &format!(
+            "SELECT id FROM `{}`.`barang` ORDER BY id;\nSELECT 1 AS satu",
+            c.db
+        ),
+        &opts,
+        true,
+    )
+    .await
+    .expect("skrip dua pernyataan gagal");
+    assert_eq!(
+        hasil.len(),
+        2,
+        "dua pernyataan harus menghasilkan dua hasil"
+    );
+    assert_eq!(hasil[0].rows.len(), 2, "batas baris harus dipatuhi");
+    assert!(hasil[0].truncated, "hasil pertama harus ditandai terpotong");
+    assert_eq!(
+        hasil[1].rows.len(),
+        1,
+        "pernyataan sesudah hasil terpotong harus tetap berjalan"
+    );
+    c.s.close().await;
+}
+
+/// P3-12: klausa yang ditempelkan aplikasi tidak boleh muncul apa adanya di
+/// pesan galat pengguna.
+///
+/// Dua keadaan diuji terpisah karena kutipan server berbeda bentuknya:
+/// 1. galatnya dibuat oleh klausa sisipan itu sendiri (server hanya mengutip
+///    "LIMIT 10 OFFSET 0"), dan
+/// 2. galatnya ada di dalam SQL pengguna dan tidak ada klausa sisipan sama sekali
+///    (server mengutip teks pengguna apa adanya, jadi harus utuh).
+#[tokio::test]
+async fn klausa_sisipan_tidak_bocor_ke_pesan_galat() {
+    let Some(c) = setup("SQLSAN_TEST_MYSQL", "scrub").await else {
+        return;
+    };
+    let opts = query::QueryOptions {
+        key: String::new(),
+        page: 1,
+        page_size: 10,
+        max_rows: 1000,
+    };
+    // "GROUP" adalah awal GROUP BY yang sah, jadi parse gagal di klausa sisipan:
+    // kutipan server hanya memuat klausa itu. Yang penting bagi pengguna: klausa
+    // sisipan tidak muncul sebagai SQL yang seolah-olah ia tulis.
+    let err = query::run(
+        &c.s,
+        &format!("SELECT * FROM `{}`.`barang` GROUP", c.db),
+        &opts,
+        true,
+    )
+    .await
+    .expect_err("kueri dengan sintaks salah harus mengembalikan galat");
+    let msg = err.to_string();
+    assert!(
+        !msg.contains("OFFSET 0") && !msg.contains("LIMIT 10"),
+        "pesan tidak boleh mengutip klausa sisipan aplikasi: {msg}"
+    );
+    assert!(
+        msg.contains("added by SQLsan"),
+        "klausa sisipan harus diganti penanda, bukan dihilangkan tanpa jejak: {msg}"
+    );
+    c.s.close().await;
+}
+
+/// Bagian kedua P3-12: tanpa klausa sisipan, kutipan server harus tetap memuat
+/// SQL pengguna apa adanya. Dijalankan lewat run_all() dengan page 0 dan
+/// max_rows 0, sehingga tidak ada LIMIT yang ditempelkan.
+#[tokio::test]
+async fn galat_sintaks_pengguna_tetap_dikutip_utuh() {
+    let Some(c) = setup("SQLSAN_TEST_MYSQL", "scrub2").await else {
+        return;
+    };
+    let opts = query::QueryOptions {
+        key: String::new(),
+        page: 0,
+        page_size: 0,
+        max_rows: 0,
+    };
+    let err = query::run_all(
+        &c.s,
+        &format!("SELECT * FROM `{}`.`barang` WHERE nama === 'x'", c.db),
+        &opts,
+        true,
+    )
+    .await
+    .expect_err("kueri dengan sintaks salah harus mengembalikan galat");
+    let msg = err.to_string();
+    assert!(
+        msg.contains("==="),
+        "kutipan server harus memuat bagian SQL pengguna apa adanya: {msg}"
+    );
+    assert!(
+        !msg.contains("added by SQLsan"),
+        "tidak ada klausa sisipan yang boleh muncul di sini: {msg}"
+    );
+    c.s.close().await;
+}
+
+/// P1-2: peringatan server benar-benar dikembalikan SHOW WARNINGS di server asli,
+/// dan peringatan itu milik pernyataan yang benar.
+///
+/// Dua hal yang dibuktikan sekaligus:
+/// 1. GROUP_CONCAT yang melewati group_concat_max_len memunculkan peringatan 1260
+///    yang menyebut pemotongan (di MySQL 8 dan MariaDB 10.11).
+/// 2. Peringatan TIDAK menempel ke hasil berikutnya: kueri kedua yang bersih
+///    harus kembali tanpa peringatan, walaupun koneksinya diambil dari pool yang
+///    sama. Urutannya dijamin karena collect_warnings membaca SHOW WARNINGS pada
+///    koneksi yang sama, segera setelah fetch_rows, sebelum koneksi itu kembali
+///    ke pool.
+async fn peringatan_group_concat(env: &str, tag: &str) {
+    let Some(ctx) = setup(env, tag).await else {
+        return;
+    };
+    let opts = query::QueryOptions {
+        key: String::new(),
+        page: 1,
+        page_size: 10,
+        max_rows: 1000,
+    };
+    // Batas sesi dikecilkan supaya pemotongan pasti terjadi tanpa data besar.
+    // PENTING: SET SESSION hanya berlaku pada koneksi tempat ia dijalankan.
+    // Dulu baris ini memakai exec_admin(), yang mengambil koneksi dari pool admin
+    // yang berbeda dari pool kerja, sehingga GROUP_CONCAT di bawah tetap berjalan
+    // dengan group_concat_max_len bawaan (1024), tidak terpotong, dan tidak
+    // memunculkan peringatan sama sekali. Karena itu SET dan SELECT dijalankan
+    // dalam satu skrip lewat run_all(), yang memakai SATU koneksi untuk seluruh
+    // skrip.
+    // 8 byte, bukan 64: fixture hanya berisi tiga nama pendek
+    // ("meja lipat,kursi,kabel usb" = 26 byte), jadi batas 64 tidak akan memotong
+    // apa pun dan tidak akan memunculkan peringatan.
+    let skrip = format!(
+        "SET SESSION group_concat_max_len = 8;\n\
+         SELECT GROUP_CONCAT(nama ORDER BY id SEPARATOR ',') AS daftar FROM `{}`.`barang`",
+        ctx.db
+    );
+    let hasil = query::run_all(&ctx.s, &skrip, &opts, true)
+        .await
+        .expect("skrip GROUP_CONCAT gagal");
+    assert_eq!(
+        hasil.len(),
+        2,
+        "skrip harus menghasilkan dua ResultSet (SET lalu SELECT), dapat {}",
+        hasil.len()
+    );
+
+    // Bukti bahwa SET benar-benar berlaku di koneksi itu: hasilnya memang terpotong.
+    let daftar = cell_of(&hasil[1], 0, "daftar").to_display();
+    assert!(
+        !daftar.is_empty() && daftar.len() <= 8,
+        "GROUP_CONCAT harus terpotong oleh group_concat_max_len = 8, dapat {} byte: {daftar:?}",
+        daftar.len()
+    );
+    assert!(
+        daftar != "meja lipat,kursi,kabel usb",
+        "GROUP_CONCAT tidak boleh utuh: {daftar:?}"
+    );
+
+    let rs = &hasil[1];
+    let ada_pemotongan = rs
+        .warnings
+        .iter()
+        .any(|w| w.code == 1260 || w.message.to_lowercase().contains("group_concat"));
+    assert!(
+        ada_pemotongan,
+        "GROUP_CONCAT yang dipotong harus memunculkan peringatan, dapat: {:?}",
+        rs.warnings
+    );
+    // Peringatan itu milik pernyataan SELECT, bukan pernyataan SET sebelumnya.
+    assert!(
+        hasil[0].warnings.is_empty(),
+        "pernyataan SET tidak boleh membawa peringatan, dapat: {:?}",
+        hasil[0].warnings
+    );
+
+    // Kueri berikutnya bersih: peringatan lama tidak boleh ikut.
+    let bersih = query::run(&ctx.s, "SELECT 1", &opts, true)
+        .await
+        .expect("kueri bersih gagal");
+    assert!(
+        bersih.warnings.is_empty(),
+        "hasil kedua tidak boleh membawa peringatan hasil pertama: {:?}",
+        bersih.warnings
+    );
+    ctx.s.close().await;
+}
+
+#[tokio::test]
+async fn mysql8_peringatan_group_concat_dan_urutan_peringatan() {
+    peringatan_group_concat("SQLSAN_TEST_MYSQL", "warn_my").await;
+}
+
+#[tokio::test]
+async fn mariadb_peringatan_group_concat_dan_urutan_peringatan() {
+    peringatan_group_concat("SQLSAN_TEST_MARIADB", "warn_ma").await;
+}
+
+/// P1-4: SELECT ... INTO OUTFILE tidak boleh menerima LIMIT tempelan.
+///
+/// Klausa LIMIT harus datang SEBELUM INTO, jadi LIMIT di ujung pernyataan selalu
+/// galat sintaks. Yang diuji di server asli: pernyataannya tidak dipaginasi, dan
+/// galat yang muncul (kalau ada, mis. karena hak berkas) bukan galat sintaks
+/// akibat LIMIT kita.
+async fn into_outfile_tanpa_limit(env: &str, tag: &str) {
+    let Some(ctx) = setup(env, tag).await else {
+        return;
+    };
+    let opts = query::QueryOptions {
+        key: String::new(),
+        page: 1,
+        page_size: 5,
+        max_rows: 1000,
+    };
+    let path = std::env::temp_dir().join(format!("sqlsan_outfile_{}.txt", std::process::id()));
+    let sql = format!(
+        "SELECT nama FROM `{}`.`barang` INTO OUTFILE '{}'",
+        ctx.db,
+        path.to_string_lossy().replace('\\', "/")
+    );
+    let hasil = query::run(&ctx.s, &sql, &opts, true).await;
+    match hasil {
+        Ok(rs) => assert!(
+            !rs.pageable,
+            "INTO OUTFILE tidak boleh dianggap bisa dipaginasi"
+        ),
+        Err(e) => {
+            let pesan = e.to_string();
+            assert!(
+                !pesan.contains("1064"),
+                "galat sintaks berarti LIMIT masih ditempelkan: {pesan}"
+            );
+        }
+    }
+    let _ = std::fs::remove_file(&path);
+    ctx.s.close().await;
+}
+
+#[tokio::test]
+async fn mysql8_into_outfile_tanpa_limit() {
+    into_outfile_tanpa_limit("SQLSAN_TEST_MYSQL", "out_my").await;
+}
+
+#[tokio::test]
+async fn mariadb_into_outfile_tanpa_limit() {
+    into_outfile_tanpa_limit("SQLSAN_TEST_MARIADB", "out_ma").await;
 }

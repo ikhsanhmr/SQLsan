@@ -106,6 +106,8 @@ export type ResultSet = {
   pageable?: boolean;
   sql: string;
   database: string;
+  /** Peringatan server untuk pernyataan ini (mis. GROUP_CONCAT dipotong). */
+  warnings?: import("./warnings").ServerWarning[];
 };
 
 export type RowEdit = {

@@ -45,6 +45,80 @@ impl From<serde_json::Error> for DbError {
 
 pub type DbResult<T> = Result<T, DbError>;
 
+/// Penanda pengganti klausa yang ditempelkan aplikasi di dalam pesan galat.
+const APP_CLAUSE_MARK: &str = "/* added by SQLsan */";
+
+impl DbError {
+    /// Sembunyikan klausa yang ditempelkan aplikasi (mis. " LIMIT 10 OFFSET 0")
+    /// dari pesan galat server.
+    ///
+    /// P3-12: server mengutip potongan SQL di sekitar galat. Karena SQLsan
+    /// menempelkan LIMIT/OFFSET sendiri untuk paginasi, pengguna melihat teks yang
+    /// tidak pernah ia tulis ("near 'GROUP LIMIT 10 OFFSET 0'"). Klausa itu diganti
+    /// penanda supaya jelas bagian mana yang ditambahkan aplikasi, dan sisanya
+    /// tetap SQL pengguna.
+    pub fn hide_appended_clauses(self, clauses: &[String]) -> DbError {
+        let teks = self.to_string();
+        let mut hasil = teks.clone();
+        for c in clauses {
+            let bersih = c.trim();
+            if bersih.is_empty() {
+                continue;
+            }
+            // Server mengutip mulai dari token pertama klausa ("near 'LIMIT 10
+            // OFFSET 0'"), tanpa spasi pemisah yang kita tempelkan. Membandingkan
+            // bentuk persis berarti pembersihan ini tidak pernah bekerja pada
+            // pesan sungguhan.
+            for bentuk in [c.as_str(), bersih] {
+                if hasil.contains(bentuk) {
+                    hasil = hasil.replace(bentuk, APP_CLAUSE_MARK);
+                }
+            }
+            // Kutipan server dipotong pada sekitar 80 karakter, jadi klausa bisa
+            // muncul hanya sebagian ("LIMIT 10 OFFS"). Buang ekor kutipan yang
+            // cocok dengan awal klausa.
+            if let Some(baru) = buang_ekor_kutipan(&hasil, bersih) {
+                hasil = baru;
+            }
+        }
+        if hasil == teks {
+            self
+        } else {
+            DbError::Msg(hasil)
+        }
+    }
+}
+
+/// Buang ekor kutipan server ("near '...LIMIT 10 OFFS") yang cocok dengan awal
+/// klausa yang ditempelkan aplikasi.
+fn buang_ekor_kutipan(teks: &str, klausa: &str) -> Option<String> {
+    let mulai = teks.rfind("near '")? + "near '".len();
+    let sisa = &teks[mulai..];
+    let akhir = sisa.find('\'')?;
+    let kutipan = &sisa[..akhir];
+    // Cari awalan klausa terpanjang (paling sedikit 6 karakter) yang menjadi ekor
+    // kutipan itu.
+    let klausa_chars: Vec<char> = klausa.chars().collect();
+    let kutipan_chars: Vec<char> = kutipan.chars().collect();
+    let maks = klausa_chars.len().min(kutipan_chars.len());
+    for panjang in (6..=maks).rev() {
+        let awal = &klausa_chars[..panjang];
+        if kutipan_chars.ends_with(awal) {
+            let potong = kutipan_chars.len() - panjang;
+            let ekor: String = kutipan_chars[potong..].iter().collect();
+            let mut hasil = String::with_capacity(teks.len());
+            hasil.push_str(&teks[..mulai]);
+            hasil.push_str(&kutipan_chars[..potong].iter().collect::<String>());
+            hasil.push_str(APP_CLAUSE_MARK);
+            hasil.push_str(&sisa[akhir..]);
+            debug_assert!(hasil.contains(APP_CLAUSE_MARK));
+            debug_assert!(!ekor.is_empty());
+            return Some(hasil);
+        }
+    }
+    None
+}
+
 fn describe_sqlx(e: &sqlx::Error) -> String {
     if let sqlx::Error::Database(db) = e {
         let code = db.code().map(|c| c.into_owned()).unwrap_or_default();
