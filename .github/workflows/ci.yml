@@ -54,6 +54,27 @@ jobs:
           sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev
       - run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 
+  kompilasi-uji:
+    name: Kompilasi uji (ubuntu)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # Sengaja hanya mengompilasi, tidak menjalankan uji: kegagalan sintaks atau
+      # tipe di berkas uji harus terlihat dalam hitungan detik, bukan menunggu
+      # job database yang butuh server. Langkah ini menangkap kelas kesalahan
+      # yang dulu lolos: berkas uji yang kurungnya seimbang tetapi tidak bisa
+      # dikompilasi.
+      - name: Kompilasi uji sqlsan-db
+        run: cargo check --tests -p sqlsan-db
+      - name: Pasang dependensi sistem Tauri
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev
+      - name: Kompilasi uji seluruh workspace
+        run: cargo check --tests --workspace
+
   db-tests:
     name: Tes database (MySQL 8 + MariaDB 10.11)
     runs-on: ubuntu-latest
