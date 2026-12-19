@@ -350,6 +350,25 @@ export async function syncDialog(
     ]),
     buttons: [
       { label: "Close" },
+      {
+        // Skrip harus bisa dibawa keluar apa adanya: pengguna sering menjalankannya
+        // di klien lain atau menyimpannya sebagai catatan perubahan. Yang disalin
+        // adalah teks lengkap yang tampil, bukan ringkasan.
+        label: "Copy script",
+        onClick: async () => {
+          if (!lastScript.trim()) {
+            toast("Compare first.", "err");
+            return false;
+          }
+          try {
+            await navigator.clipboard.writeText(lastScript);
+            toast("Script copied in full.");
+          } catch (e) {
+            errorModal("Could not copy the script", e);
+          }
+          return false;
+        },
+      },
       { label: "Compare", onClick: () => void doCompare() },
       {
         label: "Run this script",

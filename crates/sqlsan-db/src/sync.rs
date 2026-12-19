@@ -235,13 +235,21 @@ pub async fn schema_sync_script(
                 qualify(&diff.target_db, &t.table)
             ));
         } else {
+            // Tabel yang desainnya tidak terbaca TIDAK boleh hilang diam-diam dari
+            // skrip: pengguna akan mengira sinkronisasi sudah lengkap.
             let desired = match ddl::load_design(src, &diff.source_db, &t.table).await {
                 Ok(d) => d,
-                Err(_) => continue,
+                Err(e) => {
+                    lines.push(tabel_dilewati(&t.table, &diff.source_db, &e.to_string()));
+                    continue;
+                }
             };
             let cur = match ddl::load_design(dst, &diff.target_db, &t.table).await {
                 Ok(d) => d,
-                Err(_) => continue,
+                Err(e) => {
+                    lines.push(tabel_dilewati(&t.table, &diff.target_db, &e.to_string()));
+                    continue;
+                }
             };
             let mut want = desired.clone();
             want.database = diff.target_db.clone();
@@ -251,12 +259,46 @@ pub async fn schema_sync_script(
                     "\n-- table {}: column/index/fk differences",
                     t.table
                 ));
-                lines.extend(stmts);
+                // Perubahan tipe kolom bisa memotong atau mengubah data (mis.
+                // VARCHAR -> INT). MySQL menjalankannya tanpa bertanya, jadi
+                // peringatannya ditaruh tepat di atas pernyataannya.
+                for st in &stmts {
+                    if let Some(kolom) = kolom_modify(st) {
+                        lines.push(format!(
+                            "-- type change on column {kolom}: check the data converts without loss before running this statement"
+                        ));
+                    }
+                    lines.push(st.clone());
+                }
             }
         }
     }
     lines.push("\nSET FOREIGN_KEY_CHECKS=1;".into());
     Ok(lines.join("\n"))
+}
+
+/// Nama kolom dari pernyataan "MODIFY COLUMN `x` ...", atau None.
+fn kolom_modify(stmt: &str) -> Option<String> {
+    let s = stmt.trim_start();
+    let sisa = s.strip_prefix("MODIFY COLUMN ")?;
+    let nama = if let Some(rest) = sisa.strip_prefix('`') {
+        rest.split('`').next().unwrap_or("")
+    } else {
+        sisa.split_whitespace().next().unwrap_or("")
+    };
+    if nama.is_empty() {
+        None
+    } else {
+        Some(nama.to_string())
+    }
+}
+
+/// Catatan untuk tabel yang desainnya tidak bisa dibaca, supaya tabel itu tidak
+/// hilang diam-diam dari skrip.
+fn tabel_dilewati(table: &str, db: &str, err: &str) -> String {
+    format!(
+        "\n-- table {table}: its design could not be read from {db} ({err}), so this table is NOT included in this script"
+    )
 }
 
 fn rename_table_in_ddl(ddl_sql: &str, table: &str, target_db: &str) -> String {
@@ -503,6 +545,30 @@ mod tests {
         assert_eq!(row_hash(&row), row_hash(&row));
         let other = vec![Cell::Int(1), Cell::Text("b".into())];
         assert_ne!(row_hash(&row), row_hash(&other));
+    }
+
+    #[test]
+    fn perubahan_tipe_kolom_dikenali_untuk_diberi_peringatan() {
+        assert_eq!(
+            kolom_modify("MODIFY COLUMN `harga` decimal(12,2) NOT NULL").as_deref(),
+            Some("harga")
+        );
+        assert_eq!(
+            kolom_modify("MODIFY COLUMN nama varchar(50)").as_deref(),
+            Some("nama")
+        );
+        // Bukan MODIFY: tidak diberi peringatan konversi.
+        assert_eq!(kolom_modify("ADD COLUMN `baru` int"), None);
+        assert_eq!(kolom_modify("DROP COLUMN `lama`"), None);
+        assert_eq!(kolom_modify("MODIFY COLUMN"), None);
+    }
+
+    #[test]
+    fn tabel_yang_desainnya_gagal_dibaca_disebut_di_skrip() {
+        let catatan = tabel_dilewati("barang", "toko", "access denied");
+        assert!(catatan.contains("table barang"));
+        assert!(catatan.contains("NOT included"));
+        assert!(catatan.contains("access denied"));
     }
 
     #[test]

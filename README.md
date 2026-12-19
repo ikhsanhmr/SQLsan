@@ -128,9 +128,9 @@ teruji ditandai, bukan disembunyikan.
 | Profiler waktu (baris pertama, total) | lengkap | ya |
 | Query builder visual | lengkap | ya (SQL hasilnya dijalankan ke server) |
 | Diagram ER | lengkap (tata letak grid sederhana) | data ER diuji, gambar SVG belum |
-| Bandingkan + sinkronkan schema | lengkap | ya (selisih dibuat, script diterapkan, selisih jadi nol) |
+| Bandingkan + sinkronkan schema | lengkap dengan catatan | ya (selisih dibuat, script diterapkan, selisih jadi nol). Skrip selalu tampil sebelum dijalankan dan bisa disalin utuh; perubahan tipe kolom diberi peringatan konversi, tabel yang desainnya tidak terbaca disebut di skrip alih-alih dilewati diam-diam |
 | Bandingkan + sinkronkan data | lengkap | ya (INSERT/UPDATE/DELETE, FK dipenuhi) |
-| Backup terjadwal | lengkap (penjadwal di aplikasi) | logika jadwal teruji unit; eksekusi terjadwal belum diuji di Windows |
+| Backup terjadwal | lengkap dengan catatan (penjadwal di aplikasi, jadwal tersimpan di `backup-jobs.json`) | logika jadwal teruji unit; eksekusi terjadwal belum diuji di Windows. Tiap jalan mencatat waktu dan hasil; hasil sukses mencatat jumlah baris dan path berkas, **bukan ukuran berkas** |
 | Installer Windows | konfigurasi siap, dibangun di CI | **belum** dibangun/diukur di sini |
 
 Batasan versi 0.1:
