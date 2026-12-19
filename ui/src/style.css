@@ -9,7 +9,8 @@
   --border: #dfe3e9;
   --border-soft: #eceff3;
   --text: #171b21;
-  --muted: #5c6b7a;
+  /* --teks-redup dari daftar token final. */
+  --muted: #5B616E;
   --accent: #4F5AD6;
   --accent-hover: #3F49B4;
   --accent-soft: #eef0fe;
@@ -54,7 +55,10 @@
   --fieldset-bg: #fafbfc;
   --null-cell: #5f6b7a;
   --win-btn-bg: #f7f8fa;
-  --caret-text: #6b7785;
+  /* --caret dari daftar token final (perbaikan 6: 3,93:1 -> 4,71:1). */
+  --caret-text: #5C6B7A;
+  /* Placeholder isian, ditetapkan supaya tidak bergantung pada bawaan peramban. */
+  --placeholder: #6B7280;
   --tab-x-text: #4b5563;
   --drow-line: #eef1f4;
   --toast-bg: #1f2a37;
@@ -75,7 +79,8 @@
   --syn-number: #9a3412;
   --syn-comment: #616d7b;
   --syn-operator: #64748b;
-  --focus-ring: #4f46e5;
+  /* --sqlsan-fokus dari daftar token final. */
+  --focus-ring: #4F5AD6;
   --overlay-bg: rgba(17, 24, 39, .32);
   --debug-bg: #111827;
   --debug-text: #e5e7eb;
@@ -638,7 +643,7 @@ table.preview td.num { color: var(--muted); text-align: right; }
   --border: #313640;
   --border-soft: #272b32;
   --text: #e8eaee;
-  --muted: #9aa3ae;
+  --muted: #9AA2AD;
   --accent: #747DDF;
   --accent-hover: #929AF0;
   /* Lebih gelap dari sebelumnya (#262b3d): aksen #747DDF di atasnya 3.84:1,
@@ -686,7 +691,8 @@ table.preview td.num { color: var(--muted); text-align: right; }
   --fieldset-bg: #20242a;
   --null-cell: #a3abb6;
   --win-btn-bg: #1c1f24;
-  --caret-text: #a7afb9;
+  --caret-text: #9AA3AE;
+  --placeholder: #9AA2AD;
   --tab-x-text: #d5d9df;
   --drow-line: #272b32;
   --toast-bg: #0e1116;
@@ -709,7 +715,7 @@ table.preview td.num { color: var(--muted); text-align: right; }
   --syn-number: #f0b46a;
   --syn-comment: #9aa3ae;
   --syn-operator: #a8b3c1;
-  --focus-ring: #a5b4fc;
+  --focus-ring: #A5B4FC;
   --overlay-bg: rgba(4, 6, 10, .6);
   --debug-bg: #0b0e13;
   --debug-text: #cfd4da;
@@ -804,6 +810,12 @@ table.preview td.num { color: var(--muted); text-align: right; }
   --chip-text: #1b2f45;
 }
 
+/* Teks aksen di atas tab tema gelap: aksen lama hanya 4,10:1 di latar tab
+   gelap, sedangkan nilai dari daftar token final 5,79:1. */
+:root[data-theme="dark"] .qtab.active,
+:root[data-theme="dark"] .qtab.active .label {
+  color: var(--accent-hover);
+}
 /* ikon mengikuti warna teks supaya tetap terlihat di tema gelap */
 .toolbar button svg { color: currentColor; }
 /* Satu aksi utama di toolbar: Run. Aksen penuh hanya di sini, supaya mata
@@ -816,6 +828,10 @@ table.preview td.num { color: var(--muted); text-align: right; }
 .toolbar .tb-btn.primary:disabled { opacity: .5; }
 .toolbar .tb-btn.primary .tb-ico { color: var(--primary-text); }
 input, select, textarea { background: var(--surface); color: var(--text); border-color: var(--border); }
+/* Placeholder: jangan bergantung pada bawaan peramban, dan jangan memakai warna
+   teks penuh yang membuat placeholder terbaca seperti isian. */
+::placeholder { color: var(--placeholder); opacity: 1; }
+
 
 /* Kontrol nonaktif harus terlihat nonaktif di semua tema: opacity yang jelas
    berbeda dari kontrol aktif yang setara, dan kursor yang menyatakan bahwa
