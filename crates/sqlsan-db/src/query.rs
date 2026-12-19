@@ -341,7 +341,11 @@ pub async fn collect_warnings(
     conn: &mut sqlx::MySqlConnection,
 ) -> Vec<crate::value::ServerWarning> {
     use sqlx::Row;
-    let rows = match sqlx::query("SHOW WARNINGS").fetch_all(&mut *conn).await {
+    // Protokol TEKS, bukan prepared statement. MySQL 8 menolak SHOW di protokol
+    // prepared ("1295 (HY000): This command is not supported in the prepared
+    // statement protocol yet"), dan sqlx::query() selalu memakai prepared.
+    // MariaDB menerima keduanya, jadi kesalahannya hanya muncul di MySQL 8.
+    let rows = match sqlx::raw_sql("SHOW WARNINGS").fetch_all(&mut *conn).await {
         Ok(r) => r,
         Err(e) => {
             // Tidak menggagalkan kueri, tetapi jangan hilang tanpa jejak: tanpa
@@ -728,10 +732,14 @@ mod tests {
 
     #[test]
     fn pesan_galat_tidak_lagi_mengutip_limit_sisipan() {
-        // Bentuk pesan MySQL 8 untuk kueri yang salah di dekat ujungnya.
+        // Bentuk pesan disalin dari keluaran server sungguhan: tanpa spasi di
+        // depan klausa, di dalam tanda kutip, dan diakhiri "at line 1". Pesan
+        // buatan sendiri yang "nyaman" untuk kode pernah menyembunyikan bug di
+        // sini, jadi bentuknya harus seperti aslinya.
         let asli = DbError::Msg(
-            "[42000] (errno 1064) You have an error in your SQL syntax; check the manual \
-             near 'GROUP LIMIT 10 OFFSET 0' at line 1"
+            "[42000] (errno 1064) You have an error in your SQL syntax; check the manual that \
+             corresponds to your MySQL server version for the right syntax to use near \
+             'GROUP LIMIT 10 OFFSET 0' at line 1"
                 .to_string(),
         );
         let bersih = asli.hide_appended_clauses(&[" LIMIT 10 OFFSET 0".to_string()]);
@@ -745,13 +753,33 @@ mod tests {
             teks.contains("added by SQLsan"),
             "penanda harus jelas: {teks}"
         );
+        assert!(teks.ends_with("at line 1"), "ekor pesan harus utuh: {teks}");
+
+        // Kutipan server dipotong sekitar 80 karakter: klausa hanya muncul
+        // sebagian dan tetap harus hilang dari pesan.
+        let terpotong = DbError::Msg(
+            "[42000] (errno 1064) ... right syntax to use near 'ORDER BY nama LIMIT 10 OFFS' \
+             at line 1"
+                .to_string(),
+        );
+        let bersih2 = terpotong.hide_appended_clauses(&[" LIMIT 10 OFFSET 0".to_string()]);
+        let teks2 = bersih2.to_string();
+        assert!(!teks2.contains("LIMIT 10 OFFS"), "pesan: {teks2}");
+        assert!(
+            teks2.contains("ORDER BY nama"),
+            "SQL pengguna harus tetap ada: {teks2}"
+        );
+        assert!(
+            teks2.contains("added by SQLsan"),
+            "penanda harus jelas: {teks2}"
+        );
 
         // Tanpa klausa sisipan, pesan tidak boleh berubah sama sekali.
-        let asli2 = DbError::Msg("[42000] (errno 1064) near 'FROM' at line 1".to_string());
+        let asli2 = DbError::Msg("[42000] (errno 1064) ... near 'FROM' at line 1".to_string());
         let sama = asli2.hide_appended_clauses(&[" LIMIT 10 OFFSET 0".to_string()]);
         assert_eq!(
             sama.to_string(),
-            "[42000] (errno 1064) near 'FROM' at line 1"
+            "[42000] (errno 1064) ... near 'FROM' at line 1"
         );
     }
 

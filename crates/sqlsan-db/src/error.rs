@@ -61,8 +61,24 @@ impl DbError {
         let teks = self.to_string();
         let mut hasil = teks.clone();
         for c in clauses {
-            if !c.trim().is_empty() && hasil.contains(c.as_str()) {
-                hasil = hasil.replace(c.as_str(), APP_CLAUSE_MARK);
+            let bersih = c.trim();
+            if bersih.is_empty() {
+                continue;
+            }
+            // Server mengutip mulai dari token pertama klausa ("near 'LIMIT 10
+            // OFFSET 0'"), tanpa spasi pemisah yang kita tempelkan. Membandingkan
+            // bentuk persis berarti pembersihan ini tidak pernah bekerja pada
+            // pesan sungguhan.
+            for bentuk in [c.as_str(), bersih] {
+                if hasil.contains(bentuk) {
+                    hasil = hasil.replace(bentuk, APP_CLAUSE_MARK);
+                }
+            }
+            // Kutipan server dipotong pada sekitar 80 karakter, jadi klausa bisa
+            // muncul hanya sebagian ("LIMIT 10 OFFS"). Buang ekor kutipan yang
+            // cocok dengan awal klausa.
+            if let Some(baru) = buang_ekor_kutipan(&hasil, bersih) {
+                hasil = baru;
             }
         }
         if hasil == teks {
@@ -71,6 +87,36 @@ impl DbError {
             DbError::Msg(hasil)
         }
     }
+}
+
+/// Buang ekor kutipan server ("near '...LIMIT 10 OFFS") yang cocok dengan awal
+/// klausa yang ditempelkan aplikasi.
+fn buang_ekor_kutipan(teks: &str, klausa: &str) -> Option<String> {
+    let mulai = teks.rfind("near '")? + "near '".len();
+    let sisa = &teks[mulai..];
+    let akhir = sisa.find('\'')?;
+    let kutipan = &sisa[..akhir];
+    // Cari awalan klausa terpanjang (paling sedikit 6 karakter) yang menjadi ekor
+    // kutipan itu.
+    let klausa_chars: Vec<char> = klausa.chars().collect();
+    let kutipan_chars: Vec<char> = kutipan.chars().collect();
+    let maks = klausa_chars.len().min(kutipan_chars.len());
+    for panjang in (6..=maks).rev() {
+        let awal = &klausa_chars[..panjang];
+        if kutipan_chars.ends_with(awal) {
+            let potong = kutipan_chars.len() - panjang;
+            let ekor: String = kutipan_chars[potong..].iter().collect();
+            let mut hasil = String::with_capacity(teks.len());
+            hasil.push_str(&teks[..mulai]);
+            hasil.push_str(&kutipan_chars[..potong].iter().collect::<String>());
+            hasil.push_str(APP_CLAUSE_MARK);
+            hasil.push_str(&sisa[akhir..]);
+            debug_assert!(hasil.contains(APP_CLAUSE_MARK));
+            debug_assert!(!ekor.is_empty());
+            return Some(hasil);
+        }
+    }
+    None
 }
 
 fn describe_sqlx(e: &sqlx::Error) -> String {
