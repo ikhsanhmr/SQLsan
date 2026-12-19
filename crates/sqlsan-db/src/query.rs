@@ -33,10 +33,17 @@ pub struct QueryOptions {
 /// desktop. Di atas batas, permintaan ditolak dengan pesan yang menyebut
 /// perkiraan memorinya, bukan dibiarkan berjalan lalu dibunuh kernel tanpa
 /// penjelasan.
-pub const MAX_SAFE_ROWS: u32 = 200_000;
+pub const MAX_SAFE_ROWS: u32 = 110_000;
 
-/// Perkiraan memori per baris, dari pengukuran 100.000 x 20 kolom teks (163 MB).
-pub const BYTES_PER_ROW_ESTIMATE: u64 = 1_600;
+/// Perkiraan memori per baris, dari pengukuran 200.000 baris x 10 kolom teks:
+/// RSS puncak 534.272 KB, jadi ~2,7 KB per baris.
+///
+/// Angka lama 1.600 byte berasal dari pengukuran 100.000 x 20 kolom teks (163 MB)
+/// yang ternyata tidak mewakili hasil dengan kolom teks panjang: 200.000 baris
+/// yang sama-sama "aman" menurut angka lama memakai 534 MB, 1,7 kali lipat
+/// perkiraannya. Konstanta ini sekarang memakai angka pesimistis, dan batas baris
+/// diturunkan supaya janji "satu hasil sekitar 287 MB" tetap benar.
+pub const BYTES_PER_ROW_ESTIMATE: u64 = 2_735;
 
 /// Perkiraan memori satu hasil dalam MB, dibulatkan ke atas.
 pub fn estimated_result_mb(rows: u32) -> u64 {
@@ -526,7 +533,7 @@ mod tests {
         // perkiraan memori, serta batas aman.
         let msg = row_limit_refusal(2_000_000);
         assert!(msg.contains("2000000 rows"), "pesan: {msg}");
-        assert!(msg.contains("safe limit of 200000"), "pesan: {msg}");
+        assert!(msg.contains("safe limit of 110000"), "pesan: {msg}");
         assert!(
             msg.contains("MB"),
             "pesan harus menyebut perkiraan memori: {msg}"
@@ -535,17 +542,23 @@ mod tests {
             msg.contains("LIMIT"),
             "pesan harus menyebut jalan keluar: {msg}"
         );
-        // Angka di pesan harus sama dengan konstanta: 1,6 KB per baris, dan
-        // 2.000.000 baris = 3052 MB. Kalau pengguna mengalikan sendiri dan
-        // hasilnya beda, seluruh pesan kehilangan kepercayaan.
-        assert!(msg.contains("1.6 KB per row"), "pesan: {msg}");
-        assert!(msg.contains("3052 MB"), "pesan: {msg}");
+        // Angka di pesan harus sama dengan konstanta: 2,7 KB per baris (534.272 KB
+        // untuk 200.000 baris, hasil ukur), dan 2.000.000 baris = 5217 MB. Kalau
+        // pengguna mengalikan sendiri dan hasilnya beda, seluruh pesan kehilangan
+        // kepercayaan.
+        assert!(msg.contains("2.7 KB per row"), "pesan: {msg}");
+        assert!(msg.contains("5217 MB"), "pesan: {msg}");
         assert!(msg.contains("Export"), "pesan harus menyebut Export: {msg}");
 
-        // Perkiraan memori memakai angka pengukuran (1,6 KB per baris).
-        assert_eq!(estimated_result_mb(100_000), 153);
-        assert_eq!(estimated_result_mb(MAX_SAFE_ROWS), 306);
-        assert_eq!(MAX_SAFE_ROWS, 200_000);
+        // Perkiraan memori memakai angka pengukuran yang pesimistis.
+        assert_eq!(BYTES_PER_ROW_ESTIMATE, 2_735);
+        assert_eq!(estimated_result_mb(100_000), 261);
+        assert_eq!(estimated_result_mb(MAX_SAFE_ROWS), 287);
+        assert_eq!(MAX_SAFE_ROWS, 110_000);
+        // P2-7: 200.000 baris, yang dulu dianggap "sekitar 306 MB", ternyata
+        // 534 MB. Angka itu sekarang di atas batas aman, bukan di dalamnya.
+        assert_eq!(estimated_result_mb(200_000), 522);
+        assert!(estimated_result_mb(200_000) > estimated_result_mb(MAX_SAFE_ROWS));
     }
 
     #[test]
