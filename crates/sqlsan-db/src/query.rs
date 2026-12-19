@@ -333,7 +333,13 @@ pub async fn collect_warnings(
     use sqlx::Row;
     let rows = match sqlx::query("SHOW WARNINGS").fetch_all(&mut *conn).await {
         Ok(r) => r,
-        Err(_) => return Vec::new(),
+        Err(e) => {
+            // Tidak menggagalkan kueri, tetapi jangan hilang tanpa jejak: tanpa
+            // baris ini, peringatan yang gagal dibaca tampak seperti "tidak ada
+            // peringatan".
+            eprintln!("sqlsan: SHOW WARNINGS failed: {e}");
+            return Vec::new();
+        }
     };
     rows.iter()
         .map(|r| crate::value::ServerWarning {
@@ -346,6 +352,10 @@ pub async fn collect_warnings(
 }
 
 /// Baca hasil satu statement dari koneksi yang diberikan.
+/// Jaring pengaman: berapa baris sisa yang masih dibaca setelah batas baris
+/// tercapai, supaya koneksi bersih untuk SHOW WARNINGS tanpa membaca hasil raksasa.
+const DRAIN_MAX_ROWS: u32 = 20_000;
+
 pub async fn fetch_rows(
     conn: &mut sqlx::MySqlConnection,
     sql: &str,
@@ -356,8 +366,20 @@ pub async fn fetch_rows(
         sql: sql.to_string(),
         ..Default::default()
     };
+    let mut tuntas = true;
     {
         let mut stream = sqlx::raw_sql(sqlx::AssertSqlSafe(sql)).fetch_many(&mut *conn);
+        // Baris yang melewati batas tidak disimpan, tetapi stream TETAP dibaca
+        // sampai habis. Dulu loop ini langsung `break`, sehingga sisa hasil
+        // tertinggal di koneksi: SHOW WARNINGS sesudahnya gagal ("commands out of
+        // sync"), peringatan hilang tanpa jejak, dan pernyataan berikutnya di
+        // skrip yang sama bisa galat. Mahal? Tidak untuk kasus normal: SQL yang
+        // dikirim sudah dibatasi (LIMIT max_rows+1, atau LIMIT/OFFSET halaman),
+        // jadi sisanya paling banyak satu baris. DRAIN_MAX_ROWS hanya jaring
+        // pengaman untuk kueri tak terbatas, supaya batas baris tetap benar-benar
+        // menghentikan streaming.
+        let mut penuh = false;
+        let mut terbuang = 0u32;
         while let Some(item) = stream.try_next().await? {
             match item {
                 Either::Left(res) => {
@@ -376,12 +398,28 @@ pub async fn fetch_rows(
                     // tidak boleh dilaporkan terpotong. max_rows = 0 berarti tanpa batas.
                     if max_rows > 0 && rs.rows.len() as u32 >= max_rows {
                         rs.truncated = true;
-                        break;
+                        penuh = true;
                     }
-                    rs.rows.push(decode_row(&row));
+                    if penuh {
+                        terbuang += 1;
+                        if terbuang > DRAIN_MAX_ROWS {
+                            // Terlalu banyak: berhenti, dan jangan mengarang
+                            // peringatan dari koneksi yang belum tuntas.
+                            tuntas = false;
+                            break;
+                        }
+                    } else {
+                        rs.rows.push(decode_row(&row));
+                    }
                 }
             }
         }
+    }
+    // Peringatan dibaca SEKARANG: sebelum pernyataan lain apa pun di koneksi ini.
+    // Pernyataan berikutnya (termasuk prepare untuk metadata kolom di bawah)
+    // akan mengganti isi SHOW WARNINGS.
+    if tuntas {
+        rs.warnings = collect_warnings(conn).await;
     }
     // Hasil tanpa baris tetap harus punya kolom: kepala grid, ekspor CSV, dan
     // dialog Add row memakai metadata itu. Tanpa baris, metadata diambil dari
@@ -439,9 +477,11 @@ pub async fn run(
     let _slot = session.hold_query_slot(&opts.key, id);
     let result = fetch_rows(&mut conn, &paged_sql, opts.max_rows).await;
     let mut rs = result?;
-    // Peringatan dibaca dari koneksi yang sama, segera setelah pernyataannya:
-    // GROUP_CONCAT yang dipotong di group_concat_max_len hanya terlihat di sini.
-    rs.warnings = collect_warnings(&mut conn).await;
+    // Peringatan sudah dibaca di dalam fetch_rows, tepat setelah stream habis dan
+    // sebelum pernyataan lain di koneksi ini. Membacanya lagi di sini akan
+    // mengembalikan daftar kosong, karena SHOW WARNINGS hanya berlaku untuk
+    // pernyataan terakhir.
+
     // P1-1: hasil melaporkan apakah paging BENAR-BENAR bisa dipakai untuk kueri
     // ini, diisi dari fungsi yang sama yang memutuskan menempelkan LIMIT/OFFSET.
     // UI hanya membaca medan ini; aturannya tidak dihitung ulang di sana.
@@ -478,7 +518,17 @@ pub async fn run_all(
             result = Err(e);
             break;
         }
-        let sql = build_paged_sql(&stmt, 0, 0).sql;
+        let mut sql = build_paged_sql(&stmt, 0, 0).sql;
+        // Sama seperti run(): kalau ada batas baris, minta batas itu ke server.
+        // Tanpa ini, hasil yang dipotong meninggalkan sisa baris yang harus
+        // dibuang hanya untuk membuat koneksi bisa dipakai pernyataan berikutnya.
+        if opts.max_rows > 0 && can_paginate(&stmt) {
+            if let Ok(dibatasi) =
+                append_clause(&sql, &format!(" LIMIT {}", opts.max_rows.saturating_add(1)))
+            {
+                sql = dibatasi;
+            }
+        }
         match fetch_rows(&mut conn, &sql, opts.max_rows).await {
             Ok(mut rs) => {
                 rs.sql = stmt.clone();

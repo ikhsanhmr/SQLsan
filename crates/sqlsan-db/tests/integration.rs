@@ -1589,6 +1589,49 @@ async fn max_rows_menghentikan_stream() {
     );
 }
 
+/// P1-2: batas baris tidak boleh meninggalkan koneksi dalam keadaan kotor.
+///
+/// Dulu fetch_rows berhenti (`break`) begitu batas baris tercapai, sehingga sisa
+/// hasil tertinggal di koneksi: SHOW WARNINGS sesudahnya gagal, dan pernyataan
+/// berikutnya di skrip yang sama menerima galat "commands out of sync". Sekarang
+/// sisa hasil dibuang sampai habis, jadi pernyataan berikutnya tetap jalan.
+#[tokio::test]
+async fn setelah_batas_baris_koneksi_tetap_bisa_dipakai() {
+    let Some(c) = setup("SQLSAN_TEST_MYSQL", "drain").await else {
+        return;
+    };
+    let opts = query::QueryOptions {
+        key: String::new(),
+        page: 0,
+        page_size: 0,
+        max_rows: 2,
+    };
+    let hasil = query::run_all(
+        &c.s,
+        &format!(
+            "SELECT id FROM `{}`.`barang` ORDER BY id;\nSELECT 1 AS satu",
+            c.db
+        ),
+        &opts,
+        true,
+    )
+    .await
+    .expect("skrip dua pernyataan gagal");
+    assert_eq!(
+        hasil.len(),
+        2,
+        "dua pernyataan harus menghasilkan dua hasil"
+    );
+    assert_eq!(hasil[0].rows.len(), 2, "batas baris harus dipatuhi");
+    assert!(hasil[0].truncated, "hasil pertama harus ditandai terpotong");
+    assert_eq!(
+        hasil[1].rows.len(),
+        1,
+        "pernyataan sesudah hasil terpotong harus tetap berjalan"
+    );
+    c.s.close().await;
+}
+
 #[tokio::test]
 async fn impor_csv_multibaris_dan_kutip() {
     let Some(c) = setup("SQLSAN_TEST_MYSQL", "csvml").await else {
@@ -2631,10 +2674,30 @@ async fn peringatan_group_concat(env: &str, tag: &str) {
         max_rows: 1000,
     };
     // Batas sesi dikecilkan supaya pemotongan pasti terjadi tanpa data besar.
-    ctx.s
-        .exec_admin("SET SESSION group_concat_max_len = 64")
+    // PENTING: SET SESSION hanya berlaku pada koneksi tempat ia dijalankan.
+    // Dulu baris ini memakai exec_admin(), yang mengambil koneksi dari pool admin
+    // yang berbeda dari pool kerja, sehingga GROUP_CONCAT di bawah tetap berjalan
+    // dengan group_concat_max_len bawaan (1024), tidak terpotong, dan tidak
+    // memunculkan peringatan sama sekali. Karena itu SET dan SELECT dijalankan
+    // dalam satu skrip lewat run_all(), yang memakai SATU koneksi untuk seluruh
+    // skrip.
+    // 8 byte, bukan 64: fixture hanya berisi tiga nama pendek
+    // ("meja lipat,kursi,kabel usb" = 26 byte), jadi batas 64 tidak akan memotong
+    // apa pun dan tidak akan memunculkan peringatan.
+    let skrip = format!(
+        "SET SESSION group_concat_max_len = 8;\n\
+         SELECT GROUP_CONCAT(nama ORDER BY id SEPARATOR ',') AS daftar FROM `{}`.`barang`",
+        ctx.db
+    );
+    let hasil = query::run_all(&ctx.s, &skrip, &opts, true)
         .await
-        .unwrap();
+        .expect("skrip GROUP_CONCAT gagal");
+    assert_eq!(
+        hasil.len(),
+        2,
+        "skrip harus menghasilkan dua ResultSet (SET lalu SELECT), dapat {}",
+        hasil.len()
+    );
 
     let rs = query::run(
         &ctx.s,
@@ -2660,6 +2723,19 @@ async fn peringatan_group_concat(env: &str, tag: &str) {
 
     .expect("kueri GROUP_CONCAT gagal");
 
+    // Bukti bahwa SET benar-benar berlaku di koneksi itu: hasilnya memang terpotong.
+    let daftar = cell_of(&hasil[1], 0, "daftar").to_display();
+    assert!(
+        !daftar.is_empty() && daftar.len() <= 8,
+        "GROUP_CONCAT harus terpotong oleh group_concat_max_len = 8, dapat {} byte: {daftar:?}",
+        daftar.len()
+    );
+    assert!(
+        daftar != "meja lipat,kursi,kabel usb",
+        "GROUP_CONCAT tidak boleh utuh: {daftar:?}"
+    );
+
+    let rs = &hasil[1];
     let ada_pemotongan = rs
         .warnings
         .iter()
@@ -2668,6 +2744,12 @@ async fn peringatan_group_concat(env: &str, tag: &str) {
         ada_pemotongan,
         "GROUP_CONCAT yang dipotong harus memunculkan peringatan, dapat: {:?}",
         rs.warnings
+    );
+    // Peringatan itu milik pernyataan SELECT, bukan pernyataan SET sebelumnya.
+    assert!(
+        hasil[0].warnings.is_empty(),
+        "pernyataan SET tidak boleh membawa peringatan, dapat: {:?}",
+        hasil[0].warnings
     );
 
     // Kueri berikutnya bersih: peringatan lama tidak boleh ikut.
