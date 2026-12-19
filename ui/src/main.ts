@@ -49,6 +49,8 @@ import { largeExportMessage, nullBoxState, planColumns, shouldWarnLargeExport, t
 import { planStartup } from "./startup";
 import { truncationInfo } from "./truncation";
 import { charsetWarning } from "./server-charset";
+
+import { warningLines, warningSummary } from "./warnings";
 import { applyReadOnlyCombo, editAllowedFromCombo } from "./readonly-combo";
 import { applyDatabaseSelection } from "./db-combo";
 
@@ -558,6 +560,36 @@ limitRowsToggle.onchange = async () => {
 // tombol untuk menjelajah sisanya lewat paging.
 const truncationNote = el("span", { class: "truncation-chip truncation-note" });
 truncationNote.style.display = "none";
+
+// Chip peringatan server: satu chip per hasil, diklik untuk melihat kode dan
+// teks setiap peringatan. Tanpa ini GROUP_CONCAT yang dipotong tidak terlihat.
+const warningChip = el("button", { type: "button", class: "truncation-chip warn-chip" });
+warningChip.style.display = "none";
+let warningList: string[] = [];
+warningChip.onclick = () => {
+  if (!warningList.length) return;
+  modal({
+    title: warningSummary(warningList.map((message, i) => ({ level: "", code: i, message }))),
+    body: el("div", {}, [
+      el("p", { class: "hint", text: "The server returned these warnings for the last statement." }),
+      ...warningList.map((line) => el("p", { class: "err-detail", text: line })),
+    ]),
+    wide: true,
+  });
+};
+
+function showWarnings(rs: { warnings?: { level: string; code: number; message: string }[] }) {
+  warningList = warningLines(rs.warnings);
+  const summary = warningSummary(rs.warnings);
+  warningChip.textContent = summary;
+  warningChip.title = warningList.join("\n");
+  warningChip.style.display = summary ? "" : "none";
+}
+
+function hideWarnings() {
+  warningList = [];
+  warningChip.style.display = "none";
+}
 // Kalimat penuh untuk bilah lebar, label pendek saat bilah sempit (kalimat penuh
 // tetap di tooltip). Satu elemen saja: tampil/tidaknya diputuskan di sini, bukan CSS.
 let truncationMessage = "";
@@ -573,9 +605,9 @@ function layoutTruncationBadge() {
   const statusBar = grid.root.querySelector(".grid-status");
   const low = window.innerHeight <= 560;
   if (low && statusBar) {
-    if (truncationNote.parentElement !== statusBar) statusBar.append(truncationNote, pageResultsButton);
+    if (truncationNote.parentElement !== statusBar) statusBar.append(truncationNote, pageResultsButton, warningChip);
   } else if (truncationNote.parentElement !== rtNoteGroup) {
-    rtNoteGroup.append(truncationNote, pageResultsButton);
+    rtNoteGroup.append(truncationNote, pageResultsButton, warningChip);
   }
 }
 
@@ -611,6 +643,7 @@ function showTruncation(rs: { truncated: boolean; rows: unknown[]; pageable?: bo
 
 /// N18a: pemberitahuan dan tombolnya harus hilang begitu hasilnya bukan milik grid.
 function hideTruncation() {
+  hideWarnings();
   truncationMessage = "";
   truncationNote.style.display = "none";
   pageResultsButton.style.display = "none";
@@ -1362,6 +1395,7 @@ async function runSql(sql: string, db?: string, table?: string) {
     }
     setStatus(`Query finished in ${(total / 1000).toFixed(2)} s.`);
     showTruncation(rs);
+    showWarnings(rs);
     // Panel hasil baru saja mendapat kepala kolom, bilah filter, dan chip
     // peringatan; tinggi tetapnya berubah, jadi anggaran panel dihitung ulang
     // supaya tiga baris data benar-benar muat.
@@ -1460,6 +1494,7 @@ async function runCurrent(resetPage: boolean, page?: number) {
       grid.setResult(rs);
       syncRowButtons();
       showTruncation(rs);
+    showWarnings(rs);
       firstRow.value = String(page);
       const size = grid.getPageSize();
       grid.setQueryLimit(rs.pageable !== true);

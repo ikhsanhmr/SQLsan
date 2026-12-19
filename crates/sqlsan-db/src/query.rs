@@ -311,6 +311,30 @@ fn bytes_or_text(row: &MySqlRow, i: usize) -> Cell {
     }
 }
 
+/// Baca peringatan server untuk pernyataan yang baru dijalankan.
+///
+/// sqlx tidak meneruskan hitungan peringatan dari paket OK/EOF ke API-nya, jadi
+/// satu-satunya jalan adalah `SHOW WARNINGS` di koneksi yang SAMA dan segera
+/// sesudah pernyataannya. Kegagalan membaca peringatan tidak boleh menggagalkan
+/// hasil kueri: hasilnya tetap dikembalikan, hanya tanpa daftar peringatan.
+pub async fn collect_warnings(
+    conn: &mut sqlx::MySqlConnection,
+) -> Vec<crate::value::ServerWarning> {
+    use sqlx::Row;
+    let rows = match sqlx::query("SHOW WARNINGS").fetch_all(&mut *conn).await {
+        Ok(r) => r,
+        Err(_) => return Vec::new(),
+    };
+    rows.iter()
+        .map(|r| crate::value::ServerWarning {
+            level: r.try_get::<String, _>("Level").unwrap_or_default(),
+            code: r.try_get::<u32, _>("Code").unwrap_or(0),
+            message: r.try_get::<String, _>("Message").unwrap_or_default(),
+        })
+        .filter(|w| !w.message.is_empty() || w.code != 0)
+        .collect()
+}
+
 /// Baca hasil satu statement dari koneksi yang diberikan.
 pub async fn fetch_rows(
     conn: &mut sqlx::MySqlConnection,
@@ -405,6 +429,9 @@ pub async fn run(
     let _slot = session.hold_query_slot(&opts.key, id);
     let result = fetch_rows(&mut conn, &paged_sql, opts.max_rows).await;
     let mut rs = result?;
+    // Peringatan dibaca dari koneksi yang sama, segera setelah pernyataannya:
+    // GROUP_CONCAT yang dipotong di group_concat_max_len hanya terlihat di sini.
+    rs.warnings = collect_warnings(&mut conn).await;
     // P1-1: hasil melaporkan apakah paging BENAR-BENAR bisa dipakai untuk kueri
     // ini, diisi dari fungsi yang sama yang memutuskan menempelkan LIMIT/OFFSET.
     // UI hanya membaca medan ini; aturannya tidak dihitung ulang di sana.

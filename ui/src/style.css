@@ -424,6 +424,11 @@ body {
 .grid-norows strong { color: var(--text); font-size: var(--fs-130); }
 /* N18: pemberitahuan hasil yang dipotong batas baris, di bilah hasil.
    Harus terbaca sebagai peringatan, bukan teks biasa: latar + garis peringatan. */
+/* Chip peringatan server: bisa diklik untuk melihat kode dan teks tiap
+   peringatan. Bentuknya sama dengan chip pemotongan supaya satu bahasa visual. */
+.warn-chip { cursor: pointer; font: inherit; }
+.warn-chip:hover { filter: brightness(0.97); }
+
 .truncation-chip {
   display: inline-flex; align-items: center; height: 22px; padding: 0 8px; border-radius: 7px;
   border: 1px solid var(--warn-border); background: var(--warn-bg); color: var(--warn-text);
