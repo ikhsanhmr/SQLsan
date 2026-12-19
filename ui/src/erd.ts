@@ -74,44 +74,105 @@ export function erdNodeHeight(columnCount: number): number {
  * lebih dulu supaya pusat hubungan tidak tersebar ke ujung diagram; urutan
  * sisanya menurut nama, jadi hasilnya sama setiap kali dibuka.
  */
+/// Susun tabel berlapis mengikuti arah relasi: tabel yang dirujuk berdiri di
+/// kolom kiri, tabel yang merujuknya di kolom kanan.
+///
+/// Pengurutan lama (grid menurut jumlah relasi) menaruh induk dan anak bercampur,
+/// sehingga garis relasi harus menyeberang jauh dan mata sulit mengikuti arah
+/// ketergantungan. Siklus (A menunjuk B, B menunjuk A) tidak mungkin disusun
+/// sempurna; levelnya dibatasi supaya tidak naik tanpa henti.
+export function susunLapis(tables: ErdTableIn[], fks: ErdFkIn[]): string[][] {
+  const dikenal = new Set(tables.map((t) => t.name));
+  const induk = new Map<string, string[]>();
+  for (const t of tables) induk.set(t.name, []);
+  for (const fk of fks) {
+    if (!dikenal.has(fk.table) || !dikenal.has(fk.ref_table)) continue;
+    if (fk.table === fk.ref_table) continue;
+    induk.get(fk.table)!.push(fk.ref_table);
+  }
+
+  const level = new Map<string, number>();
+  for (const t of tables) level.set(t.name, 0);
+  // Iterasi sampai stabil, dibatasi jumlah tabel: itu batas atas panjang rantai.
+  for (let putaran = 0; putaran < tables.length; putaran += 1) {
+    let berubah = false;
+    for (const t of tables) {
+      const p = induk.get(t.name)!;
+      if (p.length === 0) continue;
+      const l = Math.max(...p.map((x) => (level.get(x) ?? 0) + 1));
+      const dibatasi = Math.min(l, tables.length - 1);
+      if (level.get(t.name) !== dibatasi) {
+        level.set(t.name, dibatasi);
+        berubah = true;
+      }
+    }
+    if (!berubah) break;
+  }
+
+  // Rapatkan nomor level supaya tidak ada kolom kosong (bisa terjadi kalau ada
+  // siklus atau rantai yang terputus).
+  const dipakai = [...new Set(level.values())].sort((a, b) => a - b);
+  const peta = new Map(dipakai.map((v, i) => [v, i]));
+
+  const lapis: string[][] = [];
+  for (const t of tables) {
+    const l = peta.get(level.get(t.name) ?? 0) ?? 0;
+    (lapis[l] ??= []).push(t.name);
+  }
+  for (const isi of lapis) isi.sort((a, b) => a.localeCompare(b));
+  // Satu lintasan barycenter: urutkan tiap lapis menurut rata-rata posisi
+  // induknya di lapis sebelumnya, supaya garis relasi sesedikit mungkin menyilang.
+  for (let l = 1; l < lapis.length; l += 1) {
+    const posisiInduk = new Map<string, number>();
+    lapis[l - 1].forEach((nama, i) => posisiInduk.set(nama, i));
+    const skor = new Map<string, number>();
+    for (const nama of lapis[l]) {
+      const p = induk.get(nama) ?? [];
+      const nilai = p
+        .map((x) => posisiInduk.get(x))
+        .filter((v): v is number => v !== undefined);
+      skor.set(nama, nilai.length ? nilai.reduce((a, b) => a + b, 0) / nilai.length : Number.MAX_SAFE_INTEGER);
+    }
+    lapis[l].sort((a, b) => (skor.get(a)! - skor.get(b)!) || a.localeCompare(b));
+  }
+  return lapis;
+}
+
 export function layoutErd(
   tables: ErdTableIn[],
   fks: ErdFkIn[],
-  options: { columns?: number } = {},
+  _options: { columns?: number } = {},
 ): { nodes: ErdNode[]; edges: ErdEdge[]; external: ErdEdge[] } {
-  const known = new Set(tables.map((t) => t.name));
-  const degree = new Map<string, number>();
-  for (const t of tables) degree.set(t.name, 0);
-  for (const fk of fks) {
-    if (degree.has(fk.table)) degree.set(fk.table, (degree.get(fk.table) ?? 0) + 1);
-    if (degree.has(fk.ref_table)) degree.set(fk.ref_table, (degree.get(fk.ref_table) ?? 0) + 1);
-  }
-  const ordered = [...tables].sort((a, b) => {
-    const d = (degree.get(b.name) ?? 0) - (degree.get(a.name) ?? 0);
-    return d !== 0 ? d : a.name.localeCompare(b.name);
-  });
-
-  const cols = Math.max(1, options.columns ?? Math.ceil(Math.sqrt(Math.max(1, ordered.length))));
+  const lapis = susunLapis(tables, fks);
+  const perNama = new Map(tables.map((t) => [t.name, t]));
   const nodes: ErdNode[] = [];
   // Ruang di atas baris pertama dipakai jalur belok relasi dan pita labelnya.
-  let y = ERD_MARGIN + ERD_LANE_TOP + fks.length * ERD_LANE_GAP * 2;
-  for (let start = 0; start < ordered.length; start += cols) {
-    const row = ordered.slice(start, start + cols);
-    const rowHeight = Math.max(...row.map((t) => erdNodeHeight(t.columns.length)));
-    row.forEach((t, i) => {
+  const atas = ERD_MARGIN + ERD_LANE_TOP + fks.length * ERD_LANE_GAP * 2;
+  const tinggiLapis = lapis.map((isi) =>
+    isi.reduce((n, nama) => n + erdNodeHeight(perNama.get(nama)!.columns.length) + ERD_GAP_Y, 0),
+  );
+  const tertinggi = Math.max(0, ...tinggiLapis);
+  lapis.forEach((isi, l) => {
+    // Tiap kolom dimulai dari ketinggian yang membuat kolom-kolom terlihat
+    // seimbang, bukan menumpuk di atas.
+    let y = atas + (tertinggi - tinggiLapis[l]) / 2;
+    for (const nama of isi) {
+      const t = perNama.get(nama)!;
+      const tinggi = erdNodeHeight(t.columns.length);
       nodes.push({
         name: t.name,
-        x: ERD_MARGIN + i * (ERD_NODE_WIDTH + ERD_GAP_X),
+        x: ERD_MARGIN + l * (ERD_NODE_WIDTH + ERD_GAP_X),
         y,
         columns: t.columns.slice(0, ERD_MAX_COLUMNS),
         hidden: Math.max(0, t.columns.length - ERD_MAX_COLUMNS),
         hiddenNames: t.columns.slice(ERD_MAX_COLUMNS),
-        height: erdNodeHeight(t.columns.length),
+        height: tinggi,
       });
-    });
-    y += rowHeight + ERD_GAP_Y;
-  }
+      y += tinggi + ERD_GAP_Y;
+    }
+  });
 
+  const known = new Set(tables.map((t) => t.name));
   const edges: ErdEdge[] = [];
   const external: ErdEdge[] = [];
   for (const fk of fks) {
