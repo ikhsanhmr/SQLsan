@@ -1576,7 +1576,10 @@ pub fn run(startup: Option<cli::StartupArgs>) {
             // dibersihkan saat start: plugin menulis installer ke sana,
             // menjalankannya, lalu proses berakhir sebelum folder itu dihapus.
             let app_name = _app.package_info().name.clone();
-            let removed = temp_cleanup::cleanup(&std::env::temp_dir(), &app_name);
+            let removed = temp_cleanup::cleanup(
+                &std::env::temp_dir(),
+                &[app_name.as_str(), temp_cleanup::APP_NAME],
+            );
             if !removed.is_empty() {
                 eprintln!(
                     "sqlsan: removed {} leftover updater folder(s) from the temp directory",
