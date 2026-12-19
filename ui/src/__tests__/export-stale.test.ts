@@ -41,6 +41,38 @@ describe("hasil basi", () => {
     expect(grid.currentSql()).toBe("");
   });
 
+  it("baris tetap tampil tetapi ditandai basi saat koneksi putus", () => {
+    // Kontrak berubah pada 19 Des: untuk KONEKSI PUTUS baris lama dipertahankan
+    // supaya konteks tidak hilang, dan panel menyatakan sendiri bahwa isinya
+    // dari kueri sebelumnya. Yang diukur di sini: baris masih ada, penanda
+    // tampil, dan penanda hilang hanya setelah hasil baru datang.
+    const grid = new ResultGrid({ onPage: () => {}, getEditable: () => false, keyColumns: async () => [] });
+    document.body.append(grid.root);
+    const rs = {
+      columns: [{ name: "id", type_name: "INT", nullable: false, table: "", org_table: "" }],
+      rows: [[{ t: "int", v: 1 }]],
+      rows_affected: 0,
+      last_insert_id: 0,
+      elapsed_ms: 1,
+      truncated: false,
+      sql: "SELECT 1",
+      database: "db",
+    } as unknown as ResultSet;
+    grid.setResult(rs);
+    grid.markRowsStale("Connection lost.");
+    // Dicari di dalam root grid ini: tes lain di berkas ini juga menempelkan grid
+    // ke document.body, jadi query global bisa mengambil penanda milik grid lain.
+    expect(grid.root.querySelectorAll(".grid-body .grid-row").length).toBeGreaterThan(0);
+    expect(grid.root.classList.contains("stale")).toBe(true);
+    const bar = grid.root.querySelector(".grid-stale") as HTMLElement;
+    expect(bar.style.display).toBe("flex");
+    expect(bar.textContent).toContain("previous query");
+    // Hasil baru menghapus penanda.
+    grid.setResult(rs);
+    expect(grid.root.classList.contains("stale")).toBe(false);
+    expect(bar.style.display).toBe("none");
+  });
+
   it("main.ts membuang hasil lama pada kedua jalur galat", () => {
     // markStale() dan showNotice() sama-sama mengosongkan hasil: keduanya
     // menghapus baris lama supaya tidak tampak seperti hasil kueri yang gagal.

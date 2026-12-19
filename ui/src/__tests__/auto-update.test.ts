@@ -10,6 +10,7 @@ vi.mock("@tauri-apps/plugin-updater", () => ({
 
 import {
   AUTO_UPDATE_INTERVAL_MS,
+  AUTO_UPDATE_RETRY_MS,
   AUTO_UPDATE_STARTUP_DELAY_MS,
   autoUpdateEnabled,
   createAutoUpdater,
@@ -204,6 +205,63 @@ describe("unduhan pembaruan otomatis", () => {
     const outcome = await updater.install();
     expect(outcome.ok).toBe(true);
     expect(cache.install).toHaveBeenCalledTimes(1);
+  });
+
+  it("membuang paket tersimpan yang gagal dipasang, lalu mengunduh ulang dari server", async () => {
+    const cache = {
+      fetch: vi.fn(async () => ({ version: "0.1.9", bytes: 2048 })),
+      cached: vi.fn(async () => null),
+      install: vi.fn(async () => {
+        throw new Error("the saved update is no longer offered");
+      }),
+      discard: vi.fn(async () => {}),
+    };
+    const logged: string[] = [];
+    const updater = createAutoUpdater({
+      isBusy: async () => false,
+      onState: () => {},
+      logFailure: (m) => logged.push(m),
+      cache,
+    });
+    active = updater;
+    await updater.download();
+    const outcome = await updater.install();
+    expect(outcome).toMatchObject({ ok: false, reason: "failed" });
+    // Paket yang gagal dipasang dibuang; tanpa ini percobaan berikutnya membaca
+    // berkas yang sama dan gagal di titik yang sama.
+    expect(cache.discard).toHaveBeenCalledTimes(1);
+    expect(logged.join(" ")).toContain("no longer offered");
+
+    // Percobaan berikutnya bertanya lagi ke backend, yang memeriksa server:
+    // paket lama sudah dibuang, jadi yang datang paket baru.
+    cache.fetch.mockResolvedValueOnce({ version: "0.1.10", bytes: 4096 });
+    const snap = await updater.download();
+    expect(cache.fetch).toHaveBeenCalledTimes(2);
+    expect(snap).toMatchObject({ phase: "ready", version: "0.1.10" });
+  });
+
+  it("mencoba lagi 15 menit setelah unduhan gagal, bukan menunggu siklus 6 jam", async () => {
+    const gagal = fakeUpdate();
+    gagal.download.mockRejectedValue(new Error("network is down"));
+    const berhasil = fakeUpdate("0.1.4");
+    checkMock.mockResolvedValueOnce(gagal as never).mockResolvedValueOnce(berhasil as never);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { updater } = makeUpdater();
+
+    updater.start();
+    await vi.advanceTimersByTimeAsync(AUTO_UPDATE_STARTUP_DELAY_MS);
+    expect(updater.snapshot().phase).toBe("failed");
+    expect(checkMock).toHaveBeenCalledTimes(1);
+
+    // Belum 15 menit: belum ada percobaan baru.
+    await vi.advanceTimersByTimeAsync(AUTO_UPDATE_RETRY_MS - 1000);
+    expect(checkMock).toHaveBeenCalledTimes(1);
+
+    // Lewat 15 menit: percobaan baru berjalan tanpa menunggu 6 jam.
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(checkMock).toHaveBeenCalledTimes(2);
+    expect(updater.snapshot()).toMatchObject({ phase: "ready", version: "0.1.4" });
+    warn.mockRestore();
   });
 
   it("menawarkan paket tersimpan saat start tanpa menunggu jaringan", async () => {

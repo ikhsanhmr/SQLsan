@@ -86,6 +86,9 @@ pub struct Session {
 impl Session {
     pub async fn connect(cfg: &ConnectionConfig, password: &str) -> DbResult<Session> {
         cfg.validate()?;
+        // Berkas SSL dan kunci SSH diperiksa di sini, bukan saat menyimpan:
+        // pengguna boleh menyiapkan koneksi sebelum berkasnya ada.
+        cfg.check_files()?;
         let (host, port, tunnel) = match &cfg.ssh {
             Some(ssh) => {
                 // start_ssh_tunnel menunggu port lokal dengan sleep; jalankan di
@@ -408,14 +411,24 @@ mod worker_tests {
     /// Tunnel SSH menunggu port dengan sleep; itu harus berjalan di thread blocking,
     /// bukan di worker tokio. Dengan worker_threads = 1, ticker hanya bisa berjalan
     /// kalau worker tidak tertahan.
+    ///
+    /// Sejak `ConnectionConfig::check_files` memeriksa keberadaan berkas kunci
+    /// saat menyambung, tes ini membuat berkas kunci sementara lebih dulu. Yang
+    /// diukur tetap sama: apakah tunnel menahan worker. Tanpa berkas itu tes
+    /// gagal cepat dengan "berkas tidak ada" dan tidak mengukur apa pun.
     #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
     async fn connect_ssh_tidak_menahan_worker() {
+        let key_path = std::env::temp_dir().join(format!("sqlsan-key-{}", std::process::id()));
+        std::fs::write(&key_path, b"not a real key").unwrap();
         let mut cfg = ConnectionConfig::new("tunnel", "127.0.0.1", 3306, "u");
         cfg.ssh = Some(SshConfig {
             host: "127.0.0.1".into(),
             port: 65022,
             user: "nobody".into(),
-            private_key_path: "/nonexistent/sqlsan_test_key".into(),
+            // Berkas kunci harus ada: connect() memeriksa keberadaannya lebih
+            // dulu, dan yang diuji di sini adalah tunnel yang lambat, bukan
+            // pesan "berkas tidak ada".
+            private_key_path: key_path.to_string_lossy().to_string(),
             remote_host: "127.0.0.1".into(),
             remote_port: 3306,
             local_port: 0,

@@ -236,6 +236,153 @@ impl ConnectionConfig {
         Ok(())
     }
 
+    /// Periksa berkas yang dirujuk konfigurasi, saat menyambung.
+    ///
+    /// Sengaja TIDAK dipanggil saat menyimpan: pengguna sering menyiapkan
+    /// koneksi sebelum berkas kuncinya ada. Pesannya menyebut path persis dan
+    /// apa yang salah, bukan meneruskan galat dari driver atau ssh.
+    pub fn check_files(&self) -> crate::DbResult<()> {
+        use crate::DbError;
+        if matches!(self.ssl_mode, SslMode::VerifyCa | SslMode::VerifyIdentity) {
+            let ca = self
+                .ssl_ca_path
+                .as_deref()
+                .map(|p| p.trim())
+                .filter(|p| !p.is_empty());
+            match ca {
+                None => {
+                    return Err(DbError::Msg(format!(
+                        "SSL mode \"{}\" needs a CA file. Choose one in the connection settings.",
+                        self.ssl_mode.label()
+                    )))
+                }
+                Some(path) => {
+                    let p = std::path::Path::new(path);
+                    if !p.exists() {
+                        return Err(DbError::Msg(format!(
+                            "SSL CA file not found: {path}. Check the path in the connection settings."
+                        )));
+                    }
+                    if p.is_dir() {
+                        return Err(DbError::Msg(format!(
+                            "SSL CA path is a folder, not a file: {path}. Choose the certificate file itself."
+                        )));
+                    }
+                }
+            }
+        }
+        if let Some(ssh) = &self.ssh {
+            let path = ssh.private_key_path.trim();
+            if !path.is_empty() {
+                let p = std::path::Path::new(path);
+                if !p.exists() {
+                    return Err(DbError::Msg(format!(
+                        "SSH private key file not found: {path}. Check the path in the connection settings."
+                    )));
+                }
+                if p.is_dir() {
+                    return Err(DbError::Msg(format!(
+                        "SSH private key path is a folder, not a file: {path}. Choose the key file itself."
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Pastikan setiap id unik dan tidak kosong. Id kembar membuat sunting dan
+    /// hapus mengenai koneksi yang salah, karena keduanya mencari lewat id.
+    pub fn dedupe_ids(list: &mut [ConnectionConfig], notes: &mut Vec<String>) {
+        let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+        for cfg in list.iter_mut() {
+            if cfg.id.trim().is_empty() {
+                cfg.id = format!("conn-recovered-{}", chrono::Utc::now().timestamp_millis());
+                notes.push(format!("{}: empty id replaced with {}", cfg.name, cfg.id));
+            }
+            if !seen.insert(cfg.id.clone()) {
+                let mut n = 2;
+                loop {
+                    let candidate = format!("{}-{}", cfg.id, n);
+                    if seen.insert(candidate.clone()) {
+                        notes.push(format!(
+                            "{}: duplicate id {} renamed to {}",
+                            cfg.name, cfg.id, candidate
+                        ));
+                        cfg.id = candidate;
+                        break;
+                    }
+                    n += 1;
+                }
+            }
+        }
+    }
+
+    /// Perbaiki nilai yang tidak masuk akal pada satu entri JSON sebelum entri
+    /// itu diurai, dan catat setiap perubahan. Dipakai saat memuat
+    /// connections.json: berkas yang disunting tangan atau rusak sebagian tidak
+    /// boleh membatalkan seluruh daftar koneksi.
+    pub fn fix_json_entry(entry: &mut serde_json::Value, notes: &mut Vec<String>) {
+        let Some(obj) = entry.as_object_mut() else {
+            notes.push("an entry that is not an object was skipped".to_string());
+            return;
+        };
+        let label = obj
+            .get("name")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("(unnamed)")
+            .to_string();
+        // Port: nilai di luar 1..=65535 dijepit ke 3306, bukan dibiarkan gagal
+        // di dalam driver dengan pesan yang tidak menyebut kolom.
+        let key = "port";
+        {
+            if let Some(v) = obj.get_mut(key) {
+                let fixed = match v.as_i64() {
+                    Some(n) if (1..=65535).contains(&n) => Some(n),
+                    Some(n) => {
+                        notes.push(format!(
+                            "{label}: {key} {n} is outside 1-65535, set to 3306"
+                        ));
+                        Some(3306)
+                    }
+                    None => match v.as_str().map(|s| s.trim().parse::<i64>()) {
+                        Some(Ok(n)) if (1..=65535).contains(&n) => Some(n),
+                        Some(_) => {
+                            notes.push(format!("{label}: {key} is not a valid port, set to 3306"));
+                            Some(3306)
+                        }
+                        None => None,
+                    },
+                };
+                if let Some(n) = fixed {
+                    *v = serde_json::Value::from(n);
+                }
+            }
+        }
+        // Batas waktu: 0 berarti "tanpa batas" di beberapa tempat, jadi dijepit.
+        if let Some(v) = obj.get_mut("connect_timeout_secs") {
+            let n = v.as_u64().unwrap_or(0);
+            if !(1..=3600).contains(&n) {
+                notes.push(format!(
+                    "{label}: connect_timeout_secs {n} is outside 1-3600, set to 10"
+                ));
+                *v = serde_json::Value::from(10u64);
+            }
+        }
+        // Id kosong atau kembar membuat sunting dan hapus mengenai koneksi yang
+        // salah, jadi id yang kosong diisi dan yang kembar diberi akhiran.
+        let id = obj
+            .get("id")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_string();
+        if id.trim().is_empty() {
+            let new_id = format!("conn-recovered-{}", chrono::Utc::now().timestamp_millis());
+            notes.push(format!("{label}: empty id replaced with {new_id}"));
+            obj.insert("id".to_string(), serde_json::Value::from(new_id));
+        }
+    }
+
     /// URL koneksi tanpa password, untuk log dan pesan galat.
     pub fn describe(&self) -> String {
         format!("{}@{}:{}", self.user, self.host, self.port)
@@ -390,6 +537,51 @@ mod tests {
                 "pesan harus menyebut kolom untuk {remote}: {msg}"
             );
         }
+    }
+
+    #[test]
+    fn berkas_ssl_dan_kunci_ssh_diperiksa_saat_menyambung() {
+        let dir = std::env::temp_dir().join(format!("sqlsan-files-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let ca = dir.join("ca.pem");
+        std::fs::write(&ca, b"x").unwrap();
+
+        // VerifyCa tanpa path: ditolak dengan pesan yang menyebut mode.
+        let mut cfg = ConnectionConfig::new("demo", "127.0.0.1", 3306, "demo");
+        cfg.ssl_mode = SslMode::VerifyCa;
+        let err = cfg.check_files().unwrap_err().to_string();
+        assert!(err.contains("needs a CA file"), "pesan: {err}");
+
+        // path tidak ada
+        cfg.ssl_ca_path = Some(dir.join("tidak-ada.pem").to_string_lossy().to_string());
+        let err = cfg.check_files().unwrap_err().to_string();
+        assert!(err.contains("SSL CA file not found"), "pesan: {err}");
+
+        // path menunjuk folder
+        cfg.ssl_ca_path = Some(dir.to_string_lossy().to_string());
+        let err = cfg.check_files().unwrap_err().to_string();
+        assert!(err.contains("folder, not a file"), "pesan: {err}");
+
+        // path benar
+        cfg.ssl_ca_path = Some(ca.to_string_lossy().to_string());
+        assert!(cfg.check_files().is_ok());
+
+        // kunci SSH tidak ada
+        let mut ssh_cfg = ConnectionConfig::new("demo", "127.0.0.1", 3306, "demo");
+        let ssh = SshConfig {
+            host: "jump".into(),
+            user: "deploy".into(),
+            private_key_path: dir.join("id_tidak_ada").to_string_lossy().to_string(),
+            ..SshConfig::default()
+        };
+        ssh_cfg.ssh = Some(ssh);
+        let err = ssh_cfg.check_files().unwrap_err().to_string();
+        assert!(
+            err.contains("SSH private key file not found"),
+            "pesan: {err}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

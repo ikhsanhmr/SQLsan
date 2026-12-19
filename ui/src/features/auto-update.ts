@@ -42,6 +42,10 @@ export type AutoUpdater = {
 export const AUTO_UPDATE_STARTUP_DELAY_MS = 8000;
 /** Jarak antar pemeriksaan selama aplikasi berjalan. */
 export const AUTO_UPDATE_INTERVAL_MS = 6 * 60 * 60 * 1000;
+/** Jeda coba ulang setelah unduhan gagal. Gangguan jaringan sesaat adalah
+ *  kasus yang paling sering, dan menunggu siklus 6 jam untuk itu tidak masuk
+ *  akal; Larasan dan Pentest-san memakai angka yang sama. */
+export const AUTO_UPDATE_RETRY_MS = 15 * 60 * 1000;
 
 // Pilihan pengguna disimpan di tempat yang sama dengan tema: localStorage
 // milik jendela aplikasi.
@@ -86,6 +90,10 @@ export type UpdateCache = {
   fetch: () => Promise<{ version: string; bytes: number } | null>;
   cached: () => Promise<string | null>;
   install: () => Promise<void>;
+  /** Buang paket tersimpan. Wajib setelah pemasangan gagal: tanpa ini paket
+   *  yang rusak dibaca ulang pada percobaan berikutnya, dan pengguna tidak
+   *  punya jalan mengunduh ulang tanpa menutup aplikasi. */
+  discard?: () => Promise<void>;
 };
 
 export function createAutoUpdater(options: {
@@ -110,6 +118,7 @@ export function createAutoUpdater(options: {
   /** Versi yang paketnya sudah tersimpan di folder data. */
   let cachedVersion: string | null = null;
   let working = false;
+  let retryTimer = 0;
   let startupTimer = 0;
   let intervalTimer = 0;
 
@@ -130,6 +139,36 @@ export function createAutoUpdater(options: {
       } catch {
         // Sudah dilepas, atau backend belum pernah membuatnya.
       }
+    }
+  };
+
+  // Paket tersimpan dibuang dan versinya dilupakan. Kegagalan membuang tidak
+  // boleh menutupi kegagalan aslinya, jadi hasilnya diabaikan.
+  const discardCache = async (): Promise<void> => {
+    cachedVersion = null;
+    if (!options.cache?.discard) return;
+    try {
+      await options.cache.discard();
+    } catch {
+      // Sudah tidak ada, atau backend tidak menjawab: percobaan berikutnya
+      // memeriksa ulang ke server.
+    }
+  };
+
+  // Satu coba ulang per kegagalan: kalau percobaan itu juga gagal, ia menjadwalkan
+  // yang berikutnya. Tanpa penjagaan ini kegagalan beruntun bisa menumpuk timer.
+  const scheduleRetry = (): void => {
+    if (retryTimer !== 0 || !autoUpdateEnabled()) return;
+    retryTimer = window.setTimeout(() => {
+      retryTimer = 0;
+      runCycle();
+    }, AUTO_UPDATE_RETRY_MS);
+  };
+
+  const clearRetry = (): void => {
+    if (retryTimer !== 0) {
+      window.clearTimeout(retryTimer);
+      retryTimer = 0;
     }
   };
 
@@ -161,6 +200,9 @@ export function createAutoUpdater(options: {
       } catch (error) {
         const message = String(error).slice(0, 200);
         logFailure(`update download failed: ${message}`);
+        // Paket tersimpan yang tidak bisa dibaca tidak boleh dipakai lagi.
+        await discardCache();
+        scheduleRetry();
         return emit({ phase: "failed", error: message });
       } finally {
         working = false;
@@ -196,6 +238,7 @@ export function createAutoUpdater(options: {
         }
         emit({ downloaded: total ?? downloaded, total });
       });
+      clearRetry();
       return emit({ phase: "ready", downloaded: total ?? downloaded, total, error: null });
     } catch (error) {
       // Tanpa dialog: kegagalan hanya dicatat, lalu dicoba lagi pada jadwal
@@ -203,6 +246,7 @@ export function createAutoUpdater(options: {
       await releasePending();
       const message = String(error).slice(0, 200);
       logFailure(`update download failed: ${message}`);
+      scheduleRetry();
       return emit({ phase: "failed", error: message });
     } finally {
       working = false;
@@ -243,6 +287,9 @@ export function createAutoUpdater(options: {
       // tetap terisi dan setiap pemeriksaan berikutnya langsung kembali, jadi
       // tombol Check now tidak melakukan apa pun sampai aplikasi dibuka ulang.
       await releasePending();
+      // Paket yang gagal dipasang ikut dibuang: kalau tidak, "Check now"
+      // membaca berkas yang sama dan gagal di titik yang sama selamanya.
+      await discardCache();
       const message = String(error).slice(0, 200);
       logFailure(`update install failed: ${message}`);
       emit({ phase: "failed", error: message });
@@ -301,6 +348,7 @@ export function createAutoUpdater(options: {
   };
 
   const stop = (): void => {
+    clearRetry();
     if (startupTimer !== 0) {
       window.clearTimeout(startupTimer);
       startupTimer = 0;

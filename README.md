@@ -276,6 +276,17 @@ Tes integrasi membuat database sendiri bernama `sqlsan_it_<tag>_<pid>` dan
 menghapusnya lagi setelah selesai. Tes yang servernya tidak diset akan dilewati
 dengan pesan jelas, bukan gagal diam-diam.
 
+## Batas baris hasil
+
+Satu hasil kueri dibatasi 200.000 baris (sekitar 306 MB pada perkiraan 1,6 KB per
+baris, diukur dari 100.000 baris x 20 kolom teks = 163 MB). Permintaan di atas
+batas ditolak dengan pesan yang menyebut perkiraan memorinya, bukan dibiarkan
+berjalan lalu mematikan proses.
+
+Untuk mengambil data besar, jangan menaikkan batas ini: pakai `LIMIT` pada kueri,
+atau **Export** yang menulis seluruh hasil langsung ke berkas tanpa menahan
+semuanya di grid.
+
 ## Keamanan data
 
 - `DROP`, `TRUNCATE`, serta `DELETE`/`UPDATE` tanpa `WHERE` selalu meminta konfirmasi
@@ -287,6 +298,21 @@ dengan pesan jelas, bukan gagal diam-diam.
 - Password koneksi disimpan di Windows Credential Manager, bukan di berkas
   konfigurasi. Berkas `%APPDATA%\SQLsan\connections.json` hanya berisi host, user,
   dan pengaturan lain tanpa password.
+
+### Saat uninstall
+
+Uninstaller SQLsan **tidak** menghapus dua hal ini, dan itu disengaja: kalau
+SQLsan dipasang lagi, keduanya masih dipakai.
+
+| Yang ditinggalkan | Isinya |
+| --- | --- |
+| `%APPDATA%\SQLsan\connections.json` | daftar koneksi: host, port, user, nama database, path kunci SSH (teks biasa, tanpa password) |
+| Entri bernama `SQLsan` di Windows Credential Manager | password tiap koneksi |
+
+Uninstaller menanyakan keduanya sebelum selesai: ia menawarkan membuka Windows
+Credential Manager dan folder `%APPDATA%\SQLsan` supaya Anda bisa menghapusnya
+sendiri. Kotak centang "Delete display cache only" pada uninstaller hanya
+menghapus profil WebView2 (cache tampilan), bukan data di tabel ini.
 
 ## Struktur repo
 

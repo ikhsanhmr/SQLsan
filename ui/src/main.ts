@@ -40,7 +40,7 @@ const toolsMod = () => import("./features/tools");
 const prefsMod = () => import("./features/preferences");
 
 import { filterTree, renderTree, showDdl } from "./features/browse";
-import { connectionDialog, emptyConnection, renderConnectionList } from "./features/connections";
+import { connectionDialog, emptyConnection, renderConnectionList, setLoadNotes } from "./features/connections";
 import { formatSql, statementCount } from "./format";
 import { ResultGrid } from "./grid";
 import { addEntry, clearHistory, listEntries } from "./history";
@@ -67,6 +67,10 @@ type State = {
   connectionName: string;
   connected: boolean;
 };
+
+/// Batas jendela, satu angka dengan tauri.conf.json (minWidth/minHeight).
+const MIN_WINDOW_WIDTH = 900;
+const MIN_WINDOW_HEIGHT = 620;
 
 const state: State = {
   connections: [],
@@ -175,6 +179,7 @@ const autoUpdater = createAutoUpdater({
         fetch: () => api.updateFetch(),
         cached: () => api.updateCached(),
         install: () => api.updateInstallCached(),
+        discard: () => api.updateDiscard(),
       }
     : undefined,
   // Kegagalan pembaruan juga ditulis ke <data_dir>/logs/update.log lewat backend,
@@ -306,7 +311,34 @@ function setConnecting(active: boolean) {
   connecting = active;
   runBtn.disabled = active || queryRunning;
   stopBtn.disabled = active || !queryRunning;
-  exportBtn.disabled = active;
+  // Saat menyambung Export mati; ia hanya hidup lagi kalau kueri menghasilkan
+  // baris (dinyalakan di jalur hasil kueri), bukan oleh sambungan.
+  if (active) exportBtn.disabled = true;
+}
+
+/// Keadaan 1 katalog: tanpa koneksi tidak ada yang bisa dijalankan, dibatalkan,
+/// atau diekspor. Tanpa ini Run dan Export tampak siap dipakai padahal tidak.
+function setDisconnected(active: boolean) {
+  if (!active) return;
+  runBtn.disabled = true;
+  stopBtn.disabled = true;
+  exportBtn.disabled = true;
+}
+
+/// Keadaan 1 katalog dipasang di satu tempat: grid menyebut "Not connected",
+/// bilah status "No connection.", dan tombol yang tidak ada gunanya nonaktif.
+/// Dipanggil setelah percobaan sambung otomatis selesai, bukan saat modul dimuat,
+/// supaya sesi yang tersambung tidak tertimpa.
+function showNotConnectedState() {
+  grid.showNotice({
+    title: "Not connected",
+    body: "Choose a connection on the left, or create one. Rows appear here after you run a query.",
+    status: "No connection.",
+    actionLabel: "New connection…",
+    onAction: () => connectionDialog(null, refreshConnections),
+  });
+  setDisconnected(true);
+  setStatus("No connection.");
 }
 
 function setQueryRunning(running: boolean) {
@@ -334,6 +366,9 @@ const restoreBtn = tbBtn("restore", "Run SQL file…", () =>
 );
 const importBtn = tbBtn("import", "Import CSV", () => openImportCsv(state.databases, state.currentDb, state.currentTable));
 const exportBtn = tbBtn("export", "Export the current result", () => exportCurrent(), "Export");
+// Export butuh hasil, bukan hanya sambungan: sampai ada baris, tombolnya mati.
+// Tanpa ini ia hidup sejak aplikasi dibuka dan menghasilkan berkas kosong.
+exportBtn.disabled = true;
 const usersBtn = tbBtn("user", "Users & privileges", () => void adminMod().then((m) => m.usersDialog()));
 const processBtn = tbBtn("process", "Process list", () => void adminMod().then((m) => m.processListDialog()));
 const variablesBtn = tbBtn("variable", "Server variables", () => void adminMod().then((m) => m.variablesDialog()));
@@ -394,6 +429,15 @@ function syncWhereButton() {
   if (whereButtonEl) whereButtonEl.disabled = !grid.canUseWhere();
 }
 const grid = new ResultGrid({
+  // Keadaan Export diturunkan dari isi grid di satu tempat: hidup hanya kalau
+  // ada baris hasil. Tanpa ini tiap jalur (galat, batal, 0 baris) harus ingat
+  // mematikannya sendiri, dan jalur batal pernah lupa.
+  onRowsChange: (count) => {
+    exportBtn.disabled = count === 0 || queryRunning || connecting;
+    const showPager = count > 0;
+    fromNumLabel.style.display = showPager ? "" : "none";
+    rowsNumLabel.style.display = showPager ? "" : "none";
+  },
   onPage: (p) => void runCurrent(false, p),
   getEditable: () => !state.readOnly && state.editAllowed,
   onSelectionChange: () => syncDeleteButton(),
@@ -549,6 +593,17 @@ whereButtonEl = whereButton;
 whereButton.disabled = true;
 
 const rtNoteGroup = el("div", { class: "rt-group rt-note" });
+// Kontrol halaman (From/Rows). Tampil hanya kalau grid punya baris: keadaan 0
+// baris, galat, batal, dan tanpa koneksi tidak punya halaman yang bisa diatur,
+// dan angka "1 / 200" di sana hanya menyesatkan.
+const fromNumLabel = el("label", { class: "rt-num", title: "First row of the page" }, [
+  el("span", { text: "From" }),
+  firstRow,
+]);
+const rowsNumLabel = el("label", { class: "rt-num", title: "Rows per page" }, [
+  el("span", { text: "Rows" }),
+  rowLimit,
+]);
 const resultToolbar = el("div", { class: "result-toolbar" }, [
   el("div", { class: "rt-group" }, [
     tbBtn("refresh", "Run the query again", () => runCurrent(true), "Run again"),
@@ -562,8 +617,8 @@ const resultToolbar = el("div", { class: "result-toolbar" }, [
   el("div", { class: "rt-group rt-end" }, [
     readOnlyCombo,
     limitRowsToggle,
-    el("label", { class: "rt-num", title: "First row of the page" }, [el("span", { text: "From" }), firstRow]),
-    el("label", { class: "rt-num", title: "Rows per page" }, [el("span", { text: "Rows" }), rowLimit]),
+    fromNumLabel,
+    rowsNumLabel,
     tbBtn("explain", "EXPLAIN & profiler", () => void toolsMod().then((m) => m.explainDialog(editor.activeSql()))),
     tbBtn("sync", "Sync the data of this table", () =>
       state.currentTable
@@ -618,7 +673,8 @@ const sideSplit = el("div", {
     // Di jendela sempit panel kiri tidak boleh memakan lebih dari 120 px ruang
     // grid, jadi batas atasnya mengikuti lebar jendela.
     const max = window.innerWidth < 1000 ? 300 : 420;
-    return Math.max(168, Math.min(max, w));
+    // Sama dengan min-width .sidebar: di bawah 200 px baris filter terpotong.
+    return Math.max(200, Math.min(max, w));
   };
   sideSplit.addEventListener("pointerdown", (ev) => {
     startX = ev.clientX;
@@ -915,7 +971,9 @@ async function refreshConnections() {
 
 /// Bersihkan tampilan setelah sesi berakhir: putus koneksi biasa, atau sambung
 /// ulang yang gagal. Semua state yang bergantung pada sesi ikut direset.
-function clearConnectionView() {
+/// `keepRows` dipakai saat koneksi putus: baris terakhir tetap di layar sebagai
+/// konteks, tetapi ditandai basi, karena isinya bukan angka sekarang.
+function clearConnectionView(keepRows = false) {
   state.connected = false;
   state.databases = [];
   state.currentDb = "";
@@ -927,7 +985,7 @@ function clearConnectionView() {
   state.server = "";
   tree.innerHTML = "";
   dbCombo.innerHTML = "";
-  grid.clear();
+  if (!keepRows) grid.clear();
   hideTruncation();
   syncRowButtons();
   syncReadOnlyCombo();
@@ -1046,9 +1104,11 @@ async function connect(id: string, opts: { quiet?: boolean; keepDatabase?: boole
     setConnecting(false);
     return true;
   } catch (e) {
-    // tampilan tidak boleh tetap terlihat "tersambung" padahal sesinya gagal
+    // tampilan tidak boleh tetap terlihat "tersambung" padahal sesinya gagal.
+    // Baris hasil terakhir dipertahankan (dan ditandai basi oleh pemanggil)
+    // supaya konteks tidak hilang; yang dilepas hanya status sambungan.
     const cfg = state.connections.find((c) => c.id === id);
-    clearConnectionView();
+    clearConnectionView(grid.rowCount() > 0);
     setStatus("Connection failed.");
     if (!opts.quiet) {
       errorModal("Connection failed", e, {
@@ -1072,15 +1132,8 @@ async function disconnect() {
     errorModal("Disconnect failed", e);
   }
   clearConnectionView();
-  grid.showNotice({
-    title: "Not connected",
-    body: "Choose a connection on the left, or create one. Rows appear here after you run a query.",
-    status: "No connection.",
-    actionLabel: "New connection…",
-    onAction: () => connectionDialog(null, refreshConnections),
-  });
   await refreshConnections();
-  setStatus("No connection.");
+  showNotConnectedState();
 }
 
 async function refreshDatabases() {
@@ -1279,9 +1332,28 @@ async function runSql(sql: string, db?: string, table?: string) {
       setStatus("Cancelled.");
       return;
     }
+    // Koneksi putus berbeda dari kueri yang salah: baris lama DIPERTAHANKAN
+    // tetapi ditandai basi, karena konteksnya masih berguna dan pengguna tidak
+    // boleh membaca angka lama sebagai angka sekarang. Penandanya hilang hanya
+    // setelah kueri baru berhasil (grid.setResult).
+    if (isConnectionLost(e) && grid.rowCount() > 0) {
+      exportBtn.disabled = true;
+      grid.markRowsStale("Connection lost.");
+      hideTruncation();
+      setStatus("Connection lost.");
+      errorModal("Connection lost", e, {
+        context: "The connection dropped while this statement was running.",
+        consequence:
+          "The rows on screen come from the previous query. Reconnect and run the query again to get current rows.",
+        retry: () => void runSql(sql, db, table),
+        reconnect: () => void connect(state.connectionId || "", { keepDatabase: true }),
+      });
+      return;
+    }
     // S6: hasil lama tidak boleh tampak seperti hasil query yang baru gagal.
     // Katalog keadaan 4: blok grid menyebut sebabnya, dan dialog galat yang
     // sudah muncul memuat tindakannya, jadi blok ini tanpa tombol.
+    exportBtn.disabled = true;
     grid.showNotice({
       title: "Query failed. No rows are shown.",
       body: "The rows you saw before came from an earlier query and were cleared.",
@@ -1793,7 +1865,15 @@ async function withReconnect<T>(fn: () => Promise<T>): Promise<T> {
     isLost: isConnectionLost,
     canReconnect: () => inTauri() && Boolean(state.connectionId),
     reconnect: () => connect(state.connectionId, { quiet: true }),
-    onStatus: setStatus,
+    onStatus: (message) => {
+      setStatus(message);
+      // Koneksi putus: baris yang masih tampil berasal dari kueri sebelumnya dan
+      // tidak boleh dibaca sebagai angka sekarang. Penandanya dilepas hanya oleh
+      // hasil kueri baru (grid.setResult), bukan oleh sambungan yang pulih.
+      if (message.startsWith("Connection lost")) {
+        grid.markRowsStale("Connection lost.");
+      }
+    },
   });
 }
 
@@ -1976,20 +2056,43 @@ async function bootstrap() {
   await refreshConnections();
   // Argumen baris perintah (mis. "Open in SQLsan" dari Larasan) didahulukan:
   // sambung otomatis ke koneksi terakhir tidak boleh menimpanya.
-  if (await startupFromCommandLine()) return;
-  const layout = loadLayout();
-  const prefs = loadPrefs();
-  if (prefs.autoConnect && layout.connectionId && state.connections.some((c) => c.id === layout.connectionId)) {
-    setStatus(`Connecting to ${state.connections.find((c) => c.id === layout.connectionId)?.name ?? "the last connection"}…`);
-    const ok = await connect(layout.connectionId, { quiet: true });
-    if (ok) {
-      restoreLayout(layout);
-      setStatus("Connected to the last connection. Esc or Window ▸ Disconnect to close it.");
-    } else {
-      setStatus("Could not reconnect to the last connection. Pick a connection on the left.");
+  const fromCommandLine = await startupFromCommandLine();
+  if (!fromCommandLine) {
+    const layout = loadLayout();
+    const prefs = loadPrefs();
+    if (prefs.autoConnect && layout.connectionId && state.connections.some((c) => c.id === layout.connectionId)) {
+      setStatus(`Connecting to ${state.connections.find((c) => c.id === layout.connectionId)?.name ?? "the last connection"}…`);
+      const ok = await connect(layout.connectionId, { quiet: true });
+      if (ok) {
+        restoreLayout(layout);
+        setStatus("Connected to the last connection. Esc or Window ▸ Disconnect to close it.");
+      } else {
+        setStatus("Could not reconnect to the last connection. Pick a connection on the left.");
+      }
+    }
+    void restoreWindowSize(layout);
+  }
+  // Keadaan 1 katalog dipasang setelah semua percobaan sambung selesai, supaya
+  // sesi yang berhasil tidak tertimpa "Not connected".
+  if (!state.connected) showNotConnectedState();
+  // Pengaturan yang diperbaiki saat memuat diberitahukan sekali, sebagai toast:
+  // pengguna yang koneksinya tiba-tiba memakai port lain berhak tahu.
+  if (inTauri()) {
+    try {
+      const notes = await api.loadNotes();
+      setLoadNotes(notes);
+      // Daftar koneksi digambar sebelum catatan ini ada, jadi digambar ulang
+      // supaya ikon peringatan di barisnya muncul.
+      if (notes.length > 0) await refreshConnections();
+      if (notes.length > 0) {
+        const shown = notes.slice(0, 3).join("; ");
+        const rest = notes.length > 3 ? ` (+${notes.length - 3} more)` : "";
+        toast(`Connection settings were repaired: ${shown}${rest}`, "warn");
+      }
+    } catch {
+      // Catatan hanya keterangan; kegagalannya tidak boleh menghalangi start.
     }
   }
-  void restoreWindowSize(layout);
 }
 
 /// Kembalikan susunan kerja: database, tab, tinggi panel hasil, lebar kolom.
@@ -2022,8 +2125,11 @@ async function restoreWindowSize(layout: Layout) {
     // ini jendela terbuka melewati tepi layar dan tombolnya tidak terjangkau.
     const availW = window.screen?.availWidth ?? 1280;
     const availH = window.screen?.availHeight ?? 800;
-    const width = Math.max(900, Math.min(layout.window.width, availW - 40));
-    const height = Math.max(560, Math.min(layout.window.height, availH - 60));
+    // Angka yang sama dengan tauri.conf.json: satu batas, bukan dua. Sebelumnya
+    // di sini 560 sedangkan jendela menetapkan 620, jadi ukuran yang diminta
+    // bisa berada di rentang yang belum pernah diukur.
+    const width = Math.max(MIN_WINDOW_WIDTH, Math.min(layout.window.width, availW - 40));
+    const height = Math.max(MIN_WINDOW_HEIGHT, Math.min(layout.window.height, availH - 60));
     await getCurrentWindow().setSize(new LogicalSize(width, height));
   } catch {
     /* tanpa izin jendela: biarkan ukuran apa adanya */
@@ -2169,4 +2275,4 @@ editor.onCloseDirtyTab = (title) =>
 guardWindowClose();
 // Zoom aplikasi: batas jelas dan Ctrl+0 selalu kembali ke 100%.
 initZoom();
-setStatus(inTauri() ? "Ready. Choose a connection to start." : "Preview mode without backend.");
+setStatus(inTauri() ? "No connection. Choose one on the left to start." : "Preview mode without backend.");

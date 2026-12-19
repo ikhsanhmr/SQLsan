@@ -2,6 +2,24 @@
 import { api, type ConnectionConfig, type SslMode } from "../api";
 import { describeError, el, errorModal, modal, toast } from "../dialogs";
 
+/// Catatan perbaikan pengaturan yang lahir saat memuat connections.json.
+/// Ditampilkan sebagai satu baris peringatan di dialog, bukan dialog modal:
+/// pengguna yang koneksinya tiba-tiba memakai port lain berhak tahu sebabnya.
+let loadNotes: string[] = [];
+
+export function setLoadNotes(notes: string[]): void {
+  loadNotes = notes;
+}
+
+/// Catatan milik satu koneksi. Catatan dari backend berbentuk
+/// "<nama koneksi>: <pesan>", jadi dicocokkan lewat awalannya; koneksi dengan
+/// nama sama akan sama-sama ditandai, dan itu lebih baik daripada tidak
+/// ditandai sama sekali.
+export function notesForConnection(name: string): string[] {
+  const prefix = `${name}: `;
+  return loadNotes.filter((n) => n.startsWith(prefix)).map((n) => n.slice(prefix.length));
+}
+
 export function emptyConnection(): ConnectionConfig {
   return {
     id: "",
@@ -195,6 +213,14 @@ export function connectionDialog(
     return problems.length === 0;
   };
 
+  if (loadNotes.length > 0) {
+    body.prepend(
+      el("p", {
+        class: "notice-warn",
+        text: `Some saved values were repaired when the settings were loaded: ${loadNotes.join("; ")}`,
+      }),
+    );
+  }
   modal({
     title: existing ? `Edit connection: ${existing.name}` : "New connection",
     body,
@@ -282,6 +308,20 @@ export function renderConnectionList(
         text: `${c.user}@${c.host}:${c.port}${c.read_only ? " · read-only" : ""}${c.ssh ? " · SSH" : ""}`,
       }),
     );
+    const own = notesForConnection(c.name);
+    if (own.length > 0) {
+      // Satu ikon kecil, bukan kolom baru: daftar koneksi harus tetap terbaca
+      // sebagai daftar nama. Teks lengkapnya ada di tooltip.
+      main.append(
+        el("span", {
+          class: "conn-warn",
+          role: "img",
+          "aria-label": "Saved values were repaired",
+          title: `Saved values were repaired: ${own.join("; ")}`,
+          text: "⚠",
+        }),
+      );
+    }
     main.onclick = () => onConnect(c.id);
     main.onkeydown = (ev) => {
       if (ev.key === "Enter" || ev.key === " ") {

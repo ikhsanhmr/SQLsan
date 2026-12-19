@@ -23,6 +23,10 @@ export type GridHandlers = {
   getEditable: () => boolean;
   /** Dipanggil saat jumlah baris terpilih berubah (tombol Delete ikut aktif/nonaktif). */
   onSelectionChange?: (count: number) => void;
+  /// Jumlah baris hasil berubah. Dipakai satu tempat untuk menurunkan keadaan
+  /// tombol Export: hidup hanya kalau grid punya hasil, mati pada keadaan galat,
+  /// batal, 0 baris, dan tanpa koneksi.
+  onRowsChange?: (count: number) => void;
   /** Sumber kolom kunci; bisa diganti saat pengujian tanpa backend. */
   keyColumns?: (database: string, table: string) => Promise<string[]>;
   /** "Use as WHERE": kirim klausa siap tempel ke editor. */
@@ -78,6 +82,9 @@ export class ResultGrid {
   /** Lebar kolom per nama kolom, diingat lintas sesi lewat layout. */
   private colWidths: Record<string, number> = {};
   private loadMoreBtn!: HTMLButtonElement;
+  /** Alasan baris yang sedang tampil tidak dapat dipercaya, atau null. */
+  private staleReason: string | null = null;
+  private staleBar!: HTMLElement;
   private clickTimer: number | null = null;
 
   constructor(private handlers: GridHandlers) {
@@ -90,7 +97,11 @@ export class ResultGrid {
 
     this.headRow = el("div", { class: "grid-row head-row", role: "row" });
     this.filterRow = el("div", { class: "grid-filter-row", role: "row", "aria-label": "Column filters" });
-    const head = el("div", { class: "grid-head" }, [this.headRow, this.filterRow]);
+    // Penanda basi duduk di atas kepala kolom: baris lama tetap terlihat supaya
+    // konteks tidak hilang, tetapi jelas tidak dapat dipercaya.
+    this.staleBar = el("div", { class: "grid-stale", role: "status" });
+    this.staleBar.style.display = "none";
+    const head = el("div", { class: "grid-head" }, [this.staleBar, this.headRow, this.filterRow]);
 
     this.spacer = el("div", { class: "grid-spacer" });
     this.body = el("div", { class: "grid-body" });
@@ -205,6 +216,9 @@ export class ResultGrid {
   }
 
   setResult(rs: ResultSet) {
+    // Penanda basi hanya hilang oleh hasil yang benar-benar baru, bukan oleh
+    // sambungan yang pulih atau oleh tombol Run yang baru ditekan.
+    this.clearStale();
     this.noticeStatus = null;
     this.rs = rs;
     this.sort = null;
@@ -215,6 +229,7 @@ export class ResultGrid {
     this.pending.clear();
     this.rowIds.clear();
     rs.rows.forEach((row, i) => this.rowIds.set(row, i));
+    this.notifyRows();
     this.editTarget = resultTable(rs.columns, rs.database);
     this.keys = [];
     this.buildHead();
@@ -239,6 +254,7 @@ export class ResultGrid {
     this.keys = [];
     this.resetSelection();
     this.renderEmpty();
+    this.notifyRows();
     this.handlers.onFilterChange?.();
   }
 
@@ -319,6 +335,7 @@ export class ResultGrid {
     this.headRow.innerHTML = "";
     this.emptyState.style.display = "none";
     this.root.classList.remove("no-result");
+    this.root.classList.remove("notice");
     this.scroll.style.display = "block";
     this.sizeSelect.disabled = false;
     this.filterInput.disabled = false;
@@ -869,6 +886,9 @@ export class ResultGrid {
     this.loadMoreBtn.textContent = label;
     // Tooltip mengikuti page size, bukan angka tetap.
     this.loadMoreBtn.title = `Fetch the next ${this.pageSize} rows and add them below the current ones`;
+    // Permintaan "boleh tampil" disimpan: updateStatus() menyembunyikannya saat
+    // hasil kosong, lalu memulihkannya dari sini ketika ada baris lagi.
+    this.loadMoreBtn.dataset.wanted = visible && !this.queryLimit ? "1" : "0";
     this.loadMoreBtn.style.display = visible && !this.queryLimit ? "" : "none";
   }
 
@@ -1110,8 +1130,20 @@ export class ResultGrid {
       const seconds = (this.rs.elapsed_ms / 1000).toFixed(2);
       this.statusText.textContent = `0 rows · ${seconds} s`;
       this.root.classList.remove("filtering");
+      // Tidak ada halaman lain: kontrol paginasi dan "Load more" disembunyikan,
+      // bukan dibiarkan tampak bisa dipakai.
+      this.prevBtn.style.display = "none";
+      this.nextBtn.style.display = "none";
+      this.sizeSelect.style.display = "none";
+      this.sizeLabel.style.display = "none";
+      this.loadMoreBtn.style.display = "none";
       return;
     }
+    this.prevBtn.style.display = "";
+    this.nextBtn.style.display = "";
+    this.sizeSelect.style.display = "";
+    this.sizeLabel.style.display = "";
+    this.loadMoreBtn.style.display = this.loadMoreBtn.dataset.wanted === "1" ? "" : "none";
     const target = this.editTarget ? `${this.editTarget.database}.${this.editTarget.table}` : "not a single table (edit off)";
     // Di bilah sempit ruang pager sempit: keterangan truncation sudah ada di toolbar
     // hasil dan target edit dipakai di tempat lain, jadi keduanya tidak ditulis di
@@ -1174,6 +1206,7 @@ export class ResultGrid {
     onAction?: () => void;
   }) {
     this.rs = null;
+    this.root.classList.add("notice");
     this.resetSelection();
     this.renderEmpty();
     this.emptyState.replaceChildren();
@@ -1189,14 +1222,56 @@ export class ResultGrid {
     this.emptyState.style.display = "flex";
     this.noticeStatus = notice.status;
     this.statusText.textContent = notice.status;
+    this.notifyRows();
+    // Keadaan notice tidak punya halaman: kontrol paginasi disembunyikan.
+    this.prevBtn.style.display = "none";
+    this.nextBtn.style.display = "none";
+    this.sizeSelect.style.display = "none";
+    this.sizeLabel.style.display = "none";
+    this.loadMoreBtn.style.display = "none";
   }
 
+  /// Buang hasil dan sebut alasannya. Dipakai saat kueri GAGAL: baris lama tidak
+  /// boleh tampak seperti hasil kueri yang baru gagal (S6).
   markStale(reason: string) {
     this.noticeStatus = null;
     this.rs = null;
     this.resetSelection();
     this.renderEmpty();
     this.statusText.textContent = `No results (${reason}).`;
+    this.notifyRows();
+  }
+
+  /// Baris yang sedang tampil ditandai basi: isinya dari kueri sebelumnya.
+  /// Baris TIDAK dibuang, karena konteksnya masih berguna; yang berubah hanya
+  /// keterangannya. Penanda dilepas oleh setResult() saat hasil baru tiba,
+  /// bukan oleh sambungan yang pulih.
+  markRowsStale(reason: string) {
+    if (this.rs === null) return;
+    this.staleReason = reason;
+    this.root.classList.add("stale");
+    this.staleBar.textContent = `${reason} The rows below come from the previous query and may be out of date.`;
+    this.staleBar.style.display = "flex";
+    this.statusText.textContent = `${reason} Showing the previous result.`;
+  }
+
+  clearStale() {
+    if (this.staleReason === null) return;
+    this.staleReason = null;
+    this.root.classList.remove("stale");
+    this.staleBar.style.display = "none";
+    this.staleBar.textContent = "";
+  }
+
+  isStale(): boolean {
+    return this.staleReason !== null;
+  }
+
+  /// Beri tahu pemanggil jumlah baris sekarang. Dipanggil dari setiap jalur yang
+  /// mengubah isi grid, supaya keadaan tombol tidak bergantung pada ingatan
+  /// masing-masing jalur.
+  private notifyRows(): void {
+    this.handlers.onRowsChange?.(this.rowCount());
   }
 
   /// Metadata kolom hasil (nama + tipe) untuk dialog "Add row".

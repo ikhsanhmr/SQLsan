@@ -76,6 +76,74 @@ pub fn read_json<T: DeserializeOwned>(path: &Path) -> Result<T, String> {
     }
 }
 
+/// Baca daftar koneksi dengan toleransi per entri.
+///
+/// Berkas yang isinya bukan array JSON tetap ditolak seperti `read_json`, tetapi
+/// satu entri yang nilainya di luar jangkauan (port negatif, port di atas 65535,
+/// angka di mana seharusnya teks) tidak lagi membatalkan seluruh berkas: entri
+/// itu diperbaiki di tempat, dan setiap perubahan dicatat di daftar `notes` yang
+/// dikembalikan. Data pengguna tidak pernah dibuang.
+pub fn read_entries_lenient<T>(
+    path: &Path,
+    key: Option<&str>,
+    fix: impl Fn(&mut serde_json::Value, &mut Vec<String>),
+) -> Result<(Vec<T>, Vec<String>), String>
+where
+    T: DeserializeOwned,
+{
+    let text = match fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Err(String::from("missing"));
+        }
+        Err(e) => return Err(format!("cannot read {}: {}", path.display(), e)),
+    };
+    if text.trim().is_empty() {
+        return Err(String::from("missing"));
+    }
+    let mut value: serde_json::Value = match serde_json::from_str(&text) {
+        Ok(v) => v,
+        Err(e) => {
+            let backup = backup_path(path);
+            let copied = fs::copy(path, &backup).is_ok();
+            return Err(format!(
+                "file {} is not valid JSON ({}). {}",
+                path.display(),
+                e,
+                if copied {
+                    format!("The original was copied to {}.", backup.display())
+                } else {
+                    String::from("The original was left untouched.")
+                }
+            ));
+        }
+    };
+    let mut empty = serde_json::Value::Null;
+    let container = match key {
+        Some(k) => value.get_mut(k).unwrap_or(&mut empty),
+        None => &mut value,
+    };
+    let entries = match container.as_array_mut() {
+        Some(a) => a,
+        None => {
+            return Err(format!(
+                "file {} does not contain a list of entries",
+                path.display()
+            ))
+        }
+    };
+    let mut notes = Vec::new();
+    let mut out = Vec::with_capacity(entries.len());
+    for (i, entry) in entries.iter_mut().enumerate() {
+        fix(entry, &mut notes);
+        match serde_json::from_value::<T>(entry.clone()) {
+            Ok(v) => out.push(v),
+            Err(e) => notes.push(format!("entry {} was skipped: {}", i + 1, e)),
+        }
+    }
+    Ok((out, notes))
+}
+
 fn backup_path(path: &Path) -> PathBuf {
     let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
     let mut name = path
@@ -134,6 +202,56 @@ mod tests {
             1,
             "harus ada satu cadangan .rusak-<timestamp>"
         );
+    }
+
+    #[test]
+    fn entri_dengan_port_aneh_dijepit_tanpa_membuang_entri_lain() {
+        use crate::config::ConnectionConfig;
+        let dir = tmpdir("lenient");
+        let f = dir.join("connections.json");
+        fs::write(
+            &f,
+            br#"[{"id":"a","name":"satu","host":"h","port":70000,"user":"u"},
+                 {"id":"b","name":"dua","host":"h","port":-1,"user":"u"},
+                 {"id":"c","name":"tiga","host":"h","port":0,"user":"u"},
+                 {"id":"d","name":"empat","host":"h","port":"3306","user":"u"}]"#,
+        )
+        .unwrap();
+        let (list, notes) =
+            read_entries_lenient::<ConnectionConfig>(&f, None, ConnectionConfig::fix_json_entry)
+                .unwrap();
+        assert_eq!(list.len(), 4, "tidak ada entri yang hilang");
+        assert!(
+            list.iter().all(|c| c.port == 3306),
+            "semua port dijepit ke 3306"
+        );
+        // Tiga entri perlu diperbaiki; port berbentuk teks "3306" sah dan tidak dicatat.
+        assert_eq!(notes.len(), 3, "setiap perbaikan dicatat: {notes:?}");
+        assert!(notes.iter().any(|n| n.contains("70000")));
+    }
+
+    #[test]
+    fn id_kosong_diisi_dan_id_kembar_diberi_akhiran() {
+        use crate::config::ConnectionConfig;
+        let dir = tmpdir("ids");
+        let f = dir.join("connections.json");
+        fs::write(
+            &f,
+            br#"[{"id":"sama","name":"satu","host":"h","port":3306,"user":"u"},
+                 {"id":"sama","name":"dua","host":"h","port":3306,"user":"u"},
+                 {"id":"","name":"tiga","host":"h","port":3306,"user":"u"}]"#,
+        )
+        .unwrap();
+        let (mut list, mut notes) =
+            read_entries_lenient::<ConnectionConfig>(&f, None, ConnectionConfig::fix_json_entry)
+                .unwrap();
+        ConnectionConfig::dedupe_ids(&mut list, &mut notes);
+        let ids: Vec<&str> = list.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(ids.len(), 3);
+        assert_eq!(ids[0], "sama");
+        assert_eq!(ids[1], "sama-2", "id kembar diberi akhiran, bukan dibuang");
+        assert!(ids[2].starts_with("conn-recovered-"));
+        assert!(notes.iter().any(|n| n.contains("duplicate id")));
     }
 
     #[test]
