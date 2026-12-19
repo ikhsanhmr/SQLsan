@@ -80,6 +80,9 @@ export class ResultGrid {
     this.root = el("div", { class: "grid", role: "grid" });
     this.root.style.setProperty("--row-h", `${ROW_HEIGHT}px`);
     this.root.setAttribute("aria-label", "Query result");
+    // Panel hasil bisa difokus sendiri: setelah memilih tab hasil, fokus masuk
+    // ke sini, dan Tab berikutnya melanjutkan ke kontrol di dalam panel.
+    this.root.tabIndex = 0;
 
     this.headRow = el("div", { class: "grid-row head-row", role: "row" });
     this.filterRow = el("div", { class: "grid-filter-row", role: "row", "aria-label": "Column filters" });
@@ -190,6 +193,11 @@ export class ResultGrid {
     this.page = p;
     this.pageLabel.textContent = ` page ${p} `;
     this.prevBtn.disabled = p <= 1;
+  }
+
+  /** Fokuskan panel hasil (dipakai saat tab Result dipilih dengan papan ketik). */
+  focus() {
+    this.root.focus();
   }
 
   setResult(rs: ResultSet) {
@@ -672,17 +680,57 @@ export class ResultGrid {
       );
       return;
     }
-    if (ev.key === "ArrowDown" || ev.key === "ArrowUp") {
-      const rows = this.view();
-      if (!rows.length) return;
-      const current = this.selectedId === null ? -1 : rows.findIndex((r) => this.idOf(r) === this.selectedId);
-      const next = ev.key === "ArrowDown" ? Math.min(rows.length - 1, current + 1) : Math.max(0, current - 1);
-      if (next === current) return;
-      ev.preventDefault();
-      this.select(this.idOf(rows[next]), this.selectedCol);
-      const el2 = this.body.querySelector<HTMLElement>(`.grid-row[aria-rowindex="${next + 1}"]`);
-      el2?.focus?.();
+    // Navigasi baris: panah, Home/End, Page Up/Page Down, dan Ctrl+Home/Ctrl+End.
+    const rows = this.view();
+    if (!rows.length) return;
+    const current = this.selectedId === null ? -1 : rows.findIndex((r) => this.idOf(r) === this.selectedId);
+    const page = Math.max(1, Math.floor((this.scroll?.clientHeight ?? 300) / ROW_HEIGHT) - 1);
+    let next = current;
+    switch (ev.key) {
+      case "ArrowDown":
+        next = current < 0 ? 0 : Math.min(rows.length - 1, current + 1);
+        break;
+      case "ArrowUp":
+        next = current < 0 ? rows.length - 1 : Math.max(0, current - 1);
+        break;
+      case "Home":
+        // Home: kolom pertama pada baris ini. Ctrl+Home: baris pertama, kolom pertama.
+        next = ev.ctrlKey || ev.metaKey ? 0 : current < 0 ? 0 : current;
+        break;
+      case "End":
+        next = ev.ctrlKey || ev.metaKey ? rows.length - 1 : current < 0 ? rows.length - 1 : current;
+        break;
+      case "PageDown":
+        next = Math.min(rows.length - 1, (current < 0 ? 0 : current) + page);
+        break;
+      case "PageUp":
+        next = Math.max(0, (current < 0 ? 0 : current) - page);
+        break;
+      default:
+        return;
     }
+    // Home/End tanpa Ctrl juga memindahkan kolom, sesuai kebiasaan grid.
+    let col = this.selectedCol;
+    if ((ev.key === "Home" || ev.key === "End") && this.rs) {
+      col = ev.key === "Home" ? 0 : this.rs.columns.length - 1;
+    }
+    if (next === current && col === this.selectedCol && ev.key !== "Home" && ev.key !== "End") return;
+    ev.preventDefault();
+    this.select(this.idOf(rows[next]), col);
+    // Baris dirender hanya di sekitar viewport, dan select() membangun ulang
+    // barisnya: fokus harus dipasang pada elemen BARU. Kalau baris tujuan belum
+    // dirender (Ctrl+End, PageDown jauh), gulir dulu lalu fokus setelah render.
+    const focusRow = () => {
+      const target = this.body.querySelector<HTMLElement>(`.grid-row[aria-rowindex="${next + 1}"]`);
+      if (!target) return false;
+      target.focus();
+      target.scrollIntoView({ block: "nearest" });
+      return true;
+    };
+    if (focusRow()) return;
+    this.scroll.scrollTop = Math.max(0, next * ROW_HEIGHT - Math.floor(this.scroll.clientHeight / 2));
+    if (typeof requestAnimationFrame === "function") requestAnimationFrame(focusRow);
+    else focusRow();
   }
 
   private copySelectedCell() {

@@ -655,7 +655,14 @@ function renderResultTabs() {
     });
     t.append(el("span", { class: "num", text: it.num }), el("span", { text: it.label }));
     if (it.count) t.append(el("span", { class: "rtab-count", text: String(it.count) }));
-    t.onclick = it.onClick ?? (() => setStatus("Results are shown in the grid below."));
+    t.onclick =
+      it.onClick ??
+      (() => {
+        setStatus("Results are shown in the grid below.");
+        // Fokus ikut pindah ke panel hasil: tanpa ini Tab berikutnya kembali ke
+        // tempat yang tidak terduga dari sudut pandang pengguna papan ketik.
+        grid.focus();
+      });
     resultTabs.append(t);
   }
 }
