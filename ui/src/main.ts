@@ -1932,9 +1932,8 @@ else fitPanes();
 // Jalan keluar Tab ditulis di bilah status saat editor mendapat fokus: Tab
 // memasukkan indentasi (konvensi editor kode), jadi pengguna papan ketik harus
 // tahu cara keluar tanpa mencoba-coba.
-editor.onFocusHint = () =>
-  setStatus(
-    "Tab memasukkan indentasi. Escape lalu Tab pindah ke kontrol berikutnya, Shift+Escape lalu Shift+Tab ke sebelumnya.",
-  );
+// Kalimatnya harus muat di jendela minimum 900 px: petunjuk yang terpotong
+// elipsis lebih buruk daripada tidak ada.
+editor.onFocusHint = () => setStatus("Tab indents. Escape then Tab leaves the editor.");
 guardWindowClose();
 setStatus(inTauri() ? "Ready. Choose a connection to start." : "Preview mode without backend.");
