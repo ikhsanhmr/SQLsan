@@ -2560,6 +2560,7 @@ async fn mysql8_caching_sha2_tanpa_tls_bisa_masuk() {
     // Kalau gagal, pesannya harus bisa dibaca pengguna: tanpa nama fitur Cargo.
     assert!(!pesan.contains("mysql-rsa"), "pesan: {pesan}");
     assert!(!pesan.to_lowercase().contains("cargo"), "pesan: {pesan}");
+}
 
 /// P2 collation: tabel yang dibuat dari desain yang sama melaporkan collation
 /// yang SAMA di MySQL 8 dan MariaDB 10.11.
