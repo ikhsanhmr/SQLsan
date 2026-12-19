@@ -253,7 +253,16 @@ export const api = {
   updateCheck: () => call<string | null>("app_update_check"),
   updateFetch: () => call<{ version: string; bytes: number } | null>("app_update_fetch"),
   updateCached: () => call<string | null>("app_update_cached"),
-  updateInstallCached: () => call<void>("app_update_install_cached"),
+  updateInstallCached: (options?: { restartAfterInstall?: boolean }) =>
+    call<void>("app_update_install_cached", {
+      restart: options?.restartAfterInstall ?? true,
+    }),
+  // Jenis pemasangan dibaca dari biner: MSI meminta izin Windows, NSIS tidak.
+  updateInstallerKind: () => call<string>("update_installer_kind"),
+  // Klaim pemasangan: dua instance SQLsan bisa hidup bersamaan, dan hanya satu
+  // yang boleh menjalankan installer.
+  updateInstallClaim: (version: string) => call<boolean>("update_install_claim", { version }),
+  updateInstallRelease: () => call<void>("update_install_release"),
   // Paket tersimpan yang gagal dipasang dibuang, supaya "Check now" mengunduh
   // ulang, bukan membaca berkas yang sama dan gagal di titik yang sama.
   updateDiscard: () => call<void>("app_update_discard"),

@@ -56,7 +56,9 @@ describe("paket tersimpan dipakai ulang per siklus", () => {
     const cache = cacheWith({ cached: vi.fn(async () => "0.1.12") });
     const states: AutoUpdateSnapshot[] = [];
     const updater = createAutoUpdater({
-      isBusy: async () => false,
+      // Kueri berjalan menahan pemasangan, jadi paket tersimpan tetap dipakai
+      // ulang alih-alih langsung dipasang.
+      isBusy: async () => true,
       onState: (s) => states.push({ ...s }),
       cache,
     });
@@ -83,7 +85,7 @@ describe("paket tersimpan dipakai ulang per siklus", () => {
 
   it("mengunduh lagi hanya kalau server menawarkan versi yang lebih baru", async () => {
     const cache = cacheWith({ cached: vi.fn(async () => "0.1.12") });
-    const updater = createAutoUpdater({ isBusy: async () => false, onState: () => {}, cache });
+    const updater = createAutoUpdater({ isBusy: async () => true, onState: () => {}, cache });
     active = updater;
     updater.start();
     await Promise.resolve();
@@ -98,7 +100,7 @@ describe("paket tersimpan dipakai ulang per siklus", () => {
 
   it("membuang paket tersimpan kalau server tidak menawarkan apa pun lagi", async () => {
     const cache = cacheWith({ cached: vi.fn(async () => "0.1.12") });
-    const updater = createAutoUpdater({ isBusy: async () => false, onState: () => {}, cache });
+    const updater = createAutoUpdater({ isBusy: async () => true, onState: () => {}, cache });
     active = updater;
     updater.start();
     await Promise.resolve();

@@ -62,11 +62,19 @@ Installer ini dibuat otomatis oleh GitHub Actions (`.github/workflows/release.ym
 setiap kali tag `v*` didorong. Selama belum ada rilis di halaman Releases,
 artinya build Windows belum pernah selesai dan installer belum tersedia.
 
-## Pembaruan aplikasi (tombol Check for updates)
+## Pembaruan aplikasi (otomatis, tanpa tombol pasang)
 
-Toolbar punya tombol **Check for updates**. Alurnya: cek manifest, tampilkan
-versi baru, unduh installer dengan progres, pasang, lalu aplikasi restart
-sendiri. Kalau sudah versi terbaru, muncul pesan singkat.
+Pembaruan berjalan sendiri: SQLsan memeriksa manifest, mengunduh installer di
+latar belakang, lalu memasangnya sendiri pada kesempatan pertama yang aman
+(tidak ada kueri berjalan, tidak ada tab dengan perubahan belum disimpan), dan
+aplikasi terbuka lagi setelah pemasangan. Tidak ada wizard dan tidak ada tombol
+Install now; tombol pembaruan di toolbar hanya menampilkan keadaan dan tombol
+**Check now** untuk memeriksa lebih awal.
+
+Installer NSIS dipasang saat aplikasi dipakai. Installer MSI meminta izin
+Windows (UAC), jadi pemasangannya menunggu aplikasi ditutup dan tidak membuka
+aplikasi lagi sesudahnya. Rinciannya, termasuk penjagaan dua instance dan
+catatan percobaan per versi, ada di `docs/auto-update.md`.
 
 Manifest yang dibaca:
 `https://github.com/ikhsanhmr/SQLsan/releases/latest/download/latest.json`
@@ -84,8 +92,8 @@ Penandatanganan:
 
 **Penting soal repo privat:** selama repo GitHub masih privat, alamat
 `releases/latest/download/latest.json` tidak bisa diakses tanpa kredensial.
-Akibatnya tombol Check for updates akan gagal (biasanya 404) dan tidak ada
-pembaruan yang bisa dipasang. Aplikasi tidak menyimpan token GitHub, jadi repo
+Akibatnya pemeriksaan pembaruan akan gagal (biasanya 404, tercatat di
+`logs/update.log`) dan tidak ada pembaruan yang bisa dipasang. Aplikasi tidak menyimpan token GitHub, jadi repo
 privat dan pembaruan otomatis tidak bisa dipakai bersamaan. Kalau repo dijadikan
 publik, semua yang dibutuhkan sudah siap: manifest, tanda tangan, dan endpoint.
 Selama masih privat, pembaruan dilakukan dengan mengunduh installer baru dari

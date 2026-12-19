@@ -21,7 +21,7 @@ describe("penjagaan tutup jendela", () => {
   it("membatalkan tutup lebih dulu, jadi Escape atau klik luar berarti batal", () => {
     const handler = mainSrc.slice(mainSrc.indexOf("async function handleCloseRequest"));
     const cancel = handler.indexOf("api.cancelClose()");
-    const closeWindow = handler.indexOf("api.closeWindow()");
+    const closeWindow = handler.indexOf("closeWindowNow()");
     expect(cancel).toBeGreaterThanOrEqual(0);
     expect(closeWindow).toBeGreaterThan(cancel);
   });
@@ -44,14 +44,27 @@ describe("penjagaan tutup jendela", () => {
 });
 
 describe("pekerjaan tidak hilang lewat jalur pembaruan", () => {
-  it("menyimpan tab sebelum memasang dan sebelum relaunch", () => {
+  it("menyimpan tab sebelum memasang, dan tidak ada lagi tombol pasang", () => {
     const auto = readFileSync(resolve(__dirname, "../features/auto-update.ts"), "utf8");
     const upd = readFileSync(resolve(__dirname, "../features/updater.ts"), "utf8");
     // Urutannya penting: simpan dulu, baru akhiri proses.
-    expect(auto.indexOf("options.beforeInstall?.()")).toBeLessThan(auto.indexOf("ready!.install()"));
-    expect(upd.indexOf("hooks.beforeRelaunch?.()")).toBeLessThan(upd.indexOf("void relaunch()"));
+    expect(auto.indexOf("options.beforeInstall?.()")).toBeLessThan(
+      auto.indexOf("options.cache.install("),
+    );
     expect(mainSrc).toContain("beforeInstall: () => persistTabs()");
-    expect(mainSrc).toContain("beforeRelaunch: () => persistTabs()");
+    // Pemasangan berjalan sendiri: tidak ada tombol yang harus ditekan, dan
+    // tidak ada relaunch dari UI (aplikasi membuka diri sendiri lewat installer).
+    expect(upd).not.toContain("Install now");
+    expect(upd).not.toContain("relaunch");
+    // Tab yang belum tersimpan menahan pemasangan.
+    expect(mainSrc).toContain("hasUnsavedInput: hasUnsavedTabs");
+  });
+
+  it("memasang saat jendela ditutup hanya lewat satu jalur tutup", () => {
+    // Kedua pilihan dialog tutup memakai jalur yang sama, jadi pemasangan MSI
+    // tidak terlewat pada salah satunya.
+    const handler = mainSrc.slice(mainSrc.indexOf("async function handleCloseRequest"));
+    expect(handler.match(/closeWindowNow\(\)/g)?.length ?? 0).toBeGreaterThanOrEqual(3);
   });
 });
 
@@ -173,6 +186,6 @@ describe("log pembaruan", () => {
 
   it("popover memberi tahu aplikasi akan ditutup sebelum memasang", () => {
     const src = readFileSync(resolve(__dirname, "../features/updater.ts"), "utf8");
-    expect(src).toContain("Installing closes SQLsan first");
+    expect(src).toContain("SQLsan closes while the installer runs");
   });
 });

@@ -1,19 +1,45 @@
-// Unduhan pembaruan otomatis.
-//
-// Tahap unduh dan tahap pasang dipisah dengan sengaja:
+// Unduhan dan pemasangan pembaruan otomatis.
 //
 // - Pemeriksaan dan unduhan berjalan sendiri di latar belakang, sekali setelah
 //   aplikasi dibuka lalu setiap beberapa jam, dan kegagalannya tidak
 //   memunculkan dialog apa pun.
-// - Pemasangan hanya terjadi saat pengguna menekan tombol, dan ditahan selama
-//   masih ada kueri berjalan (`isBusy`).
+// - Pemasangan juga berjalan sendiri, tanpa tombol: begitu unduhan selesai dan
+//   tanda tangannya terverifikasi, aplikasi memasangnya pada kesempatan pertama
+//   yang aman. Aman berarti tidak ada kueri atau kerja admin berjalan dan tidak
+//   ada isian yang belum disimpan.
+// - Pemasangan MSI meminta izin Windows (UAC). Jendela izin itu tidak bisa
+//   dijawab tanpa orang di depan layar, jadi pemasangan MSI ditunda ke saat
+//   aplikasi ditutup.
+// - Satu kegagalan pemasangan menghentikan percobaan otomatis untuk versi itu,
+//   supaya tidak ada lingkaran pasang, gagal, pasang lagi.
+// - Dua instance SQLsan bisa hidup bersamaan (tidak ada kunci satu-instance),
+//   jadi pemasangan diklaim lewat berkas penanda: instance kedua tidak
+//   menjalankan installer kedua.
 //
 // Tanda tangan tidak pernah dilewati: plugin memverifikasi unduhan dengan
 // kunci publik di `tauri.conf.json` saat mengunduh, dan memverifikasinya lagi
 // saat memasang.
 import { check, type DownloadEvent, type Update } from "@tauri-apps/plugin-updater";
 
-export type AutoUpdatePhase = "idle" | "off" | "checking" | "downloading" | "ready" | "uptodate" | "failed";
+export type AutoUpdatePhase =
+  | "idle"
+  | "off"
+  | "checking"
+  | "downloading"
+  | "ready"
+  | "uptodate"
+  | "failed"
+  /** Versi ini gagal dipasang sebelumnya; tidak ditawarkan lagi sampai versi berikutnya. */
+  | "blocked";
+
+/** Bagaimana pemasangan otomatis akan berjalan untuk unduhan yang siap. */
+export type AutoInstall =
+  | "idle"
+  | "waiting"
+  | "installing"
+  | "on-exit"
+  /** Instance lain sedang memasang pembaruan. */
+  | "other-instance";
 
 export type AutoUpdateSnapshot = {
   phase: AutoUpdatePhase;
@@ -21,11 +47,15 @@ export type AutoUpdateSnapshot = {
   downloaded: number;
   total: number | null;
   error: string | null;
+  auto: AutoInstall;
 };
+
+/** Jenis pemasangan aplikasi yang sedang berjalan, dibaca dari biner. */
+export type InstallerKind = "nsis" | "msi" | "unknown";
 
 export type InstallOutcome =
   | { ok: true }
-  | { ok: false; reason: "not-ready" | "busy" | "failed"; message?: string };
+  | { ok: false; reason: "not-ready" | "busy" | "blocked" | "failed"; message?: string };
 
 export type AutoUpdater = {
   /** Mulai jadwal pemeriksaan. Aman dipanggil lebih dari sekali. */
@@ -33,8 +63,12 @@ export type AutoUpdater = {
   stop: () => void;
   /** Periksa lalu unduh sekarang juga. */
   download: () => Promise<AutoUpdateSnapshot>;
-  /** Pasang unduhan yang sudah siap. Tidak pernah berjalan sendiri. */
-  install: () => Promise<InstallOutcome>;
+  /** Coba pasang sekarang juga kalau aman. Dipanggil ulang oleh jadwal dan oleh UI. */
+  tryAutoInstall: () => Promise<void>;
+  /** Apakah penutupan jendela harus memasang pembaruan lebih dulu. */
+  willInstallOnExit: () => boolean;
+  /** Pasang saat aplikasi ditutup, tanpa membuka aplikasi lagi sesudahnya. */
+  installOnExit: () => Promise<InstallOutcome>;
   snapshot: () => AutoUpdateSnapshot;
 };
 
@@ -46,10 +80,16 @@ export const AUTO_UPDATE_INTERVAL_MS = 6 * 60 * 60 * 1000;
  *  kasus yang paling sering, dan menunggu siklus 6 jam untuk itu tidak masuk
  *  akal; Larasan dan Pentest-san memakai angka yang sama. */
 export const AUTO_UPDATE_RETRY_MS = 15 * 60 * 1000;
+/** Jarak antar percobaan pemasangan otomatis selama aplikasi terbuka. */
+export const AUTO_INSTALL_RETRY_MS = 60 * 1000;
+/** Lama pemberitahuan terlihat sebelum jendela hilang karena pemasangan. */
+export const AUTO_INSTALL_NOTICE_MS = 4000;
 
 // Pilihan pengguna disimpan di tempat yang sama dengan tema: localStorage
 // milik jendela aplikasi.
 const STORAGE_KEY = "sqlsan.auto-update";
+/** Catatan percobaan pemasangan yang gagal, per versi. */
+export const ATTEMPT_KEY = "sqlsan.update-attempt";
 
 const preferenceListeners = new Set<(enabled: boolean) => void>();
 
@@ -81,6 +121,7 @@ const EMPTY: AutoUpdateSnapshot = {
   downloaded: 0,
   total: null,
   error: null,
+  auto: "idle",
 };
 
 /** Jalur paket tersimpan (sisi Rust): unduhan disimpan di folder data dan
@@ -92,7 +133,9 @@ export type UpdateCache = {
   check?: () => Promise<string | null>;
   fetch: () => Promise<{ version: string; bytes: number } | null>;
   cached: () => Promise<string | null>;
-  install: () => Promise<void>;
+  /** Pasang paket tersimpan. `restartAfterInstall: false` dipakai jalur
+   *  pasang-saat-tutup supaya aplikasi yang baru ditutup tidak terbuka lagi. */
+  install: (options?: { restartAfterInstall?: boolean }) => Promise<void>;
   /** Buang paket tersimpan. Wajib setelah pemasangan gagal: tanpa ini paket
    *  yang rusak dibaca ulang pada percobaan berikutnya, dan pengguna tidak
    *  punya jalan mengunduh ulang tanpa menutup aplikasi. */
@@ -119,6 +162,34 @@ export function isNewerVersion(a: string, b: string): boolean {
   return false;
 }
 
+type Attempt = { version: string; at: string; reason: string };
+
+/** Percobaan pemasangan yang gagal untuk sebuah versi, kalau ada. */
+export function readAttempt(): Attempt | null {
+  try {
+    const raw = localStorage.getItem(ATTEMPT_KEY);
+    if (raw === null || raw === "") return null;
+    const parsed = JSON.parse(raw) as Partial<Attempt>;
+    if (typeof parsed.version !== "string" || parsed.version === "") return null;
+    return {
+      version: parsed.version,
+      at: typeof parsed.at === "string" ? parsed.at : "",
+      reason: typeof parsed.reason === "string" ? parsed.reason : "",
+    };
+  } catch {
+    // Catatan yang rusak tidak boleh memblokir pembaruan selamanya.
+    return null;
+  }
+}
+
+function writeAttempt(attempt: Attempt): void {
+  try {
+    localStorage.setItem(ATTEMPT_KEY, JSON.stringify(attempt));
+  } catch {
+    // Tanpa penyimpanan, penjagaan lingkaran hanya berlaku untuk sesi ini.
+  }
+}
+
 export function createAutoUpdater(options: {
   /** Apakah ada pekerjaan yang tidak boleh dipotong oleh pemasangan. */
   isBusy: () => Promise<boolean>;
@@ -131,6 +202,17 @@ export function createAutoUpdater(options: {
    *  belum disimpan harus disimpan di sini. */
   beforeInstall?: () => void;
   cache?: UpdateCache;
+  /** Jenis pemasangan aplikasi ini: MSI meminta izin Windows. */
+  installerKind?: () => InstallerKind | Promise<InstallerKind>;
+  /** Isian yang belum dikirim; pemasangan menunggu sampai kosong. */
+  hasUnsavedInput?: () => boolean;
+  /** Pemberitahuan singkat yang terlihat sebelum jendela hilang. */
+  onNotice?: (text: string) => void;
+  /** Klaim pemasangan supaya dua instance tidak memasang bersamaan. */
+  claimInstall?: (version: string) => Promise<boolean>;
+  releaseInstall?: () => Promise<void>;
+  /** Lama pemberitahuan terlihat; nol dipakai oleh uji. */
+  noticeDelayMs?: number;
 }): AutoUpdater {
   const logFailure = (message: string): void => {
     if (options.logFailure) options.logFailure(message);
@@ -141,15 +223,52 @@ export function createAutoUpdater(options: {
   /** Versi yang paketnya sudah tersimpan di folder data. */
   let cachedVersion: string | null = null;
   let working = false;
-  let retryTimer = 0;
+  let installing = false;
+  /** Versi yang pemasangannya sudah dijalankan; jangan diulang untuk versi itu. */
+  let installedVersion: string | null = null;
   let startupTimer = 0;
   let intervalTimer = 0;
+  let retryTimer = 0;
+  let installTimer = 0;
+  const noticeDelayMs = options.noticeDelayMs ?? AUTO_INSTALL_NOTICE_MS;
 
   const emit = (patch: Partial<AutoUpdateSnapshot>): AutoUpdateSnapshot => {
     snapshot = { ...snapshot, ...patch };
     options.onState(snapshot);
     return snapshot;
   };
+
+  const attemptFailed = (version: string): boolean => {
+    const attempt = readAttempt();
+    return attempt !== null && attempt.version === version;
+  };
+
+  const notify = (text: string): void => {
+    options.onNotice?.(text);
+  };
+
+  const sleep = (ms: number): Promise<void> =>
+    ms <= 0 ? Promise.resolve() : new Promise((resolve) => setTimeout(resolve, ms));
+
+  const isBusy = async (): Promise<boolean> => {
+    try {
+      return await options.isBusy();
+    } catch {
+      // Tidak bisa dipastikan: pemasangan ditahan, bukan ditebak.
+      return true;
+    }
+  };
+
+  const installerKind = async (): Promise<InstallerKind> => {
+    if (!options.installerKind) return "unknown";
+    try {
+      return await options.installerKind();
+    } catch {
+      return "unknown";
+    }
+  };
+
+  const hasUnsavedInput = (): boolean => options.hasUnsavedInput?.() === true;
 
   // Sumber daya `Update` di sisi Rust harus dilepas kalau unduhannya tidak
   // dipakai, supaya pemeriksaan berikutnya tidak menumpuk sumber daya.
@@ -195,6 +314,138 @@ export function createAutoUpdater(options: {
     }
   };
 
+  /** Versi unduhan yang siap dipasang, dari jalur cache atau jalur plugin. */
+  const readyVersion = (): string | null => {
+    if (cachedVersion !== null) return cachedVersion;
+    if (pending !== null && snapshot.phase === "ready") return pending.version;
+    return null;
+  };
+
+  /**
+   * Memasang unduhan yang sudah siap.
+   *
+   * `restartAfterInstall` dimatikan pada jalur pasang-saat-tutup, supaya
+   * aplikasi yang baru ditutup pengguna tidak terbuka sendiri.
+   */
+  const installReady = async (options_: {
+    restartAfterInstall: boolean;
+    checkBusy: boolean;
+    notice: boolean;
+  }): Promise<InstallOutcome> => {
+    const version = readyVersion();
+    if (version === null) {
+      return { ok: false, reason: "not-ready" };
+    }
+    if (attemptFailed(version)) {
+      return { ok: false, reason: "blocked" };
+    }
+    if (installing) {
+      return { ok: false, reason: "busy" };
+    }
+    if (options_.checkBusy && ((await isBusy()) || hasUnsavedInput())) {
+      return { ok: false, reason: "busy" };
+    }
+    // Dua instance SQLsan bisa hidup bersamaan. Klaim pemasangan lewat berkas
+    // penanda supaya hanya satu yang menjalankan installer.
+    if (options.claimInstall) {
+      let claimed = false;
+      try {
+        claimed = await options.claimInstall(version);
+      } catch {
+        claimed = false;
+      }
+      if (!claimed) {
+        emit({ auto: "other-instance" });
+        return { ok: false, reason: "busy" };
+      }
+    }
+    installing = true;
+    try {
+      // Simpan dulu, baru akhiri proses: pemasangan tidak memberi kesempatan
+      // beforeunload berjalan.
+      options.beforeInstall?.();
+      if (options_.notice) {
+        notify(
+          `Installing SQLsan ${version}. SQLsan closes while the installer runs and opens again when it finishes.`,
+        );
+        await sleep(noticeDelayMs);
+        // Pekerjaan bisa dimulai selama pemberitahuan tampil; kalau begitu,
+        // pemasangan ditunda lagi alih-alih memotongnya.
+        if (options_.checkBusy && ((await isBusy()) || hasUnsavedInput())) {
+          emit({ auto: "waiting" });
+          await releaseClaim();
+          return { ok: false, reason: "busy" };
+        }
+      }
+      emit({ auto: "installing" });
+      if (options.cache && cachedVersion !== null) {
+        await options.cache.install({ restartAfterInstall: options_.restartAfterInstall });
+        cachedVersion = null;
+      } else {
+        // Tanpa paket tersimpan, jalur plugin yang dipakai.
+        await pending!.install({ restartAfterInstall: options_.restartAfterInstall });
+      }
+      // Kalau pemasangan kembali tanpa menutup proses (bukan Windows), jangan
+      // mencoba memasang unduhan yang sama berulang kali.
+      installedVersion = version;
+      emit({ auto: "installing" });
+      return { ok: true };
+    } catch (error) {
+      // Satu kegagalan menghentikan percobaan otomatis untuk versi ini.
+      const message = String(error).slice(0, 200);
+      writeAttempt({ version, at: new Date().toISOString(), reason: message });
+      await releasePending();
+      // Paket yang gagal dipasang ikut dibuang: kalau tidak, percobaan
+      // berikutnya membaca berkas yang sama dan gagal di titik yang sama.
+      await discardCache();
+      await releaseClaim();
+      logFailure(`update install failed: ${message}`);
+      emit({ phase: "failed", error: message, auto: "idle" });
+      return { ok: false, reason: "failed", message };
+    } finally {
+      installing = false;
+    }
+  };
+
+  const releaseClaim = async (): Promise<void> => {
+    if (!options.releaseInstall) return;
+    try {
+      await options.releaseInstall();
+    } catch {
+      // Penanda akan dianggap basi oleh instance berikutnya.
+    }
+  };
+
+  /** Satu percobaan pemasangan otomatis, kalau memang aman sekarang. */
+  const maybeAutoInstall = async (): Promise<void> => {
+    if (installing) return;
+    const version = readyVersion();
+    if (version === null) return;
+    if (installedVersion === version) return;
+    if (attemptFailed(version)) {
+      await releasePending();
+      emit({ phase: "blocked", version, auto: "idle" });
+      return;
+    }
+    const kind = await installerKind();
+    if (kind === "msi") {
+      // MSI meminta izin Windows; jendela izin itu hanya bisa dijawab kalau
+      // ada orang di depan layar, jadi pemasangannya menunggu aplikasi ditutup.
+      emit({ auto: "on-exit" });
+      return;
+    }
+    if ((await isBusy()) || hasUnsavedInput()) {
+      emit({ auto: "waiting" });
+      return;
+    }
+    const outcome = await installReady({ restartAfterInstall: true, checkBusy: true, notice: true });
+    if (!outcome.ok && outcome.reason === "busy") {
+      // Klaim gagal berarti instance lain sedang memasang; itu bukan "menunggu
+      // pekerjaan", jadi statusnya dibiarkan apa adanya.
+      if (snapshot.auto !== "other-instance") emit({ auto: "waiting" });
+    }
+  };
+
   const download = async (): Promise<AutoUpdateSnapshot> => {
     if (working || pending !== null) {
       return snapshot;
@@ -203,7 +454,7 @@ export function createAutoUpdater(options: {
       return emit({ phase: "off", version: null, downloaded: 0, total: null, error: null });
     }
     working = true;
-    emit({ phase: "checking", error: null, downloaded: 0, total: null });
+    emit({ phase: "checking", error: null, downloaded: 0, total: null, auto: "idle" });
     if (options.cache) {
       // Unduhan disimpan di folder data, jadi unduhan yang sudah siap tidak
       // hilang saat aplikasi ditutup.
@@ -228,20 +479,22 @@ export function createAutoUpdater(options: {
           return emit({ phase: "uptodate", version: null, downloaded: 0, total: null });
         }
         cachedVersion = saved.version;
-        return emit({
+        emit({
           phase: "ready",
           version: saved.version,
           downloaded: saved.bytes,
           total: saved.bytes,
           error: null,
         });
+        await maybeAutoInstall();
+        return snapshot;
       } catch (error) {
         const message = String(error).slice(0, 200);
         logFailure(`update download failed: ${message}`);
         // Paket tersimpan yang tidak bisa dibaca tidak boleh dipakai lagi.
         await discardCache();
         scheduleRetry();
-        return emit({ phase: "failed", error: message });
+        return emit({ phase: "failed", error: message, auto: "idle" });
       } finally {
         working = false;
       }
@@ -277,7 +530,11 @@ export function createAutoUpdater(options: {
         emit({ downloaded: total ?? downloaded, total });
       });
       clearRetry();
-      return emit({ phase: "ready", downloaded: total ?? downloaded, total, error: null });
+      emit({ phase: "ready", downloaded: total ?? downloaded, total, error: null });
+      await maybeAutoInstall();
+      // Hasil pemasangan otomatis ikut dilaporkan: unduhan yang langsung
+      // dipasang bukan lagi "siap dipasang".
+      return snapshot;
     } catch (error) {
       // Tanpa dialog: kegagalan hanya dicatat, lalu dicoba lagi pada jadwal
       // berikutnya.
@@ -285,53 +542,9 @@ export function createAutoUpdater(options: {
       const message = String(error).slice(0, 200);
       logFailure(`update download failed: ${message}`);
       scheduleRetry();
-      return emit({ phase: "failed", error: message });
+      return emit({ phase: "failed", error: message, auto: "idle" });
     } finally {
       working = false;
-    }
-  };
-
-  const install = async (): Promise<InstallOutcome> => {
-    const ready = pending;
-    const fromCache = options.cache !== undefined && cachedVersion !== null;
-    if (!fromCache && (ready === null || snapshot.phase !== "ready")) {
-      return { ok: false, reason: "not-ready" };
-    }
-    let busy = true;
-    try {
-      busy = await options.isBusy();
-    } catch {
-      // Tidak bisa dipastikan: pemasangan ditahan, bukan ditebak.
-      busy = true;
-    }
-    if (busy) {
-      return { ok: false, reason: "busy" };
-    }
-    try {
-      // Simpan dulu, baru akhiri proses: pemasangan tidak memberi kesempatan
-      // beforeunload berjalan.
-      options.beforeInstall?.();
-      if (options.cache && cachedVersion !== null) {
-        await options.cache.install();
-        cachedVersion = null;
-        return { ok: true };
-      }
-      // Tanpa paket tersimpan, jalur plugin yang dipakai: `ready` dijamin ada
-      // oleh pemeriksaan di atas.
-      await ready!.install();
-      return { ok: true };
-    } catch (error) {
-      // Pemasangan gagal: unduhan tersimpan harus dilepas. Tanpa ini `pending`
-      // tetap terisi dan setiap pemeriksaan berikutnya langsung kembali, jadi
-      // tombol Check now tidak melakukan apa pun sampai aplikasi dibuka ulang.
-      await releasePending();
-      // Paket yang gagal dipasang ikut dibuang: kalau tidak, "Check now"
-      // membaca berkas yang sama dan gagal di titik yang sama selamanya.
-      await discardCache();
-      const message = String(error).slice(0, 200);
-      logFailure(`update install failed: ${message}`);
-      emit({ phase: "failed", error: message });
-      return { ok: false, reason: "failed", message };
     }
   };
 
@@ -361,6 +574,9 @@ export function createAutoUpdater(options: {
       if (version === null) return;
       cachedVersion = version;
       emit({ phase: "ready", version, downloaded: 0, total: null, error: null });
+      // Paket yang tersimpan dari sesi sebelumnya langsung ditawarkan; kalau
+      // aman, pemasangan berjalan tanpa menunggu jaringan.
+      await maybeAutoInstall();
     } catch (error) {
       // Paket tersimpan yang tidak lolos verifikasi sudah dihapus backend;
       // cukup dicatat, lalu pemeriksaan biasa berjalan seperti semula.
@@ -383,6 +599,11 @@ export function createAutoUpdater(options: {
       runCycle();
     }, AUTO_UPDATE_STARTUP_DELAY_MS);
     intervalTimer = window.setInterval(runCycle, AUTO_UPDATE_INTERVAL_MS);
+    // Unduhan yang siap tetapi tertahan (kueri berjalan, isian belum disimpan)
+    // dicoba lagi secara berkala, tanpa menunggu 6 jam.
+    installTimer = window.setInterval(() => {
+      void maybeAutoInstall();
+    }, AUTO_INSTALL_RETRY_MS);
   };
 
   const stop = (): void => {
@@ -395,10 +616,33 @@ export function createAutoUpdater(options: {
       window.clearInterval(intervalTimer);
       intervalTimer = 0;
     }
+    if (installTimer !== 0) {
+      window.clearInterval(installTimer);
+      installTimer = 0;
+    }
     if (unlisten !== null) {
       unlisten();
       unlisten = null;
     }
+  };
+
+  const willInstallOnExit = (): boolean => {
+    const version = readyVersion();
+    return version !== null && snapshot.auto === "on-exit" && installedVersion !== version;
+  };
+
+  const installOnExit = async (): Promise<InstallOutcome> => {
+    const outcome = await installReady({
+      restartAfterInstall: false,
+      // Kueri yang masih berjalan tidak dipotong oleh pemasangan: pembaruan
+      // dicoba lagi pada pembukaan berikutnya.
+      checkBusy: true,
+      notice: false,
+    });
+    if (outcome.ok) {
+      await releaseClaim();
+    }
+    return outcome;
   };
 
   if (!autoUpdateEnabled()) {
@@ -409,7 +653,9 @@ export function createAutoUpdater(options: {
     start,
     stop,
     download,
-    install,
+    tryAutoInstall: maybeAutoInstall,
+    willInstallOnExit,
+    installOnExit,
     snapshot: () => snapshot,
   };
 }

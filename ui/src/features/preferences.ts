@@ -87,7 +87,9 @@ export function preferencesDialog(): void {
     el("label", { class: "pref-row" }, [autoBox, el("span", {}, [el("strong", { text: "Download updates automatically" })])]),
     el("p", {
       class: "hint",
-      text: "Checked at start and every few hours, then downloaded in the background. Installing is always up to you.",
+      text:
+        "Checked at start and every few hours, downloaded and installed in the background. " +
+        "Installing waits until no query is running and nothing is left unsaved.",
     }),
   );
 
