@@ -17,9 +17,93 @@ permissions:
   contents: read
 
 jobs:
+  gerbang:
+    name: Gerbang sebelum rilis (fmt + clippy + tes tanpa basis data)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      # tauri build tidak memakai -D warnings, jadi warning tingkat lint
+      # (mis. dead_code) bisa lolos ke rilis. Clippy -D warnings di sini yang
+      # menahannya sebelum apa pun dibangun atau diunggah.
+      - name: Format
+        run: cargo fmt --all -- --check
+
+      - name: Clippy seluruh workspace
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      # Clippy lapisan Tauri butuh pustaka sistem yang sama dengan CI. Langkah
+      # "Tes" di ci.yml juga menjalankan ini; tanpa di sini, warning di
+      # src-tauri baru terlihat sesudah tag.
+      - name: Dependensi sistem Tauri
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libglib2.0-dev libgtk-3-dev libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev librsvg2-dev patchelf
+
+      - name: Clippy lapisan Tauri
+        run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+
+      # Hanya tes lib: ci.yml menjalankan `cargo test -p sqlsan-db --lib` tanpa
+      # variabel SQLSAN_TEST_*, jadi tes ini tidak menyentuh server MySQL.
+      # Tes kasus tepi dan integrasi sengaja tidak di sini karena butuh server.
+      - name: Tes crate basis data (tanpa server)
+        run: |
+          set -euo pipefail
+          cargo test -p sqlsan-db --lib 2>&1 | tee /tmp/lib.log
+          baris=$(grep -E "^test result: ok\." /tmp/lib.log | tail -1)
+          [ -n "$baris" ] || { echo "::error::tidak ada baris hasil tes lib"; exit 1; }
+          echo "$baris"
+
+      # Penjaga termurah dan paling menentukan: rilis hanya boleh jalan kalau
+      # run CI terbaru di main hijau DAN commit yang ditandai benar-benar
+      # leluhur dari commit yang diuji run itu. Tag di cabang kerja yang belum
+      # pernah diuji, atau tag saat main merah, berhenti di sini.
+      - name: Tag harus lulus CI terbaru di main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sha=$(git rev-parse HEAD)
+          # Dua pemeriksaan, keduanya wajib:
+          # 1) run CI TERBARU di main harus hijau (bukan sekadar ada run hijau
+          #    di suatu titik), supaya main yang merah tidak bisa dilewati;
+          # 2) commit tag harus leluhur dari commit yang diuji run itu.
+          api="https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?branch=main&per_page=1"
+          runs=$(curl -fsSL -H "Authorization: Bearer ${GH_TOKEN}" -H "Accept: application/vnd.github+json" "$api")
+          ci_sha=$(echo "$runs" | jq -r '.workflow_runs[0].head_sha // empty')
+          ci_koncl=$(echo "$runs" | jq -r '.workflow_runs[0].conclusion // empty')
+          if [ -z "$ci_sha" ]; then
+            echo "::error::tidak ada run CI di main; rilis ditolak"
+            exit 1
+          fi
+          if [ "$ci_koncl" != "success" ]; then
+            echo "::error::run CI terbaru di main belum hijau (conclusion: ${ci_koncl:-belum selesai}). Rilis ditolak sampai main hijau."
+            exit 1
+          fi
+          git fetch --no-tags origin "$ci_sha" >/dev/null 2>&1 || true
+          if git merge-base --is-ancestor "$sha" "$ci_sha"; then
+            echo "OK: $sha adalah leluhur dari CI hijau $ci_sha"
+          else
+            echo "::error::$sha bukan leluhur dari commit yang lulus CI terbaru di main ($ci_sha). Rilis ditolak: commit ini belum lulus CI di main."
+            exit 1
+          fi
+
   build:
     name: Build installer Windows
     runs-on: windows-latest
+    needs: gerbang
     outputs:
       version: ${{ steps.meta.outputs.version }}
       tag: ${{ steps.meta.outputs.tag }}
