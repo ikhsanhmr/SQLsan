@@ -79,6 +79,8 @@
   --toast-text: #f8fafc;
   --toast-err-bg: #b42318;
   --toast-err-text: #ffffff;
+  --toast-warn-bg: #7a4a05;
+  --toast-warn-text: #fffbeb;
   --banner-bg: #b45309;
   --banner-text: #fff8ed;
   --primary-bg: #4F5AD6;
@@ -411,6 +413,19 @@ body {
   border: 1px solid var(--warn-border); background: var(--warn-bg); color: var(--warn-text);
   font-size: var(--fs-115); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
+
+/* Peringatan (bukan galat): pengaturan yang diubah saat dimuat, dan ikon kecil
+   di baris koneksi yang punya catatan. Merah disimpan untuk kegagalan yang
+   membuat aplikasi berhenti. */
+.notice-warn {
+  margin: 0 0 var(--sp-3); padding: 6px 8px; border-radius: 7px;
+  border: 1px solid var(--warn-border); background: var(--warn-bg); color: var(--warn-text);
+  font-size: var(--fs-115);
+}
+.conn-warn {
+  flex: 0 0 auto; margin-left: var(--sp-2); color: var(--warn-text);
+  font-size: var(--fs-110); cursor: help;
+}
 .truncation-note { max-width: 210px; }
 .rt-note { flex: 0 1 auto; min-width: 0; gap: var(--sp-3); }
 /* Tombol "Page results" harus terlihat seperti tombol, bukan teks di samping kalimat.
@@ -608,6 +623,7 @@ fieldset.sub { border: 1px solid var(--border-soft); border-radius: 10px; paddin
   z-index: 30; font-size: var(--fs-120); box-shadow: 0 8px 20px var(--shadow);
 }
 .toast.err { background: var(--toast-err-bg); color: var(--toast-err-text); }
+.toast.warn { background: var(--toast-warn-bg); color: var(--toast-warn-text); }
 .ctxmenu {
   position: fixed; background: var(--surface); border: 1px solid var(--border); border-radius: 9px;
   box-shadow: 0 10px 24px var(--shadow); display: flex; flex-direction: column; z-index: 60;
@@ -790,6 +806,8 @@ table.preview td.num { color: var(--muted); text-align: right; }
   --toast-text: #f8fafc;
   --toast-err-bg: #7f1d1d;
   --toast-err-text: #ffe4e4;
+  --toast-warn-bg: #f3d27a;
+  --toast-warn-text: #2a2417;
   --banner-bg: #b45309;
   --banner-text: #fff7ed;
   /* Tombol utama tetap #4F5AD6 di tema gelap: teks putih di atasnya 5.58:1,
@@ -877,6 +895,8 @@ table.preview td.num { color: var(--muted); text-align: right; }
   --toast-bg: #16324f;
   --toast-text: #f4f9ff;
   --toast-err-bg: #a51f1f;
+  --toast-warn-bg: #7a4a05;
+  --toast-warn-text: #fffbeb;
   --toast-err-text: #ffffff;
   --banner-bg: #b45309;
   --banner-text: #fff7ed;

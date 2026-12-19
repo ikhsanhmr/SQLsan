@@ -2030,10 +2030,13 @@ async function bootstrap() {
     try {
       const notes = await api.loadNotes();
       setLoadNotes(notes);
+      // Daftar koneksi digambar sebelum catatan ini ada, jadi digambar ulang
+      // supaya ikon peringatan di barisnya muncul.
+      if (notes.length > 0) await refreshConnections();
       if (notes.length > 0) {
         const shown = notes.slice(0, 3).join("; ");
         const rest = notes.length > 3 ? ` (+${notes.length - 3} more)` : "";
-        toast(`Connection settings were repaired: ${shown}${rest}`, "err");
+        toast(`Connection settings were repaired: ${shown}${rest}`, "warn");
       }
     } catch {
       // Catatan hanya keterangan; kegagalannya tidak boleh menghalangi start.

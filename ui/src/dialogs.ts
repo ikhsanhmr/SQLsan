@@ -416,8 +416,11 @@ export function menuKeyboard(menu: HTMLElement, opener: HTMLElement | null, onCl
   setTimeout(() => items()[0]?.focus(), 0);
 }
 
-export function toast(message: string, kind: "ok" | "err" = "ok", ms?: number) {
+export function toast(message: string, kind: "ok" | "err" | "warn" = "ok", ms?: number) {
   const t = el("div", { class: `toast ${kind}`, role: "status", text: message });
   document.body.append(t);
-  setTimeout(() => t.remove(), ms ?? (kind === "err" ? 9000 : 3500));
+  // Peringatan (mis. pengaturan yang diperbaiki) bertahan lebih lama daripada
+  // konfirmasi biasa, tetapi lebih singkat daripada galat: isinya perlu dibaca,
+  // bukan sekadar dilihat lewat.
+  setTimeout(() => t.remove(), ms ?? (kind === "err" ? 9000 : kind === "warn" ? 7000 : 3500));
 }

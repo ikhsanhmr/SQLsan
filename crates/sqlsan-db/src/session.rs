@@ -411,6 +411,11 @@ mod worker_tests {
     /// Tunnel SSH menunggu port dengan sleep; itu harus berjalan di thread blocking,
     /// bukan di worker tokio. Dengan worker_threads = 1, ticker hanya bisa berjalan
     /// kalau worker tidak tertahan.
+    ///
+    /// Sejak `ConnectionConfig::check_files` memeriksa keberadaan berkas kunci
+    /// saat menyambung, tes ini membuat berkas kunci sementara lebih dulu. Yang
+    /// diukur tetap sama: apakah tunnel menahan worker. Tanpa berkas itu tes
+    /// gagal cepat dengan "berkas tidak ada" dan tidak mengukur apa pun.
     #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
     async fn connect_ssh_tidak_menahan_worker() {
         let key_path = std::env::temp_dir().join(format!("sqlsan-key-{}", std::process::id()));
