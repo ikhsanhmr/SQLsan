@@ -1471,9 +1471,36 @@ async fn app_update_fetch(
     let version = update.version.clone();
     let raw = update.raw_json.clone();
     let bytes = update.download(|_, _| {}, || {}).await.map_err(err)?;
+    // Penjagaan downgrade: versi yang ditawarkan harus lebih baru dari yang
+    // berjalan. Versi lama tidak mengenal berkas pengaturan versi baru dan bisa
+    // merusak pengaturan pengguna, jadi pembaruan mundur ditolak dan dicatat.
+    let current = env!("CARGO_PKG_VERSION");
+    if !compare_versions(&version, current).is_gt() {
+        let _ = app_log_update(
+            state.clone(),
+            format!(
+                "update refused: offered version {version} is not newer than the running {current}"
+            ),
+        )
+        .await;
+        return Err(format!(
+            "the update server offers {version}, which is not newer than the installed {current}. It was refused to keep your settings safe."
+        ));
+    }
     let dir = updates_dir(&state);
     std::fs::create_dir_all(&dir).map_err(err)?;
-    std::fs::write(dir.join(format!("{version}.pkg")), &bytes).map_err(err)?;
+    // Tulis ke .part lalu rename: unduhan yang gagal di tengah (mis. ruang disk
+    // habis) tidak meninggalkan <versi>.pkg separuh yang menempati ruang.
+    let pkg = dir.join(format!("{version}.pkg"));
+    let part = dir.join(format!("{version}.pkg.part"));
+    if let Err(e) = std::fs::write(&part, &bytes) {
+        let _ = std::fs::remove_file(&part);
+        return Err(err(e));
+    }
+    if let Err(e) = std::fs::rename(&part, &pkg) {
+        let _ = std::fs::remove_file(&part);
+        return Err(err(e));
+    }
     let meta = serde_json::json!({ "version": version, "raw": raw });
     std::fs::write(dir.join("pending.json"), meta.to_string()).map_err(err)?;
     Ok(Some(CachedUpdate {

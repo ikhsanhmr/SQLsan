@@ -429,6 +429,12 @@ function syncWhereButton() {
   if (whereButtonEl) whereButtonEl.disabled = !grid.canUseWhere();
 }
 const grid = new ResultGrid({
+  // Keadaan Export diturunkan dari isi grid di satu tempat: hidup hanya kalau
+  // ada baris hasil. Tanpa ini tiap jalur (galat, batal, 0 baris) harus ingat
+  // mematikannya sendiri, dan jalur batal pernah lupa.
+  onRowsChange: (count) => {
+    exportBtn.disabled = count === 0 || queryRunning || connecting;
+  },
   onPage: (p) => void runCurrent(false, p),
   getEditable: () => !state.readOnly && state.editAllowed,
   onSelectionChange: () => syncDeleteButton(),
@@ -653,7 +659,8 @@ const sideSplit = el("div", {
     // Di jendela sempit panel kiri tidak boleh memakan lebih dari 120 px ruang
     // grid, jadi batas atasnya mengikuti lebar jendela.
     const max = window.innerWidth < 1000 ? 300 : 420;
-    return Math.max(168, Math.min(max, w));
+    // Sama dengan min-width .sidebar: di bawah 200 px baris filter terpotong.
+    return Math.max(200, Math.min(max, w));
   };
   sideSplit.addEventListener("pointerdown", (ev) => {
     startX = ev.clientX;
@@ -950,7 +957,9 @@ async function refreshConnections() {
 
 /// Bersihkan tampilan setelah sesi berakhir: putus koneksi biasa, atau sambung
 /// ulang yang gagal. Semua state yang bergantung pada sesi ikut direset.
-function clearConnectionView() {
+/// `keepRows` dipakai saat koneksi putus: baris terakhir tetap di layar sebagai
+/// konteks, tetapi ditandai basi, karena isinya bukan angka sekarang.
+function clearConnectionView(keepRows = false) {
   state.connected = false;
   state.databases = [];
   state.currentDb = "";
@@ -962,7 +971,7 @@ function clearConnectionView() {
   state.server = "";
   tree.innerHTML = "";
   dbCombo.innerHTML = "";
-  grid.clear();
+  if (!keepRows) grid.clear();
   hideTruncation();
   syncRowButtons();
   syncReadOnlyCombo();
@@ -1081,9 +1090,11 @@ async function connect(id: string, opts: { quiet?: boolean; keepDatabase?: boole
     setConnecting(false);
     return true;
   } catch (e) {
-    // tampilan tidak boleh tetap terlihat "tersambung" padahal sesinya gagal
+    // tampilan tidak boleh tetap terlihat "tersambung" padahal sesinya gagal.
+    // Baris hasil terakhir dipertahankan (dan ditandai basi oleh pemanggil)
+    // supaya konteks tidak hilang; yang dilepas hanya status sambungan.
     const cfg = state.connections.find((c) => c.id === id);
-    clearConnectionView();
+    clearConnectionView(grid.rowCount() > 0);
     setStatus("Connection failed.");
     if (!opts.quiet) {
       errorModal("Connection failed", e, {
@@ -1305,6 +1316,24 @@ async function runSql(sql: string, db?: string, table?: string) {
         onAction: () => void runSql(sql, db, table),
       });
       setStatus("Cancelled.");
+      return;
+    }
+    // Koneksi putus berbeda dari kueri yang salah: baris lama DIPERTAHANKAN
+    // tetapi ditandai basi, karena konteksnya masih berguna dan pengguna tidak
+    // boleh membaca angka lama sebagai angka sekarang. Penandanya hilang hanya
+    // setelah kueri baru berhasil (grid.setResult).
+    if (isConnectionLost(e) && grid.rowCount() > 0) {
+      exportBtn.disabled = true;
+      grid.markRowsStale("Connection lost.");
+      hideTruncation();
+      setStatus("Connection lost.");
+      errorModal("Connection lost", e, {
+        context: "The connection dropped while this statement was running.",
+        consequence:
+          "The rows on screen come from the previous query. Reconnect and run the query again to get current rows.",
+        retry: () => void runSql(sql, db, table),
+        reconnect: () => void connect(state.connectionId || "", { keepDatabase: true }),
+      });
       return;
     }
     // S6: hasil lama tidak boleh tampak seperti hasil query yang baru gagal.
@@ -1822,7 +1851,15 @@ async function withReconnect<T>(fn: () => Promise<T>): Promise<T> {
     isLost: isConnectionLost,
     canReconnect: () => inTauri() && Boolean(state.connectionId),
     reconnect: () => connect(state.connectionId, { quiet: true }),
-    onStatus: setStatus,
+    onStatus: (message) => {
+      setStatus(message);
+      // Koneksi putus: baris yang masih tampil berasal dari kueri sebelumnya dan
+      // tidak boleh dibaca sebagai angka sekarang. Penandanya dilepas hanya oleh
+      // hasil kueri baru (grid.setResult), bukan oleh sambungan yang pulih.
+      if (message.startsWith("Connection lost")) {
+        grid.markRowsStale("Connection lost.");
+      }
+    },
   });
 }
 

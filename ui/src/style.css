@@ -208,7 +208,9 @@ body {
 /* Sidebar boleh menyempit saat jendela kecil; lebarnya tidak boleh memaksa
    panel lain keluar layar. */
 .sidebar {
-  width: 252px; min-width: 168px; flex: 0 1 252px; display: flex; flex-direction: column;
+  /* Minimum 200 px: baris filter butuh 191 px isi supaya kotak "Search objects"
+     tidak terpotong di tepi kanan. Di bawah angka itu barisnya terpotong 24 px. */
+  width: 252px; min-width: 200px; flex: 0 1 252px; display: flex; flex-direction: column;
   background: var(--surface); border-right: 1px solid var(--border-soft);
 }
 /* Pegangan pengubah lebar panel kiri: 5 px, terlihat saat disorot atau diseret. */
@@ -414,6 +416,18 @@ body {
   font-size: var(--fs-115); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 
+/* Baris yang ditandai basi: baris tetap terlihat, tetapi panel menyatakannya
+   dengan garis atas dan satu baris keterangan di atas kepala kolom. */
+.grid.stale { border-top: 2px solid var(--warn-border); }
+.grid-stale {
+  align-items: center; gap: var(--sp-2); padding: 5px 10px;
+  border-bottom: 1px solid var(--warn-border); background: var(--warn-bg); color: var(--warn-text);
+  font-size: var(--fs-110); font-weight: 600;
+}
+/* Keadaan tanpa baris tidak butuh kontrol halaman: From/Rows ikut disembunyikan
+   bersama pager, bukan hanya pager-nya. */
+.pane-bottom:has(.grid.notice) .rt-num { display: none; }
+
 /* Peringatan (bukan galat): pengaturan yang diubah saat dimuat, dan ikon kecil
    di baris koneksi yang punya catatan. Merah disimpan untuk kegagalan yang
    membuat aplikasi berhenti. */
@@ -453,7 +467,11 @@ body {
    pemisahan itu: 6,38:1 terhadap baris gelap dan 3,37:1 terhadap isian terpilih
    di tema gelap, 5,58:1 terhadap putih dan 4,08:1 terhadap isian terang. */
 .grid-row.selected {
-  box-shadow: inset 2px 0 0 0 var(--grid-selected-edge), inset 0 0 0 1px var(--grid-selected-edge);
+  /* Cincin yang sama dengan cincin fokus, dipakai untuk SEMUA baris terpilih:
+     dengan tetikus :focus-visible bernilai false, jadi tanpa ini pengguna mouse
+     hanya melihat latar 1,13:1 dan tidak tahu baris mana yang akan dihapus atau
+     disalin. Cincin fokus (keyboard) menambah ketebalan, bukan menjadi syarat. */
+  box-shadow: inset 2px 0 0 0 var(--grid-selected-edge), inset 0 0 0 2px var(--focus-ring);
 }
 /* Rujukan revisi 2: di dalam baris terpilih teks redup naik ke --text, sebab
    --teks-redup di atas isian terpilih hanya 3,42:1 di tema gelap dan 4,00:1 di
@@ -475,7 +493,9 @@ body {
   position: relative; z-index: 1;
 }
 .grid-row.selected:focus-visible {
-  box-shadow: inset 2px 0 0 0 var(--grid-selected-edge), inset 0 0 0 2px var(--focus-ring);
+  /* Keyboard: cincinnya lebih tebal, jadi pengguna keyboard tetap bisa
+     membedakan "terpilih" dari "terpilih dan sedang difokus". */
+  box-shadow: inset 2px 0 0 0 var(--grid-selected-edge), inset 0 0 0 3px var(--focus-ring);
 }
 .grid-cell {
   flex: 0 0 150px; padding: 0 8px; border-bottom: 1px solid var(--grid-line-soft);
@@ -486,6 +506,9 @@ body {
   border-bottom: none; color: var(--muted); font-size: var(--fs-105); font-weight: 700;
   letter-spacing: .04em; cursor: pointer; user-select: none;
 }
+/* "#" adalah kepala kolom nomor baris. Ukurannya disamakan dengan angka di
+   bawahnya (12 px), supaya tidak terlihat lebih kecil daripada isinya. */
+.grid-row.head-row .grid-cell.rownum { font-size: var(--fs-120); letter-spacing: 0; }
 .grid-row.head-row .grid-cell.sorted { color: var(--accent); }
 .grid-cell.rownum {
   /* Nomor baris tidak boleh terpotong: lebarnya dari jumlah digit (--rownum-digits,
