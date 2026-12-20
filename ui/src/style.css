@@ -1165,3 +1165,15 @@ input:disabled, select:disabled, textarea:disabled, button:disabled {
 .erd-key-fk { fill: var(--accent); }
 .erd-wrap svg { cursor: grab; }
 .erd-wrap svg:active { cursor: grabbing; }
+
+/* Peringatan hasil banding data yang terpotong. Memakai token peringatan yang
+   sama dengan chip pemotongan (--warn-bg/--warn-border/--warn-text), ditambah
+   berat dan ikon supaya terbaca sebagai peringatan pada pandangan pertama,
+   bukan sebagai paragraf biasa. */
+.data-sync-warning,
+.confirm-warning {
+  font-weight: 600;
+  font-size: var(--fs-120);
+  display: block;
+}
+.confirm-warning { margin: 0 0 var(--sp-3); }
