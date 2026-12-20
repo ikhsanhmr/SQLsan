@@ -367,6 +367,26 @@ export function renderErdSvg(nodes: ErdNode[], edges: ErdEdge[]): SVGSVGElement 
   // semuanya keluar di titik yang sama, dua garis berjalan sejajar beberapa
   // piksel dan terbaca sebagai satu garis ganda.
   const exits = new Map<string, number>();
+  // Jumlah koneksi per sisi kotak, untuk menyebar titik keluar-masuk. Dulu semua
+  // relasi dari satu kolom keluar di satu titik, jadi dua belas garis menumpuk
+  // dan terbaca seperti satu garis tebal.
+  const totalKeluar = new Map<string, number>();
+  const totalMasuk = new Map<string, number>();
+  for (const e of edges) {
+    if (!pos.has(e.from) || !pos.has(e.to) || e.from === e.to) continue;
+    totalKeluar.set(e.from, (totalKeluar.get(e.from) ?? 0) + 1);
+    totalMasuk.set(e.to, (totalMasuk.get(e.to) ?? 0) + 1);
+  }
+  const masukTerpakai = new Map<string, number>();
+  // Geser titik sebar supaya tetap di dalam kotak: maksimum 6 px per koneksi,
+  // dan tidak melewati tepi atas/bawah kotak.
+  const sebar = (indeks: number, total: number, dasar: number, tinggi: number, atas: number): number => {
+    if (total <= 1) return dasar;
+    const langkah = Math.min(6, (tinggi - 16) / Math.max(1, total - 1));
+    const geser = (indeks - (total - 1) / 2) * langkah;
+    const y = dasar + geser;
+    return Math.min(atas + tinggi - 6, Math.max(atas + 6, y));
+  };
 
   // Dua lintasan: pertama hitung dan gambar semua rute, lalu tempatkan label
   // pada ruang yang tidak dilewati segmen mana pun. Kalau label diletakkan
@@ -384,12 +404,16 @@ export function renderErdSvg(nodes: ErdNode[], edges: ErdEdge[]): SVGSVGElement 
     const x1 = fromRight ? a.x + ERD_NODE_WIDTH : a.x;
     // Keluar dari baris kolom FK-nya sendiri. ERD_EXIT_GAP hanya cadangan untuk
     // kolom yang tidak ditemukan di kotak tabel, supaya relasinya tidak hilang.
-    const y1 =
+    const y1Dasar =
       (e.column ? barisKeluar(a, e.column) : null) ?? a.y + ERD_HEADER - 6 + keluar * ERD_EXIT_GAP;
+    const y1 = sebar(keluar, totalKeluar.get(e.from) ?? 1, y1Dasar, a.height, a.y);
     const x2 = fromRight ? b.x : b.x + ERD_NODE_WIDTH;
     // Panah masuk di baris kolom yang dirujuk, bukan di kepala kotak: pembaca
     // melihat kolom mana yang menjadi tujuan relasi.
-    const y2 = barisKeluar(b, e.refColumn ?? "id") ?? b.y + ERD_HEADER - 6;
+    const masuk = masukTerpakai.get(e.to) ?? 0;
+    masukTerpakai.set(e.to, masuk + 1);
+    const y2Dasar = barisKeluar(b, e.refColumn ?? "id") ?? b.y + ERD_HEADER - 6;
+    const y2 = sebar(masuk, totalMasuk.get(e.to) ?? 1, y2Dasar, b.height, b.y);
 
     // Rute lurus hanya dipakai kalau benar-benar tidak ada kotak tabel lain di
     // antaranya. Tanpa pemeriksaan ini, garis pesanan->kurir melintas di
@@ -431,8 +455,22 @@ export function renderErdSvg(nodes: ErdNode[], edges: ErdEdge[]): SVGSVGElement 
   // garis rute lain. Garis penunjuk pendek menghubungkan tiap label ke ruas
   // rutenya sendiri, supaya pasangan label-garis tetap terbaca.
   const jumlahJalur = lane;
+  // Label yang sama untuk beberapa relasi ditulis SEKALI dengan jumlahnya.
+  // Dua belas label "inti_id → inti.id" yang bertumpuk tidak terbaca siapa pun;
+  // "12 tables → inti.id" mengatakan hal yang sama dalam satu baris. Garisnya
+  // tetap digambar satu per satu.
+  const hitungLabel = new Map<string, number>();
+  for (const r of rute) hitungLabel.set(r.edge.label, (hitungLabel.get(r.edge.label) ?? 0) + 1);
+  const labelSudah = new Set<string>();
   rute.forEach((r, i) => {
-    const teks = fitLabel(r.edge.label);
+    const jumlah = hitungLabel.get(r.edge.label) ?? 1;
+    const teksPenuh =
+      jumlah > 1
+        ? `${jumlah} tables ${r.edge.label.slice(r.edge.label.indexOf("→"))}`
+        : r.edge.label;
+    if (labelSudah.has(teksPenuh)) return;
+    labelSudah.add(teksPenuh);
+    const teks = fitLabel(teksPenuh);
     const lebar = labelWidth(teks);
     const tinggi = 13;
     const terpanjang = r.segs.reduce((a, b) => (panjangSegmen(b) > panjangSegmen(a) ? b : a));

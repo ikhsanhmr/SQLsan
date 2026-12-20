@@ -482,3 +482,39 @@ describe("batas jumlah tetangga", () => {
     expect(dipotong).toBe(0);
   });
 });
+
+describe("label berulang dan titik keluar yang menumpuk", () => {
+  const tabel = [
+    { name: "inti", columns: ["id", "nama"], primary_key: ["id"] },
+    { name: "t1", columns: ["id", "inti_id"], primary_key: ["id"] },
+    { name: "t2", columns: ["id", "inti_id"], primary_key: ["id"] },
+    { name: "t3", columns: ["id", "inti_id"], primary_key: ["id"] },
+  ];
+  const fks = ["t1", "t2", "t3"].map((t) => ({
+    table: t,
+    ref_table: "inti",
+    columns: ["inti_id"],
+    ref_columns: ["id"],
+  }));
+
+  it("label yang sama ditulis sekali dengan jumlahnya, garisnya tetap tiga", () => {
+    const { nodes, edges } = layoutErd(tabel, fks);
+    const svg = renderErdSvg(nodes, edges);
+    const label = [...svg.querySelectorAll("text.erd-edge-label")].map((t) => t.textContent);
+    expect(label).toHaveLength(1);
+    expect(label[0]).toContain("3 tables");
+    expect(label[0]).toContain("inti.id");
+    expect(svg.querySelectorAll("path.erd-edge")).toHaveLength(3);
+  });
+
+  it("tiga relasi dari kolom yang sama tidak keluar di satu titik", () => {
+    const { nodes, edges } = layoutErd(tabel, fks);
+    const svg = renderErdSvg(nodes, edges);
+    const mulai = [...svg.querySelectorAll("path.erd-edge")].map((p) => {
+      const d = p.getAttribute("d") ?? "";
+      const angka = d.match(/-?\d+/g)!.map(Number);
+      return angka[1];
+    });
+    expect(new Set(mulai).size).toBe(3);
+  });
+});
