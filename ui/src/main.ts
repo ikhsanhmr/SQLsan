@@ -1643,6 +1643,8 @@ async function addRowDialog() {
       text: "Ticking NULL turns that column's value box off. Leave it unticked to send a value; an empty text box sends an empty string, not NULL.",
     }),
   );
+  // Flag untuk tombol yang hanya tetap terbuka kalau aksinya gagal.
+  let selesai = false;
   modal({
     title: "Add row",
     wide: true,
@@ -1652,6 +1654,8 @@ async function addRowDialog() {
       {
         label: "Insert",
         primary: true,
+        // Dialog tetap terbuka: tombol ini mengisi hasil di dalam dialog.
+        keepOpen: () => !selesai,
         onClick: async () => {
           const values: [string, { t: string; v?: string | number }][] = [];
           for (const plan of plans) {
@@ -1663,7 +1667,7 @@ async function addRowDialog() {
             const raw = input.value;
             if (plan.required && raw.trim() === "") {
               toast(`Column ${plan.name} is NOT NULL, so it needs a value.`, "err");
-              return false;
+              return;
             }
             if (plan.autoIncrement && raw.trim() === "") {
               // biarkan server memilih nilainya: kolom ini tidak dikirim
@@ -1680,9 +1684,10 @@ async function addRowDialog() {
             }
           }
           await grid.insertRow(values as never);
-          return true;
-        },
-      },
+          selesai = true;
+          return;
+            },
+    },
     ],
   });
 }
@@ -1770,6 +1775,8 @@ function historyDialog() {
     );
     host.append(r);
   }
+  // Flag untuk tombol yang hanya tetap terbuka kalau aksinya gagal.
+  let selesai = false;
   modal({
     title: "History",
     wide: true,
@@ -1778,13 +1785,16 @@ function historyDialog() {
       { label: "Close" },
       {
         label: "Clear history",
+        // Dialog tetap terbuka: tombol ini mengisi hasil di dalam dialog.
+        keepOpen: () => !selesai,
         onClick: async () => {
-          if (!(await confirmDialog("Clear history", "Clear all history for this connection?", true, "Clear history"))) return false;
+          if (!(await confirmDialog("Clear history", "Clear all history for this connection?", true, "Clear history"))) return;
           clearHistory(state.connectionId || "no-connection");
           toast("History cleared.");
-          return true;
-        },
-      },
+          selesai = true;
+          return;
+            },
+    },
     ],
   });
 }
@@ -1931,18 +1941,20 @@ function savedQueriesDialog() {
       {
         label: "Save current query",
         primary: true,
+        // Dialog tetap terbuka: tombol ini mengisi hasil di dalam dialog.
+        keepOpen: true,
         onClick: async () => {
           const sql = editor.activeSql().trim();
           if (!sql) {
             toast("The editor is empty.", "err");
-            return false;
+            return;
           }
           const name = await promptDialog("Save query", "Name for this query", `Query ${listSaved(conn).length + 1}`);
-          if (!name) return false;
+          if (!name) return;
           saveQuery(conn, name.trim(), sql);
           render();
           toast(`Saved ${name}.`);
-          return false;
+          return;
         },
       },
     ],

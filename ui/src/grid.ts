@@ -1029,7 +1029,7 @@ export class ResultGrid {
               key: this.keyPairs(row),
               values: [[column, edited]],
             });
-            return false;
+            return;
           },
         },
       ],

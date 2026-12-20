@@ -275,6 +275,8 @@ export function connectionDialog(
       }),
     );
   }
+  // Flag untuk tombol yang hanya tetap terbuka kalau aksinya gagal.
+  let selesai = false;
   modal({
     title: existing ? `Edit connection: ${existing.name}` : "New connection",
     body,
@@ -283,22 +285,26 @@ export function connectionDialog(
       { label: "Cancel" },
       {
         label: "Test connection",
+        // Dialog tetap terbuka: tombol ini mengisi hasil di dalam dialog.
+        keepOpen: true,
         onClick: async () => {
-          if (!checkForm()) return false;
+          if (!checkForm()) return;
           try {
             const info = await api.testConnection(collect(), password.value || null);
             toast(`Connected: ${info.version}`);
           } catch (e) {
             errorModal("Connection test failed", describeError(e));
           }
-          return false;
+          return;
         },
       },
       {
         label: "Save",
         primary: true,
+        // Dialog tetap terbuka: tombol ini mengisi hasil di dalam dialog.
+        keepOpen: () => !selesai,
         onClick: async () => {
-          if (!checkForm()) return false;
+          if (!checkForm()) return;
           try {
             // F23: menyimpan koneksi yang sedang aktif memutus sesi di backend.
             // Sambung ulang otomatis supaya tampilan tidak menampilkan "tersambung"
@@ -321,7 +327,7 @@ export function connectionDialog(
               if (!ok) {
                 // pembungkus sudah menampilkan penyebab kegagalan dan mereset tampilan
                 toast("Connection saved, but reconnecting failed. See the error dialog.", "err");
-                return false;
+                return;
               }
               toast("Connection saved. Reconnected with the new settings.");
             } else {
@@ -329,10 +335,11 @@ export function connectionDialog(
             }
           } catch (e) {
             errorModal("Failed to save connection", describeError(e));
-            return false;
+            return;
           }
-        },
-      },
+              selesai = true;
+            },
+            },
     ],
   });
 }

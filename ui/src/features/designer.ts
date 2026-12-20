@@ -271,11 +271,13 @@ export async function designTableDialog(db: string, table: string | null, onDone
       { label: "Close" },
       {
         label: "Preview SQL",
+        // Dialog tetap terbuka: tombol ini mengisi hasil di dalam dialog.
+        keepOpen: true,
         onClick: async () => {
           const problems = validateDesign(design);
           if (problems.length) {
             errorModal("Check the table design", problems.join("\n"));
-            return false;
+            return;
           }
           try {
             // Pratinjau TIDAK boleh mengeksekusi apa pun: pakai perintah preview.
@@ -288,17 +290,19 @@ export async function designTableDialog(db: string, table: string | null, onDone
           } catch (e) {
             errorModal("Preview failed", e);
           }
-          return false;
+          return;
         },
       },
       {
         label: existing ? "Apply ALTER" : "Create table",
         primary: true,
+        // Dialog tetap terbuka: tombol ini mengisi hasil di dalam dialog.
+        keepOpen: true,
         onClick: async () => {
           const problems = validateDesign(design);
           if (problems.length) {
             errorModal("Check the table design", problems.join("\n"));
-            return false;
+            return;
           }
           const preview = existing
             ? await api.previewAlterTable(existing, design).catch(() => [])
@@ -306,7 +310,7 @@ export async function designTableDialog(db: string, table: string | null, onDone
           const text = preview.filter(Boolean).join("\n");
           if (!text.trim()) {
             toast(existing ? "No changes." : "Nothing to create.");
-            return false;
+            return;
           }
           // Kolom yang akan dihapus harus disebut namanya sebelum DDL dijalankan.
           const dropped = existing
@@ -341,16 +345,16 @@ export async function designTableDialog(db: string, table: string | null, onDone
                   .previewAlterTable(existing!, design)
                   .catch(() => []);
                 const renamedText = renamed.filter(Boolean).join("\n");
-                if (!(await confirmDialog("Apply DDL", renamedText, destructiveSql(renamedText), "Apply changes"))) return false;
+                if (!(await confirmDialog("Apply DDL", renamedText, destructiveSql(renamedText), "Apply changes"))) return;
                 try {
                   const sqls = await api.alterTable(existing!, design);
                   toast(sqls.length ? `${sqls.length} ALTER statements executed.` : "No changes.");
                   onDone();
                 } catch (e) {
                   errorModal("Failed to apply changes", e);
-                  return false;
+                  return;
                 }
-                return false;
+                return;
               }
             }
           }
@@ -361,9 +365,9 @@ export async function designTableDialog(db: string, table: string | null, onDone
               true,
               "Drop columns",
             );
-            if (!okDrop) return false;
+            if (!okDrop) return;
           }
-          if (!(await confirmDialog("Apply DDL", text, destructiveSql(text), "Apply changes"))) return false;
+          if (!(await confirmDialog("Apply DDL", text, destructiveSql(text), "Apply changes"))) return;
           try {
             if (existing) {
               const sqls = await api.alterTable(existing, design);
@@ -375,7 +379,7 @@ export async function designTableDialog(db: string, table: string | null, onDone
             onDone();
           } catch (e) {
             errorModal("Failed to apply changes", e);
-            return false;
+            return;
           }
         },
       },

@@ -76,7 +76,13 @@ export async function usersDialog() {
     title: "Users & privileges",
     wide: true,
     body: el("div", { class: "split" }, [list, grants]),
-    buttons: [{ label: "Close" }, { label: "＋ New user", onClick: newUser }],
+    buttons: [
+      { label: "Close" },
+      // Rantai kotak isian dan konfirmasi tampil DI ATAS dialog ini; tanpa
+      // keepOpen, menutup kotak terakhir (termasuk saat dibatalkan) ikut
+      // menutup dialog privileges.
+      { label: "＋ New user", keepOpen: true, onClick: newUser },
+    ],
   });
 }
 
@@ -109,6 +115,8 @@ async function privilegeDialog(user: string, host: string, setelah: () => void) 
   const pilihan = (sel: HTMLSelectElement) =>
     [...sel.selectedOptions].map((o) => o.value);
 
+  // Flag untuk tombol yang hanya tetap terbuka kalau aksinya gagal.
+  let selesai = false;
   modal({
     title: `Privileges · ${user}@${host}`,
     body: el("div", { class: "form" }, [
@@ -124,26 +132,28 @@ async function privilegeDialog(user: string, host: string, setelah: () => void) 
       {
         label: "Review SQL",
         primary: true,
+        // Dialog tetap terbuka: tombol ini mengisi hasil di dalam dialog.
+        keepOpen: () => !selesai,
         onClick: async () => {
           const scope = cakupan.value as "global" | "database" | "table";
           const db = database.value.trim();
           const tb = tabel.value.trim();
           if (scope !== "global" && !db) {
             toast("Enter the database first.", "err");
-            return false;
+            return;
           }
           if (scope === "table" && !tb) {
             toast("Enter the table name first.", "err");
-            return false;
+            return;
           }
           let sql = "";
           try {
             sql = await api.privilegePreview(user, host, scope, db, tb, pilihan(beri), pilihan(cabut));
           } catch (e) {
             errorModal("Failed to prepare the statements", e);
-            return false;
+            return;
           }
-          if (!(await confirmDialog("Run these statements", sql, true, "Run statements"))) return false;
+          if (!(await confirmDialog("Run these statements", sql, true, "Run statements"))) return;
           try {
             await api.applyPrivileges(sql);
             toast("Privileges updated.");
@@ -151,9 +161,10 @@ async function privilegeDialog(user: string, host: string, setelah: () => void) 
           } catch (e) {
             errorModal("Failed to change privileges", e);
           }
-          return true;
-        },
-      },
+          selesai = true;
+          return;
+            },
+    },
     ],
   });
 }
@@ -198,7 +209,12 @@ export async function processListDialog() {
     title: "Process list",
     wide: true,
     body: host,
-    buttons: [{ label: "Close" }, { label: "Reload", onClick: () => void load() }],
+    buttons: [
+      { label: "Close" },
+      // Reload mengisi ulang daftar di dalam dialog; dulu tombol ini menutup
+      // dialognya sendiri sehingga daftar tidak pernah terlihat diperbarui.
+      { label: "Reload", keepOpen: true, onClick: () => void load() },
+    ],
   });
 }
 

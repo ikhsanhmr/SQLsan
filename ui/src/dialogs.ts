@@ -38,8 +38,20 @@ export function describeError(err: unknown): string {
 export type ModalButton = {
   label: string;
   primary?: boolean;
-  /** Kembalikan false untuk membatalkan penutupan dialog. */
-  onClick?: (close: () => void) => unknown;
+  /**
+   * Aksi tombol. Nilai kembaliannya TIDAK menentukan apa pun: apakah dialog
+   * ditutup dinyatakan oleh `keepOpen`. Dulu dialog ditutup setiap kali handler
+   * tidak mengembalikan false, sehingga tombol yang lupa mengembalikannya
+   * menutup dialognya sendiri - termasuk dialog yang hasilnya baru muncul
+   * setelah tombolnya ditekan.
+   */
+  onClick?: (close: () => void) => void | Promise<void>;
+  /**
+   * Dialog TETAP terbuka sesudah tombol ini ditekan. Dipakai tombol yang
+   * mengisi hasil di dalam dialog (Compare, Reload, EXPLAIN). Tombol yang tidak
+   * menyatakannya menutup dialog - perilaku bawaan yang tidak berubah.
+   */
+  keepOpen?: boolean | (() => boolean);
   /**
    * Dipanggil dengan elemen tombolnya. Dipakai dialog yang label aksinya baru
    * diketahui setelah hasilnya terbaca (mis. "Run" menjadi "Run partial sync").
@@ -136,8 +148,12 @@ export function modal(opts: ModalOptions): () => void {
       all.forEach((x) => (x.disabled = true));
       box.setAttribute("aria-busy", "true");
       try {
-        const r = b.onClick ? await b.onClick(close) : undefined;
-        if (r !== false) close();
+        await b.onClick?.(close);
+        // Boolean langsung: selalu tetap terbuka. Fungsi: diperiksa SESUDAH
+        // aksi, untuk tombol yang hanya tetap terbuka kalau aksinya gagal
+        // (mis. formulir yang isinya belum sah).
+        const tetap = typeof b.keepOpen === "function" ? b.keepOpen() : b.keepOpen === true;
+        if (!tetap) close();
       } catch (e) {
         // Judul harus menyebut apa yang gagal, bukan hanya nama tombolnya.
         errorModal(`${b.label} failed`, e);
@@ -355,9 +371,10 @@ export function errorModal(title: string, err: unknown, opts: ErrorModalOptions 
   if (reconnect) {
     buttons.push({
       label: "Reconnect",
+      // Menyambung ulang dari dalam dialog galat: dialog ditutup, perilaku lama
+      // dipertahankan dan sekarang dinyatakan (bukan lewat nilai kembalian).
       onClick: () => {
         reconnect();
-        return true;
       },
     });
   }
@@ -372,8 +389,9 @@ export function errorModal(title: string, err: unknown, opts: ErrorModalOptions 
             : "The message could not be copied. Select the text in the dialog and press Ctrl+C.",
           ok ? "ok" : "err",
         );
-        return false; // dialog tetap terbuka supaya pesan masih bisa dibaca
       },
+      // Dialog tetap terbuka supaya pesan masih bisa dibaca dan disalin lagi.
+      keepOpen: true,
     },
     { label: "Close" },
   );
@@ -384,7 +402,6 @@ export function errorModal(title: string, err: unknown, opts: ErrorModalOptions 
       label: "Run again",
       onClick: () => {
         opts.retry?.();
-        return true;
       },
     });
   }
@@ -394,8 +411,8 @@ export function errorModal(title: string, err: unknown, opts: ErrorModalOptions 
       label: "Open log",
       onClick: () => {
         openSessionLog();
-        return false;
       },
+      keepOpen: true,
     });
   }
   if (canOpenSettings) {

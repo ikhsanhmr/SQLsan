@@ -208,6 +208,8 @@ export function importCsvDialog(databases: DatabaseInfo[], db?: string, table?: 
     ]),
   ]);
 
+  // Flag untuk tombol yang hanya tetap terbuka kalau aksinya gagal.
+  let selesai = false;
   modal({
     title: "Import CSV",
     wide: true,
@@ -217,39 +219,41 @@ export function importCsvDialog(databases: DatabaseInfo[], db?: string, table?: 
       {
         label: "Import",
         primary: true,
+        // Dialog tetap terbuka: tombol ini mengisi hasil di dalam dialog.
+        keepOpen: () => !selesai,
         onClick: async (close) => {
           const tableName = tableInput.value.trim();
           if (!tableName) {
             toast("Target table is empty.", "err");
-            return false;
+            return;
           }
           if (!fileLoaded) {
             toast("Choose a CSV file first.", "err");
-            return false;
+            return;
           }
           const data = dataRows();
           // Berkas tanpa baris data tidak bisa diperbaiki dengan memetakan
           // kolom, jadi dikatakan lebih dulu.
           if (!data.length) {
             toast("This file has no data rows to import.", "err");
-            return false;
+            return;
           }
           const mapped = mapping.filter((m) => m.target);
           if (!mapped.length) {
             toast("Map at least one column.", "err");
-            return false;
+            return;
           }
           const double = duplicateTargets(mapping);
           if (double.length) {
             toast(`Two source columns point at "${double[0]}". Give each target one source column, or skip one.`, "err");
-            return false;
+            return;
           }
           if (data.length > MAX_IMPORT) {
             toast(
               `This file has ${data.length} rows. The dialog imports up to ${MAX_IMPORT} rows at a time; split the file and import the parts.`,
               "err",
             );
-            return false;
+            return;
           }
           if (abortBox.checked && data.length > BIG_IMPORT) {
             toast(`Importing ${data.length} rows in one transaction. This can take a while.`, "err");
@@ -310,11 +314,12 @@ export function importCsvDialog(databases: DatabaseInfo[], db?: string, table?: 
                 ? "Every row was rolled back, so the table is unchanged."
                 : "Rows imported before the failure are already in the table.",
             });
-            return false;
+            return;
           }
-          return true;
-        },
-      },
+          selesai = true;
+          return;
+            },
+    },
     ],
   });
 }
