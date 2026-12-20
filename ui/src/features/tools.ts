@@ -346,7 +346,16 @@ export async function syncDialog(
       el("label", { class: "field" }, [el("span", { text: "Target database" }), targetDb]),
       summary,
       out,
-      el("p", { class: "hint", text: "The script is always shown first; nothing runs automatically." }),
+      el("p", {
+        class: "hint",
+        text: "The script is always shown first; nothing runs automatically. Destructive changes (DROP TABLE, DROP COLUMN, TRUNCATE, MODIFY/CHANGE, NOT NULL without a default) are listed last with the reason each one is risky.",
+      }),
+      // Pengguna perlu tahu batas perbandingan ini, supaya "tidak ada beda"
+      // tidak dibaca sebagai "semua sama".
+      el("p", {
+        class: "hint",
+        text: "Compared: tables, columns (type, length, nullability, default, extra, comment, charset, collation), indexes, and foreign keys. Not compared: row data (use table data sync), triggers, views, procedures, functions and events, table options such as engine and AUTO_INCREMENT, CHECK constraints, and partitioning.",
+      }),
     ]),
     buttons: [
       { label: "Close" },

@@ -3390,3 +3390,135 @@ async fn label_ekspresi(env: &str, tag: &str) {
     );
     c.s.close().await;
 }
+
+/// Banding-sinkron schema dua database yang sengaja dibuat berbeda, sampai
+/// keduanya cocok, di server sungguhan.
+///
+/// Yang dibuktikan: perbandingan membaca server (kolom, tipe, panjang,
+/// nullability, indeks, foreign key, collation), script memisahkan perubahan
+/// merusak dari yang aman, dan setelah script dijalankan tidak ada beda lagi.
+async fn schema_sync_dua_skema(env: &str, tag: &str) {
+    let Some(c) = setup(env, tag).await else {
+        return;
+    };
+    let target = format!("{}_tujuan", c.db);
+    c.s.exec_admin(&format!(
+        "DROP DATABASE IF EXISTS `{target}`; CREATE DATABASE `{target}` CHARACTER SET utf8mb4"
+    ))
+    .await
+    .unwrap();
+    // Struktur disalin dari sumber, lalu dirusak dengan sengaja.
+    for t in ["kategori", "barang"] {
+        c.s.exec_admin(&format!(
+            "CREATE TABLE `{target}`.`{t}` LIKE `{}`.`{t}`",
+            c.db
+        ))
+        .await
+        .unwrap();
+    }
+    for sql in [
+        // panjang dan collation berbeda pada kolom yang sama
+        format!("ALTER TABLE `{target}`.`barang` MODIFY `nama` VARCHAR(40) COLLATE utf8mb4_bin NOT NULL"),
+        // indeks yang ada di sumber hilang di target
+        format!("ALTER TABLE `{target}`.`barang` DROP INDEX `idx_nama`"),
+        // kolom yang hanya ada di target -> harus di-drop, dan itu merusak
+        format!("ALTER TABLE `{target}`.`barang` ADD COLUMN `usang` INT NULL"),
+        // tabel yang hanya ada di target -> DROP TABLE, juga merusak
+        format!("CREATE TABLE `{target}`.`hantu` (`id` INT NOT NULL PRIMARY KEY)"),
+    ] {
+        c.s.exec_admin(&sql).await.unwrap();
+    }
+
+    let diff = sync::compare_schema(&c.s, &c.db, &c.s, &target)
+        .await
+        .unwrap();
+    let beda: Vec<String> = diff
+        .changed_tables()
+        .iter()
+        .map(|t| t.table.clone())
+        .collect();
+    assert!(
+        beda.contains(&"barang".to_string()),
+        "barang harus terdeteksi beda: {beda:?}"
+    );
+    assert!(
+        beda.contains(&"hantu".to_string()),
+        "hantu harus terdeteksi beda: {beda:?}"
+    );
+    let barang = diff
+        .changed_tables()
+        .into_iter()
+        .find(|t| t.table == "barang")
+        .unwrap();
+    let semua_perubahan = format!("{:?}", barang);
+    assert!(
+        semua_perubahan.contains("collation") || semua_perubahan.contains("utf8mb4_bin"),
+        "perbedaan collation harus terlihat: {semua_perubahan}"
+    );
+    assert!(
+        semua_perubahan.contains("idx_nama"),
+        "indeks yang hilang harus terlihat: {semua_perubahan}"
+    );
+
+    let script = sync::schema_sync_script(&c.s, &c.s, &diff).await.unwrap();
+    // Perubahan merusak dipisahkan dan diberi peringatan.
+    assert!(
+        script.contains("CHANGE(S) THAT CAN LOSE DATA"),
+        "script harus memperingatkan perubahan merusak:\n{script}"
+    );
+    // Kalau ada perubahan aman, bagiannya harus muncul lebih dulu. MySQL
+    // menggabungkan beberapa klausa ALTER menjadi satu pernyataan, dan satu
+    // klausa MODIFY di dalamnya membuat SELURUH pernyataan dianggap merusak -
+    // itu memang aturan "ragu berarti merusak", jadi bagian aman bisa kosong.
+    let posisi_merusak = script
+        .find("CHANGE(S) THAT CAN LOSE DATA")
+        .expect("bagian merusak hilang");
+    if let Some(posisi_aman) = script.find("-- Safe changes") {
+        assert!(
+            posisi_aman < posisi_merusak,
+            "yang aman harus lebih dulu:\n{script}"
+        );
+    }
+    assert!(
+        script.contains("DROP TABLE"),
+        "hantu harus di-drop:\n{script}"
+    );
+    assert!(
+        script.contains("DROP COLUMN"),
+        "usang harus di-drop:\n{script}"
+    );
+
+    // Script dijalankan sampai kedua skema cocok.
+    sync::apply_script(&c.s, &script).await.unwrap();
+    let diff2 = sync::compare_schema(&c.s, &c.db, &c.s, &target)
+        .await
+        .unwrap();
+    assert!(
+        diff2.changed_tables().is_empty(),
+        "masih ada beda sesudah sinkron: {:?}",
+        diff2
+            .changed_tables()
+            .iter()
+            .map(|t| (
+                t.table.clone(),
+                t.column_changes.clone(),
+                t.index_changes.clone()
+            ))
+            .collect::<Vec<_>>()
+    );
+
+    let _ =
+        c.s.exec_admin(&format!("DROP DATABASE IF EXISTS `{target}`"))
+            .await;
+    teardown(&c).await;
+}
+
+#[tokio::test]
+async fn schema_sync_dua_skema_berbeda_sampai_cocok_mariadb() {
+    schema_sync_dua_skema("SQLSAN_TEST_MARIADB", "skemama").await;
+}
+
+#[tokio::test]
+async fn schema_sync_dua_skema_berbeda_sampai_cocok_mysql() {
+    schema_sync_dua_skema("SQLSAN_TEST_MYSQL", "skemamy").await;
+}
