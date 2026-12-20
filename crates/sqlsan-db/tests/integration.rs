@@ -1456,7 +1456,15 @@ async fn create_user_mengutip_password_dengan_benar() {
         .expect("create user harus berhasil");
     // user benar-benar bisa login dengan password itu
     // user baru tidak punya hak pada database uji, jadi sambung tanpa default db
-    let cfg = ConnectionConfig::new("uji", "127.0.0.1", 3306, &user);
+    // Host dan port diambil dari SQLSAN_TEST_MYSQL, bukan ditulis 3306: server uji
+    // bisa berjalan di port lain, dan uji yang menulis port sendiri akan gagal
+    // atau - lebih buruk - diam-diam menguji server yang salah.
+    let dasar = parse_env("SQLSAN_TEST_MYSQL").expect("SQLSAN_TEST_MYSQL");
+    let cfg = ConnectionConfig {
+        user: user.clone(),
+        default_database: String::new(),
+        ..dasar
+    };
     let s = Session::connect(&cfg, pw).await;
     assert!(
         s.is_ok(),
@@ -3389,4 +3397,58 @@ async fn label_ekspresi(env: &str, tag: &str) {
         kolom.server_type, kolom.type_name
     );
     c.s.close().await;
+}
+
+/// P1-1: user MySQL 8 dengan caching_sha2_password harus bisa masuk tanpa TLS.
+///
+/// Cacat aslinya: membuat user lalu tidak bisa memakainya. Uji ini membuat user
+/// lewat jalur yang sama dengan aplikasi, lalu menyambung sebagai user itu -
+/// sekali tanpa TLS (jalur RSA) dan sekali dengan TLS (sertifikat bawaan server).
+#[tokio::test]
+async fn user_caching_sha2_bisa_masuk_tanpa_tls_dan_dengan_tls() {
+    let Some(c) = setup("SQLSAN_TEST_MYSQL", "sha2").await else {
+        return;
+    };
+    let user = format!("sqlsan_sha2_{}", std::process::id());
+    let pw = "rahasia_sha2_pw";
+    let _ =
+        c.s.exec_admin(&format!("DROP USER IF EXISTS '{user}'@'%'"))
+            .await;
+    c.s.exec_admin(&format!(
+        "CREATE USER '{user}'@'%' IDENTIFIED WITH caching_sha2_password BY '{pw}'"
+    ))
+    .await
+    .unwrap();
+    c.s.exec_admin(&format!("GRANT SELECT ON `{}`.* TO '{user}'@'%'", c.db))
+        .await
+        .unwrap();
+
+    let dasar = parse_env("SQLSAN_TEST_MYSQL").unwrap();
+    for mode in [SslMode::Disabled, SslMode::Required] {
+        let cfg = ConnectionConfig {
+            user: user.clone(),
+            default_database: c.db.clone(),
+            ssl_mode: mode,
+            ..dasar.clone()
+        };
+        let sesi = match Session::connect(&cfg, pw).await {
+            Ok(s) => s,
+            Err(e) => panic!("login sebagai {user} dengan mode {mode:?} gagal: {e}"),
+        };
+        let rs = sesi
+            .fetch_admin("SELECT CURRENT_USER() AS u", 10)
+            .await
+            .unwrap();
+        let siapa = rs.rows[0][0].as_text().unwrap_or_default();
+        assert!(
+            siapa.starts_with(&user),
+            "tersambung sebagai {siapa}, bukan {user}"
+        );
+        sesi.close().await;
+    }
+
+    let _ =
+        c.s.exec_admin(&format!("DROP USER IF EXISTS '{user}'@'%'"))
+            .await;
+    teardown(&c).await;
 }
