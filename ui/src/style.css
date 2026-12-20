@@ -1172,9 +1172,11 @@ input:disabled, select:disabled, textarea:disabled, button:disabled {
    bukan sebagai paragraf biasa. */
 .data-sync-warning,
 .data-sync-nokey,
+.run-blocked,
 .confirm-warning {
   font-weight: 600;
   font-size: var(--fs-120);
   display: block;
 }
 .confirm-warning { margin: 0 0 var(--sp-3); }
+.run-blocked { color: var(--muted); font-weight: 600; margin: var(--sp-2) 0 0; }

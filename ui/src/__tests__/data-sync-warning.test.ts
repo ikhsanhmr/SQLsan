@@ -5,8 +5,11 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { compareData } = vi.hoisted(() => ({ compareData: vi.fn() }));
-vi.mock("../api", () => ({ api: { compareData } }));
+const { compareData, keyColumns } = vi.hoisted(() => ({
+  compareData: vi.fn(),
+  keyColumns: vi.fn(async () => ["id"]),
+}));
+vi.mock("../api", () => ({ api: { compareData, keyColumns } }));
 
 import { dataSyncDialog, dataSyncSummary, dataSyncTruncationWarning } from "../features/tools";
 import type { DataDiff } from "../api";
@@ -33,6 +36,8 @@ describe("data sync: hasil terpotong", () => {
   beforeEach(() => {
     document.body.innerHTML = "";
     compareData.mockReset();
+    keyColumns.mockReset();
+    keyColumns.mockResolvedValue(["id"]);
   });
 
   it("tidak memberi peringatan saat bacaan lengkap", () => {
@@ -176,5 +181,81 @@ describe("data sync: hasil terpotong", () => {
     await flush();
     expect(document.querySelector(".modal-foot button.primary")?.textContent?.trim()).toBe("Run");
     expect(document.querySelector<HTMLElement>(".data-sync-warning")?.style.display).toBe("none");
+  });
+
+  it("tombol Run mati sebelum ada skrip, dan alasannya tertulis", async () => {
+    dataSyncDialog("pesanan", "app", []);
+    await flush();
+    const utama = document.querySelector<HTMLButtonElement>(".modal-foot button.primary");
+    expect(utama?.disabled).toBe(true);
+    const catatan = document.querySelector<HTMLElement>(".run-blocked");
+    expect(catatan?.style.display).toBe("block");
+    expect(catatan?.textContent).toContain("Run is off");
+  });
+
+  it("aturan keras: tidak ada jalan menjalankan skrip tanpa skrip itu tampil", async () => {
+    compareData.mockResolvedValue(utuh);
+    dataSyncDialog("pesanan", "app", []);
+    await flush();
+    [...document.querySelectorAll<HTMLButtonElement>(".modal button")]
+      .find((b) => b.textContent?.trim() === "Compare")!
+      .click();
+    await flush();
+    const utama = document.querySelector<HTMLButtonElement>(".modal-foot button.primary");
+    // Skrip ada -> tombol hidup, DAN skripnya terlihat di dialog pada saat itu.
+    expect(utama?.disabled).toBe(false);
+    const blok = document.querySelector<HTMLElement>(".modal .code");
+    expect(blok?.textContent).toContain("INSERT INTO");
+    // Konfirmasi juga memperlihatkan skrip yang sama sebelum dijalankan.
+    utama!.click();
+    await flush();
+    const modals = document.querySelectorAll<HTMLElement>(".modal");
+    const konfirmasi = modals[modals.length - 1];
+    expect(konfirmasi.querySelector<HTMLElement>(".confirm-text")?.textContent).toContain(
+      "INSERT INTO",
+    );
+  });
+
+  it("aturan keras: tabel tanpa kunci ditolak sebelum server diminta membandingkan", async () => {
+    keyColumns.mockResolvedValue([]);
+    dataSyncDialog("tanpa_kunci", "app", []);
+    await flush();
+    [...document.querySelectorAll<HTMLButtonElement>(".modal button")]
+      .find((b) => b.textContent?.trim() === "Compare")!
+      .click();
+    await flush();
+    // Perbandingan tidak pernah diminta ke server.
+    expect(compareData).not.toHaveBeenCalled();
+    const kotak = document.querySelector<HTMLElement>(".data-sync-nokey");
+    expect(kotak?.style.display).toBe("block");
+    // Ikon yang sama dengan kotak hasil terpotong.
+    expect(kotak?.textContent?.startsWith("⚠")).toBe(true);
+    expect(document.querySelector<HTMLElement>(".data-sync-warning")?.textContent).toBe("");
+    expect(document.querySelector<HTMLButtonElement>(".modal-foot button.primary")?.disabled).toBe(
+      true,
+    );
+    expect(document.querySelector<HTMLElement>(".run-blocked")?.style.display).toBe("block");
+  });
+
+  it("dua kotak peringatan memakai ikon yang sama", async () => {
+    compareData.mockResolvedValue({ ...utuh, truncated: true });
+    dataSyncDialog("pesanan", "app", []);
+    await flush();
+    [...document.querySelectorAll<HTMLButtonElement>(".modal button")]
+      .find((b) => b.textContent?.trim() === "Compare")!
+      .click();
+    await flush();
+    const terpotong = document.querySelector<HTMLElement>(".data-sync-warning");
+    expect(terpotong?.textContent?.startsWith("⚠")).toBe(true);
+    keyColumns.mockResolvedValue([]);
+    document.body.innerHTML = "";
+    dataSyncDialog("tanpa_kunci", "app", []);
+    await flush();
+    [...document.querySelectorAll<HTMLButtonElement>(".modal button")]
+      .find((b) => b.textContent?.trim() === "Compare")!
+      .click();
+    await flush();
+    const tanpaKunci = document.querySelector<HTMLElement>(".data-sync-nokey");
+    expect(tanpaKunci?.textContent?.startsWith("⚠")).toBe(true);
   });
 });

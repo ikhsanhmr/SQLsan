@@ -45,6 +45,13 @@ export type ModalButton = {
    * diketahui setelah hasilnya terbaca (mis. "Run" menjadi "Run partial sync").
    */
   ref?: (btn: HTMLButtonElement) => void;
+  /**
+   * Tombol yang tidak ada gunanya ditekan dimatikan, bukan dibiarkan hidup:
+   * tombol aksi utama yang tidak melakukan apa pun membuat pengguna menyimpulkan
+   * aplikasinya rusak. Diperiksa saat dirender, saat diklik, dan sesudah aksi
+   * lain selesai (yang menyalakan ulang semua tombol).
+   */
+  disabled?: () => boolean;
 };
 
 export type ModalOptions = {
@@ -114,13 +121,15 @@ export function modal(opts: ModalOptions): () => void {
   // Satu aksi utama per dialog: tombol primary kedua dan seterusnya diturunkan
   // jadi sekunder, supaya tidak ada dua tombol beraksen penuh bersebelahan.
   let primaryTaken = false;
-  for (const b of opts.buttons ?? [{ label: "Close" }]) {
+  const specs = opts.buttons ?? [{ label: "Close" }];
+  for (const b of specs) {
     const isPrimary = b.primary === true && !primaryTaken;
     if (isPrimary) primaryTaken = true;
     const btn = el("button", { type: "button", class: isPrimary ? "primary" : "", text: b.label });
     b.ref?.(btn);
+    if (b.disabled?.()) btn.disabled = true;
     btn.onclick = async () => {
-      if (btn.disabled) return;
+      if (btn.disabled || b.disabled?.()) return;
       // Nonaktifkan seluruh tombol selama aksi berjalan: tidak ada klik ganda,
       // dan pengguna melihat dialog sedang sibuk.
       const all = [...foot.querySelectorAll<HTMLButtonElement>("button")];
@@ -134,7 +143,11 @@ export function modal(opts: ModalOptions): () => void {
         errorModal(`${b.label} failed`, e);
       } finally {
         box.removeAttribute("aria-busy");
-        all.forEach((x) => (x.disabled = false));
+        // Tombol yang memang tidak ada gunanya tetap mati sesudah aksi lain.
+        const tombol = [...foot.querySelectorAll<HTMLButtonElement>("button")];
+        tombol.forEach((x, i) => {
+          x.disabled = specs[i]?.disabled?.() ?? false;
+        });
       }
     };
     foot.append(btn);
