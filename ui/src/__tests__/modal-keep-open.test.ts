@@ -11,7 +11,8 @@ const { api } = vi.hoisted(() => ({ api: {
   compareSchema: vi.fn(async () => ({ source_db: "app", target_db: "app2", tables: [] })),
   schemaSyncScript: vi.fn(async () => "-- SQLsan schema sync script\nALTER TABLE `app2`.`t` ADD COLUMN `c` INT;"),
   processList: vi.fn(async () => []),
-  loadJobs: vi.fn(async () => []),
+  listJobs: vi.fn(async () => [] as { id: string; name: string }[]),
+  pickFolder: vi.fn(async () => "/tmp/backups"),
   previewCreateUser: vi.fn(async () => "CREATE USER 'bob'@'%' IDENTIFIED BY 'x'"),
   createUser: vi.fn(async () => undefined),
   loadUsers: vi.fn(async () => []),
@@ -19,12 +20,15 @@ const { api } = vi.hoisted(() => ({ api: {
   keyColumns: vi.fn(async () => ["id"]),
   compareData: vi.fn(),
   applySyncScript: vi.fn(),
-  saveJob: vi.fn(async () => undefined),
+  // Tanda tangan tiruan harus menyebut parameter yang dipakai backend
+  // (BackupJob); tanpa itu mockImplementation dengan parameter ditolak
+  // pemeriksaan tipe berkas uji (tsc -p tsconfig.test.json).
+  saveJob: vi.fn(async (_job: { name: string }) => undefined),
   databases: vi.fn(async () => []),
 } }));
 vi.mock("../api", () => ({ api }));
 
-import { explainDialog, syncDialog } from "../features/tools";
+import { explainDialog, syncDialog, scheduleDialog } from "../features/tools";
 import { processListDialog, usersDialog } from "../features/admin";
 
 const flush = async () => {
@@ -108,5 +112,41 @@ describe("kontrak dialog: tombol yang mengisi hasil tidak menutup dialognya", ()
     expect(judul).toContain("Users & privileges");
   });
 
-
+  it("Scheduled backups: '+ Schedule' selesai, daftar tetap ada, jadwal baru tampil", async () => {
+    // Daftar kosong dulu; sesudah Save, daftar dimuat ulang dan memuat job baru.
+    const jobs: { id: string; name: string; connection_id: string; connection_name: string; database: string; every_minutes: number; keep: number; last_run: string | null; last_result: string | null; last_success: string | null; folder_approved: boolean }[] = [];
+    api.listJobs.mockImplementation(async () => jobs);
+    api.saveJob.mockImplementation(async (job: { name: string }) => {
+      jobs.push({
+        id: "j1",
+        name: job.name,
+        connection_id: "c1",
+        connection_name: "main",
+        database: "app",
+        every_minutes: 1440,
+        keep: 7,
+        last_run: null,
+        last_result: null,
+        last_success: null,
+        folder_approved: true,
+      });
+    });
+    scheduleDialog([{ id: "c1", name: "main" }], "app");
+    await flush();
+    btn("＋ Schedule").click();
+    await flush();
+    // Formulir jadwal: pilih folder lalu Save.
+    btn("Choose folder").click();
+    await flush();
+    const simpan = [...document.querySelectorAll<HTMLButtonElement>(".modal-foot button.primary")].pop()!;
+    expect(simpan.textContent?.trim()).toBe("Save");
+    simpan.click();
+    await flush();
+    expect(api.saveJob).toHaveBeenCalled();
+    // Dialog daftar jadwal masih ada, dan jadwal barunya tampil di daftar.
+    const judul = [...document.querySelectorAll(".modal strong")].map((s) => s.textContent);
+    expect(judul).toContain("Scheduled backups");
+    const teks = [...document.querySelectorAll(".modal .drow")].map((r) => r.textContent ?? "");
+    expect(teks.join("\n")).toContain("backup app");
+  });
 });
