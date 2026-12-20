@@ -40,6 +40,11 @@ export type ModalButton = {
   primary?: boolean;
   /** Kembalikan false untuk membatalkan penutupan dialog. */
   onClick?: (close: () => void) => unknown;
+  /**
+   * Dipanggil dengan elemen tombolnya. Dipakai dialog yang label aksinya baru
+   * diketahui setelah hasilnya terbaca (mis. "Run" menjadi "Run partial sync").
+   */
+  ref?: (btn: HTMLButtonElement) => void;
 };
 
 export type ModalOptions = {
@@ -113,6 +118,7 @@ export function modal(opts: ModalOptions): () => void {
     const isPrimary = b.primary === true && !primaryTaken;
     if (isPrimary) primaryTaken = true;
     const btn = el("button", { type: "button", class: isPrimary ? "primary" : "", text: b.label });
+    b.ref?.(btn);
     btn.onclick = async () => {
       if (btn.disabled) return;
       // Nonaktifkan seluruh tombol selama aksi berjalan: tidak ada klik ganda,
@@ -178,6 +184,12 @@ export function confirmDialog(
   // WAJIB: label harus menyebut akibatnya. Tidak ada nilai bawaan "Continue",
   // supaya dialog tanpa label tidak bisa dibuat sama sekali.
   confirmLabel: string,
+  /**
+   * Peringatan yang tampil TERPISAH di atas isi: latar dan garis peringatan,
+   * bukan bagian dari blok kode. Tanpa ini peringatan tenggelam di dalam SQL
+   * yang hurufnya sama.
+   */
+  warning?: string,
 ): Promise<boolean> {
   return new Promise((resolve) => {
     let done = false;
@@ -187,10 +199,16 @@ export function confirmDialog(
         resolve(v);
       }
     };
+    const isi = el("p", { class: `confirm-text${danger ? " danger" : ""}`, text: message });
     const close = modal({
       title,
-      // pre-wrap: SQL dan daftar alasan tetap terbaca apa adanya
-      body: el("p", { class: `confirm-text${danger ? " danger" : ""}`, text: message }),
+      body: warning
+        ? el("div", { class: "form" }, [
+            el("p", { class: "notice-warn confirm-warning", text: `⚠ ${warning}` }),
+            isi,
+          ])
+        : // pre-wrap: SQL dan daftar alasan tetap terbaca apa adanya
+          isi,
       buttons: [
         { label: "Cancel", onClick: () => finish(false) },
         {

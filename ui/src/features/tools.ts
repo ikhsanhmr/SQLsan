@@ -527,19 +527,22 @@ export async function syncDialog(
  */
 export function dataSyncTruncationWarning(dd: DataDiff): string | null {
   if (!dd.truncated) return null;
+  // Angka batas dipakai apa adanya dari backend, dan kalimatnya tidak menyuruh
+  // pengguna mengubah batas: 20000 dipaku di kode dan tidak ada kendalinya di
+  // dialog ini. Yang bisa dilakukan pengguna adalah membandingkan per bagian.
+  const batas = dd.limit.toLocaleString("en-US");
   return (
-    `The comparison stopped at the ${dd.limit}-row limit per side, so it is incomplete. ` +
-    `Rows beyond the limit were never read: a row listed as "only in source" may exist in the target too, ` +
-    `and a row listed as "only in target" may still exist in the source. ` +
-    `The script therefore leaves out the DELETEs and INSERTs that depend on those unread rows. ` +
-    `Raise the limit or sync in smaller key ranges if you need a complete result.`
+    `This comparison read only the first ${batas} rows on each side, so the list below is incomplete. ` +
+    `Rows past that point were never compared: something listed as only in the source may already exist in the target. ` +
+    `The script leaves out any change that depends on those unread rows, so running it will not make the two tables match. ` +
+    `If you need a complete result, compare the table in smaller pieces.`
   );
 }
 
 /** Ringkasan hasil banding untuk dialog. Tidak ada kata yang tidak Inggris. */
 export function dataSyncSummary(dd: DataDiff): string {
   return (
-    `Rows compared: ${dd.rows_compared} (limit ${dd.limit} per side)\n` +
+    `Rows compared: ${dd.rows_compared.toLocaleString("en-US")} (limit ${dd.limit.toLocaleString("en-US")} per side)\n` +
     `Only in source: ${dd.only_in_source.length}\n` +
     `Only in target: ${dd.only_in_target.length}\n` +
     `Different: ${dd.different.length}\n`
@@ -553,11 +556,17 @@ export async function dataSyncDialog(table: string, db: string, connections: { i
   const targetDb = el("input", { type: "text", value: db }) as HTMLInputElement;
   const out = el("pre", { class: "code" });
   out.textContent = "Compare first.";
-  const warnBox = el("p", { class: "warn" });
+  const warnBox = el("p", { class: "notice-warn data-sync-warning" });
   warnBox.style.display = "none";
+  // Kalimat "tabel ini tidak punya kunci" hanya boleh muncul kalau backend
+  // memang menolak karena itu. Kalimat yang tampil tanpa syarat memberi tahu
+  // pengguna hal yang salah tentang tabelnya sendiri.
+  const noKeyBox = el("p", { class: "notice-warn data-sync-nokey" });
+  noKeyBox.style.display = "none";
   let script = "";
   let truncated = false;
   let warning: string | null = null;
+  let runBtn: HTMLButtonElement | null = null;
   let targetConn: string | null = null;
   modal({
     title: `Sync table data ${table}`,
@@ -566,8 +575,9 @@ export async function dataSyncDialog(table: string, db: string, connections: { i
       el("label", { class: "field" }, [el("span", { text: "Target connection" }), connSel]),
       el("label", { class: "field" }, [el("span", { text: "Target database" }), targetDb]),
       warnBox,
+      noKeyBox,
       out,
-      el("p", { class: "hint", text: "The table needs a primary/unique key. The script is shown first." }),
+      el("p", { class: "hint", text: "The script is shown first. Nothing runs until you confirm." }),
     ]),
     buttons: [
       { label: "Close" },
@@ -578,20 +588,43 @@ export async function dataSyncDialog(table: string, db: string, connections: { i
             targetConn = connSel.value || null;
             const dd = await api.compareData(table, db, targetDb.value.trim(), targetConn, 20000);
             script = dd.script;
+            noKeyBox.textContent = "";
+            noKeyBox.style.display = "none";
             truncated = dd.truncated;
             warning = dataSyncTruncationWarning(dd);
             if (warning) {
               // Peringatan tampil di dialog, bukan hanya di teks hasil: ia
               // mengubah arti seluruh daftar di bawahnya.
-              warnBox.textContent = warning;
+              warnBox.textContent = `⚠ ${warning}`;
               warnBox.style.display = "block";
             } else {
               warnBox.textContent = "";
               warnBox.style.display = "none";
             }
-            out.textContent = dataSyncSummary(dd) + (warning ? "\n(see warning above)\n" : "") + `\n${dd.script}`;
+            out.textContent =
+              dataSyncSummary(dd) + (warning ? "\n(see warning above)\n" : "") + `\n${dd.script}`;
+            // Tombol aksi utama harus menyebut apa yang sebenarnya dijalankan.
+            if (runBtn) runBtn.textContent = truncated ? "Run partial sync" : "Run";
           } catch (e) {
-            out.textContent = String(e);
+            const pesan = String(e);
+            out.textContent = pesan;
+            // Penolakan karena tidak ada kunci dijawab dengan kalimat sendiri;
+            // kegagalan lain (koneksi, izin) tidak boleh meminjam kalimat itu.
+            if (pesan.toLowerCase().includes("primary/unique key")) {
+              noKeyBox.textContent =
+                "This table has no primary or unique key, so its rows cannot be matched and nothing was compared. " +
+                "Add a primary or unique key, then compare again.";
+              noKeyBox.style.display = "block";
+            } else {
+              noKeyBox.textContent = "";
+              noKeyBox.style.display = "none";
+            }
+            script = "";
+            truncated = false;
+            warning = null;
+            warnBox.textContent = "";
+            warnBox.style.display = "none";
+            if (runBtn) runBtn.textContent = "Run";
           }
           return false;
         },
@@ -599,16 +632,28 @@ export async function dataSyncDialog(table: string, db: string, connections: { i
       {
         label: "Run",
         primary: true,
+        ref: (btn) => {
+          runBtn = btn;
+        },
         onClick: async () => {
           if (!script.trim()) {
             toast("Compare first.", "err");
             return false;
           }
           // Hasil terpotong tidak boleh dijalankan tanpa pengguna melihat
-          // kalimatnya sekali lagi di dialog konfirmasi.
-          const body = warning ? `${warning}\n\n${script}` : script;
+          // kalimatnya sekali lagi, dan peringatan itu tampil terpisah di atas
+          // blok SQL - bukan sebagai baris pertama di dalamnya.
           const title = truncated ? "Run partial data sync" : "Run data sync";
-          if (!(await confirmDialog(title, body, destructiveSql(script), truncated ? "Run partial sync" : "Run sync"))) return false;
+          if (
+            !(await confirmDialog(
+              title,
+              script,
+              destructiveSql(script),
+              truncated ? "Run partial sync" : "Run sync",
+              warning ?? undefined,
+            ))
+          )
+            return false;
           try {
             const affected = await api.applySyncScript(script, targetConn);
             // Backend mengembalikan jumlah baris terpengaruh; nol baris bukan
