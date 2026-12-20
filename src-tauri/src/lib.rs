@@ -1870,8 +1870,7 @@ async fn app_update_install_cached(
         let _ = std::fs::remove_file(dir.join("pending.json"));
         return Err(format!(
             "the saved update {version} is not newer than the installed {current}, so it was not installed"
-        )
-        .into());
+        ));
     }
     let update = update.restart_after_install(restart.unwrap_or(true));
     update.install(&bytes).map_err(err)?;
