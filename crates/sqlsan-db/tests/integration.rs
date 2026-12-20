@@ -3397,9 +3397,8 @@ async fn label_ekspresi(env: &str, tag: &str) {
 /// Yang dibuktikan: perbandingan membaca server (kolom, tipe, panjang,
 /// nullability, indeks, foreign key, collation), script memisahkan perubahan
 /// merusak dari yang aman, dan setelah script dijalankan tidak ada beda lagi.
-#[tokio::test]
-async fn schema_sync_dua_skema_berbeda_sampai_cocok() {
-    let Some(c) = setup("SQLSAN_TEST_MARIADB", "skema").await else {
+async fn schema_sync_dua_skema(env: &str, tag: &str) {
+    let Some(c) = setup(env, tag).await else {
         return;
     };
     let target = format!("{}_tujuan", c.db);
@@ -3512,4 +3511,14 @@ async fn schema_sync_dua_skema_berbeda_sampai_cocok() {
         c.s.exec_admin(&format!("DROP DATABASE IF EXISTS `{target}`"))
             .await;
     teardown(&c).await;
+}
+
+#[tokio::test]
+async fn schema_sync_dua_skema_berbeda_sampai_cocok_mariadb() {
+    schema_sync_dua_skema("SQLSAN_TEST_MARIADB", "skemama").await;
+}
+
+#[tokio::test]
+async fn schema_sync_dua_skema_berbeda_sampai_cocok_mysql() {
+    schema_sync_dua_skema("SQLSAN_TEST_MYSQL", "skemamy").await;
 }

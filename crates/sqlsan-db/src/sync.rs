@@ -234,6 +234,54 @@ pub struct ClassifiedStatement {
     pub reason: String,
 }
 
+/// Ambil nama objek yang mengikuti sebuah kata kunci, untuk menyebutkannya di
+/// peringatan: "changes column `nama` (MODIFY)" jauh lebih berguna daripada
+/// "pernyataan ini merusak".
+///
+/// Nama diambil dari teks ASLI, bukan dari salinan huruf besar: peringatan yang
+/// menyebut `B` padahal kolomnya `b` menyesatkan, dan nama tabel bisa peka huruf
+/// besar-kecil di Linux.
+fn objek_sesudah(asal: &str, kata: &[&str]) -> Option<String> {
+    let toks: Vec<&str> = asal
+        .split(|c: char| c.is_whitespace() || c == ',' || c == ';')
+        .filter(|t| !t.is_empty())
+        .collect();
+    let mut i = 0;
+    while i + kata.len() < toks.len() {
+        let cocok = kata
+            .iter()
+            .enumerate()
+            .all(|(n, k)| toks[i + n].eq_ignore_ascii_case(k));
+        if cocok {
+            let mut j = i + kata.len();
+            // Lewati kata penghubung yang bukan nama objek.
+            while j < toks.len()
+                && (toks[j].eq_ignore_ascii_case("IF")
+                    || toks[j].eq_ignore_ascii_case("EXISTS")
+                    || toks[j].eq_ignore_ascii_case("TABLE"))
+            {
+                j += 1;
+            }
+            if j < toks.len() {
+                let nama = toks[j].trim_matches('`').trim();
+                if !nama.is_empty() {
+                    return Some(nama.to_string());
+                }
+            }
+            return None;
+        }
+        i += 1;
+    }
+    None
+}
+
+fn sebut(kata: &str, objek: Option<String>) -> String {
+    match objek {
+        Some(o) => format!("{kata} `{o}`"),
+        None => kata.to_string(),
+    }
+}
+
 /// Pisahkan pernyataan script menjadi aman dan merusak, dengan alasan yang bisa
 /// dibaca pengguna. Pernyataan komentar (`-- ...`) dan pengaturan sesi dilewati.
 pub fn classify_statements(script: &str) -> Vec<ClassifiedStatement> {
@@ -245,56 +293,63 @@ pub fn classify_statements(script: &str) -> Vec<ClassifiedStatement> {
         }
         // Pengaturan sesi (SET FOREIGN_KEY_CHECKS) bukan perubahan schema; ia
         // ditulis tetap di kepala dan ekor script oleh group_by_risk.
-        if t.to_uppercase().starts_with("SET ") {
+        let atas = t.to_uppercase();
+        if atas.starts_with("SET ") {
             continue;
         }
-        let atas = t.to_uppercase();
-        let (risk, reason) = if atas.contains("DROP TABLE") {
-            (
-                ChangeRisk::Destructive,
-                "removes a table and every row in it",
-            )
-        } else if atas.contains("DROP COLUMN") {
-            (
-                ChangeRisk::Destructive,
-                "removes a column and every value in it",
-            )
-        } else if atas.contains("TRUNCATE") {
-            (ChangeRisk::Destructive, "removes every row in the table")
-        } else if atas.contains("MODIFY") || atas.contains(" CHANGE ") {
-            // Melebarkan tipe aman, mempersempit tipe memotong nilai, dan tanpa
-            // membaca data target tidak ada cara memastikan yang mana. Ragu
-            // berarti merusak.
-            (
-                ChangeRisk::Destructive,
-                "changes a column definition; narrowing it can cut values, so check the rows first",
-            )
-        } else if atas.contains("DROP INDEX")
-            || atas.contains("DROP KEY")
-            || atas.contains("DROP FOREIGN KEY")
-        {
+        // Klausa yang membuat pernyataan ini dinilai merusak, disebut namanya
+        // supaya pengguna tidak perlu menebak dari lima klausa mana yang
+        // berbahaya. Urutan pemeriksaan menentukan klausa mana yang disebut
+        // lebih dulu; satu pernyataan bisa memuat beberapa klausa berisiko.
+        let mut alasan: Vec<String> = Vec::new();
+        if atas.contains("DROP TABLE") {
+            alasan.push(format!(
+                "{} - the table and every row in it are removed",
+                sebut("drops table", objek_sesudah(t, &["DROP", "TABLE"]))
+            ));
+        }
+        if atas.contains("TRUNCATE") {
+            alasan.push(format!(
+                "{} - every row is removed",
+                sebut("truncates table", objek_sesudah(t, &["TRUNCATE"]))
+            ));
+        }
+        if atas.contains("DROP COLUMN") {
+            alasan.push(format!(
+                "{} - the column and every value in it are removed",
+                sebut("drops column", objek_sesudah(t, &["DROP", "COLUMN"]))
+            ));
+        }
+        if atas.contains("MODIFY") {
+            alasan.push(format!(
+                "{} (MODIFY) - narrowing the type can cut values, so check the rows first",
+                sebut("changes column", objek_sesudah(t, &["MODIFY"]))
+            ));
+        }
+        if atas.contains(" CHANGE ") {
+            alasan.push(format!(
+                "{} (CHANGE) - renaming or redefining a column can lose the old definition",
+                sebut("changes column", objek_sesudah(t, &["CHANGE"]))
+            ));
+        }
+        if atas.contains("ADD COLUMN") && atas.contains("NOT NULL") && !atas.contains("DEFAULT") {
+            alasan.push(format!(
+                "{} - adding a NOT NULL column without a default fails on a table that already has rows",
+                sebut("adds column", objek_sesudah(t, &["ADD", "COLUMN"]))
+            ));
+        }
+        let (risk, reason) = if alasan.is_empty() {
             (
                 ChangeRisk::Safe,
-                "removes an index or constraint; no row data is lost",
-            )
-        } else if atas.contains("ADD COLUMN")
-            && atas.contains("NOT NULL")
-            && !atas.contains("DEFAULT")
-        {
-            (
-                ChangeRisk::Destructive,
-                "adds a NOT NULL column without a default; this fails on a table that already has rows",
+                "adds a column, index or constraint without removing data".to_string(),
             )
         } else {
-            (
-                ChangeRisk::Safe,
-                "adds a column, index or constraint without removing data",
-            )
+            (ChangeRisk::Destructive, alasan.join("; "))
         };
         out.push(ClassifiedStatement {
             sql: t.to_string(),
             risk,
-            reason: reason.to_string(),
+            reason,
         });
     }
     out
@@ -1032,10 +1087,26 @@ mod null_sync_tests {
         assert_eq!(cari("DROP INDEX").risk, ChangeRisk::Safe);
         // NOT NULL tanpa DEFAULT gagal di tabel yang sudah berisi baris.
         assert_eq!(cari("NOT NULL").risk, ChangeRisk::Destructive);
-        // Setiap pernyataan merusak membawa alasan yang bisa dibaca.
+        // Setiap pernyataan merusak membawa alasan yang bisa dibaca, dan
+        // alasannya menyebut klausa serta kolom yang membuatnya dinilai merusak.
         for s in hasil.iter().filter(|s| s.risk == ChangeRisk::Destructive) {
             assert!(!s.reason.trim().is_empty(), "{}", s.sql);
         }
+        assert!(
+            cari("DROP COLUMN `b`").reason.contains("`b`"),
+            "alasan harus menyebut kolomnya: {}",
+            cari("DROP COLUMN `b`").reason
+        );
+        assert!(
+            cari("MODIFY").reason.contains("MODIFY") && cari("MODIFY").reason.contains("`c`"),
+            "alasan harus menyebut klausa dan kolomnya: {}",
+            cari("MODIFY").reason
+        );
+        assert!(
+            cari("DROP TABLE").reason.contains("`usang`"),
+            "alasan harus menyebut tabelnya: {}",
+            cari("DROP TABLE").reason
+        );
     }
 
     #[test]
