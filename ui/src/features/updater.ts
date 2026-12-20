@@ -33,7 +33,7 @@ export function explainUpdateFailure(raw: string): string {
     t.includes("storage") ||
     t.includes("quota")
   ) {
-    return "Not enough disk space to download the update. Free some space, then try again.";
+    return "Not enough disk space to install the update. Free some space, then try again.";
   }
   if (
     t.includes("connect") ||

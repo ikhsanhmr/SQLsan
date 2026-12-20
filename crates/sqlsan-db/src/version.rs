@@ -67,4 +67,35 @@ mod tests {
         assert!(!is_newer("", "0.1.17"));
         assert!(!is_newer("bukan-versi", "0.1.17"));
     }
+
+    /// Penjagaan versi harus ada di DUA jalur: unduh dan pasang. Uji ini membaca
+    /// sumber `src-tauri` karena crate itu tidak punya uji yang dijalankan CI;
+    /// tanpa uji ini, penjagaan di jalur pasang bisa hilang tanpa ada yang merah.
+    #[test]
+    fn jalur_pasang_memeriksa_versi_sebelum_installer_dijalankan() {
+        let src = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../src-tauri/src/lib.rs"
+        ))
+        .expect("src-tauri/src/lib.rs harus terbaca");
+        let pasang = src
+            .split("async fn app_update_install_cached")
+            .nth(1)
+            .expect("app_update_install_cached harus ada");
+        let badan = &pasang[..pasang.find("app_update_discard").unwrap_or(pasang.len())];
+        assert!(
+            badan.contains("sqlsan_db::version::is_newer"),
+            "jalur pasang harus membandingkan versi sebelum update.install"
+        );
+        let cek = badan.find("sqlsan_db::version::is_newer").unwrap();
+        let install = badan.find("update.install").unwrap();
+        assert!(
+            cek < install,
+            "perbandingan versi harus SEBELUM update.install"
+        );
+        assert!(
+            badan.contains("remove_file") && badan.contains("pending.json"),
+            "paket yang ditolak harus dibuang, kalau tidak percobaan berikutnya mengulang hal yang sama"
+        );
+    }
 }

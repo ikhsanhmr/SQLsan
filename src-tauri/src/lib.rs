@@ -1858,6 +1858,21 @@ async fn app_update_install_cached(
     let Some(update) = updater.restore_update(raw).map_err(err)? else {
         return Err("the saved update is no longer offered".into());
     };
+    // Penjagaan berlapis terakhir, tepat sebelum sebuah installer dijalankan.
+    // Paket tersimpan bisa berasal dari sesi sebelumnya (aplikasi diperbarui
+    // lewat jalur lain, atau folder data disalin), jadi versinya diperiksa lagi
+    // di sini dan tidak hanya di jalur unduh. Satu perbandingan di baris ini
+    // menutup seluruh kelas kesalahan tanpa bergantung pada jalur lain.
+    let current = env!("CARGO_PKG_VERSION");
+    if !sqlsan_db::version::is_newer(&version, current) {
+        let dir = updates_dir(&state);
+        let _ = std::fs::remove_file(dir.join(format!("{version}.pkg")));
+        let _ = std::fs::remove_file(dir.join("pending.json"));
+        return Err(format!(
+            "the saved update {version} is not newer than the installed {current}, so it was not installed"
+        )
+        .into());
+    }
     let update = update.restart_after_install(restart.unwrap_or(true));
     update.install(&bytes).map_err(err)?;
     let dir = updates_dir(&state);
