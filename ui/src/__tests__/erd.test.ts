@@ -3,7 +3,7 @@
 // panah serta nama kolom penghubung.
 import { describe, expect, it } from "vitest";
 
-import { blocked, erdNodeHeight, erdSize, erdSvgText, externalRelationNote, labelWidth, layoutErd, pilihTetangga, renderErdSvg, zoomBerikut, ERD_MAX_COLUMNS, ERD_NODE_WIDTH } from "../erd";
+import { blocked, erdNodeHeight, erdSize, erdSvgText, externalRelationNote, labelWidth, layoutErd, pilihTetangga, renderErdSvg, tabelAwal, zoomBerikut, ERD_MAX_COLUMNS, ERD_NODE_WIDTH } from "../erd";
 
 const manyColumns = (n: number) => Array.from({ length: n }, (_, i) => `c${i}`);
 
@@ -384,24 +384,24 @@ describe("pemilihan tabel untuk skema besar", () => {
   ];
 
   it("pilihan tunggal membawa tetangga satu langkah, bukan seluruh skema", () => {
-    expect(pilihTetangga(tabel, fks, ["b"])).toEqual(["a", "b", "c"]);
-    expect(pilihTetangga(tabel, fks, ["b"])).not.toContain("d");
-    expect(pilihTetangga(tabel, fks, ["b"])).not.toContain("jauh");
+    expect(pilihTetangga(tabel, fks, ["b"]).tampil).toEqual(["a", "b", "c"]);
+    expect(pilihTetangga(tabel, fks, ["b"]).tampil).not.toContain("d");
+    expect(pilihTetangga(tabel, fks, ["b"]).tampil).not.toContain("jauh");
   });
 
   it("pilihan di ujung rantai tetap mendapat tetangganya", () => {
-    expect(pilihTetangga(tabel, fks, ["a"])).toEqual(["a", "b"]);
-    expect(pilihTetangga(tabel, fks, ["d"])).toEqual(["c", "d"]);
+    expect(pilihTetangga(tabel, fks, ["a"]).tampil).toEqual(["a", "b"]);
+    expect(pilihTetangga(tabel, fks, ["d"]).tampil).toEqual(["c", "d"]);
   });
 
   it("nama yang tidak ada di skema diabaikan, dan hasil selalu urut", () => {
-    expect(pilihTetangga(tabel, fks, ["c", "tidak-ada"])).toEqual(["b", "c", "d"]);
-    expect(pilihTetangga(tabel, fks, [])).toEqual([]);
+    expect(pilihTetangga(tabel, fks, ["c", "tidak-ada"]).tampil).toEqual(["b", "c", "d"]);
+    expect(pilihTetangga(tabel, fks, []).tampil).toEqual([]);
   });
 
   it("relasi ke tabel di luar skema tidak menarik tabel hantu", () => {
     const fkLuar = [{ table: "a", ref_table: "db_lain.t" }];
-    expect(pilihTetangga(tabel, fkLuar, ["a"])).toEqual(["a"]);
+    expect(pilihTetangga(tabel, fkLuar, ["a"]).tampil).toEqual(["a"]);
   });
 });
 
@@ -434,5 +434,51 @@ describe("tanda kunci di dalam kotak tabel", () => {
     expect(teks).toContain("nama");
     // Kolom yang bukan kunci tidak diberi tanda.
     expect(teks.filter((t) => t === "nama")).toHaveLength(2);
+  });
+});
+
+describe("tabel awal pada skema besar", () => {
+  const tabel = [{ name: "aaa" }, { name: "hub" }, { name: "x" }, { name: "y" }, { name: "z" }];
+  const fks = [
+    { table: "x", ref_table: "hub" },
+    { table: "y", ref_table: "hub" },
+    { table: "z", ref_table: "hub" },
+  ];
+
+  it("memilih tabel dengan relasi terbanyak, bukan yang pertama menurut abjad", () => {
+    expect(tabelAwal(tabel, fks)).toBe("hub");
+  });
+
+  it("seri dipecahkan menurut abjad supaya hasilnya bisa diulang", () => {
+    const tanpaFk = [{ name: "b" }, { name: "a" }, { name: "c" }];
+    expect(tabelAwal(tanpaFk, [])).toBe("a");
+  });
+
+  it("skema kosong tidak memilih apa pun", () => {
+    expect(tabelAwal([], [])).toBeNull();
+  });
+
+  it("relasi ke tabel di luar skema tidak dihitung", () => {
+    const fkLuar = [{ table: "a", ref_table: "lain.t" }];
+    expect(tabelAwal([{ name: "a" }, { name: "b" }], fkLuar)).toBe("a");
+  });
+});
+
+describe("batas jumlah tetangga", () => {
+  const pusat = { name: "pusat" };
+  const anak = Array.from({ length: 30 }, (_, i) => ({ name: `t${String(i).padStart(3, "0")}` }));
+  const fks = anak.map((t) => ({ table: t.name, ref_table: "pusat" }));
+
+  it("membatasi tetangga dan melaporkan yang dipotong, bukan membuangnya diam-diam", () => {
+    const { tampil, dipotong } = pilihTetangga([pusat, ...anak], fks, ["pusat"], 12);
+    expect(tampil).toHaveLength(13); // pusat + 12 tetangga
+    expect(dipotong).toBe(18);
+    expect(tampil).not.toContain("t029");
+  });
+
+  it("tanpa potongan, angkanya nol", () => {
+    const { tampil, dipotong } = pilihTetangga([pusat, ...anak.slice(0, 3)], fks.slice(0, 3), ["pusat"], 12);
+    expect(tampil).toHaveLength(4);
+    expect(dipotong).toBe(0);
   });
 });

@@ -3,7 +3,7 @@ import { applyPickedFolder } from "../backup-folder";
 import { api, type BackupJob, type DatabaseInfo, type QuerySpec, type SchemaDiff } from "../api";
 import { confirmDialog, describeError, el, errorModal, modal, toast } from "../dialogs";
 import { destructiveSql, needsConfirmation } from "../lib";
-import { erdSvgText, externalRelationNote, layoutErd, pilihTetangga, renderErdSvg, zoomBerikut } from "../erd";
+import { erdSvgText, externalRelationNote, layoutErd, pilihTetangga, renderErdSvg, tabelAwal, zoomBerikut } from "../erd";
 import { buildSpec, type BuilderFilterRow, type BuilderJoinRow, type BuilderOrderRow } from "./builder-spec";
 
 export async function explainDialog(sql: string) {
@@ -243,7 +243,10 @@ export async function erdDialog(db: string) {
     // Skema besar tidak terbaca kalau semuanya digambar sekaligus. Pilihan awal:
     // semua tabel kalau jumlahnya masih wajar, selain itu tabel pertama saja -
     // tetangganya ikut otomatis, jadi pengguna tetap melihat konteksnya.
-    const dipilihAwal = semua.length <= 20 ? semua : semua.slice(0, 1);
+    // Skema besar: mulai dari tabel yang paling banyak terhubung, bukan yang
+    // pertama menurut abjad - diagram pertama harus memperlihatkan struktur.
+    const awal = tabelAwal(tables, fks);
+    const dipilihAwal = semua.length <= 20 ? semua : awal ? [awal] : [];
     const dipilih = new Set<string>(dipilihAwal);
 
     const tombol = (teks: string, judul: string, aksi: () => void) => {
@@ -315,7 +318,7 @@ export async function erdDialog(db: string) {
     );
 
     const gambar = () => {
-      const tampil = pilihTetangga(tables, fks, [...dipilih]);
+      const { tampil, dipotong } = pilihTetangga(tables, fks, [...dipilih]);
       const subset = tables.filter((t) => tampil.includes(t.name));
       const { nodes, edges, external } = layoutErd(subset, fks);
       const svg = renderErdSvg(nodes, edges);
@@ -329,7 +332,10 @@ export async function erdDialog(db: string) {
       info.textContent =
         `${dipilih.size} of ${semua.length} tables picked; ${nodes.length} drawn ` +
         `(picked tables plus their foreign-key neighbours), ${edges.length} relations` +
-        (external.length ? `, ${external.length} outside` : "");
+        (external.length ? `, ${external.length} outside` : "") +
+        (dipotong > 0
+          ? `. ${dipotong} more neighbour(s) are not shown; pick a table to see them.`
+          : ".");
     };
 
     const body = el("div", {}, [

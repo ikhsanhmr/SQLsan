@@ -151,32 +151,45 @@ export function layoutErd(
   const perNama = new Map(tables.map((t) => [t.name, t]));
   const nodes: ErdNode[] = [];
   // Ruang di atas baris pertama dipakai jalur belok relasi dan pita labelnya.
-  const atas = ERD_MARGIN + ERD_LANE_TOP + fks.length * ERD_LANE_GAP * 2;
+  // Ruang jalur di atas hanya untuk relasi yang benar-benar digambar. Dulu
+  // jumlahnya diambil dari SEMUA relasi yang dikirim, jadi menampilkan 13 tabel
+  // dari skema 131 relasi menyisakan ribuan piksel kosong di atas diagram.
+  const relasiDigambar = fks.filter((f) => perNama.has(f.table) && perNama.has(f.ref_table)).length;
+  const atas = ERD_MARGIN + ERD_LANE_TOP + relasiDigambar * ERD_LANE_GAP * 2;
   const tinggiLapis = lapis.map((isi) =>
     isi.reduce((n, nama) => n + erdNodeHeight(perNama.get(nama)!.columns.length) + ERD_GAP_Y, 0),
   );
   const tertinggi = Math.max(0, ...tinggiLapis);
-  lapis.forEach((isi, l) => {
-    // Tiap kolom dimulai dari ketinggian yang membuat kolom-kolom terlihat
-    // seimbang, bukan menumpuk di atas.
-    let y = atas + (tertinggi - tinggiLapis[l]) / 2;
-    for (const nama of isi) {
-      const t = perNama.get(nama)!;
-      const tinggi = erdNodeHeight(t.columns.length);
-      nodes.push({
-        name: t.name,
-        primaryKey: t.primary_key ?? [],
-        fkColumns: fks
-          .filter((f) => f.table === t.name)
-          .flatMap((f) => f.columns),
-        x: ERD_MARGIN + l * (ERD_NODE_WIDTH + ERD_GAP_X),
-        y,
-        columns: t.columns.slice(0, ERD_MAX_COLUMNS),
-        hidden: Math.max(0, t.columns.length - ERD_MAX_COLUMNS),
-        hiddenNames: t.columns.slice(ERD_MAX_COLUMNS),
-        height: tinggi,
-      });
-      y += tinggi + ERD_GAP_Y;
+  // Satu lapisan yang isinya puluhan tabel (mis. semua tabel merujuk satu tabel
+  // pusat) tidak boleh menjadi satu kolom setinggi belasan ribu piksel: tidak ada
+  // perbesaran yang membuatnya terbaca. Lapisan dipecah menjadi beberapa kolom,
+  // dan kolom-kolom itu bersambung ke kanan.
+  const MAKS_PER_KOLOM = 8;
+  let kolom = 0;
+  lapis.forEach((isi) => {
+    const potong: string[][] = [];
+    for (let i = 0; i < isi.length; i += MAKS_PER_KOLOM) {
+      potong.push(isi.slice(i, i + MAKS_PER_KOLOM));
+    }
+    for (const bagian of potong) {
+      let y = atas;
+      for (const nama of bagian) {
+        const t = perNama.get(nama)!;
+        const tinggi = erdNodeHeight(t.columns.length);
+        nodes.push({
+          name: t.name,
+          primaryKey: t.primary_key ?? [],
+          fkColumns: fks.filter((f) => f.table === t.name).flatMap((f) => f.columns),
+          x: ERD_MARGIN + kolom * (ERD_NODE_WIDTH + ERD_GAP_X),
+          y,
+          columns: t.columns.slice(0, ERD_MAX_COLUMNS),
+          hidden: Math.max(0, t.columns.length - ERD_MAX_COLUMNS),
+          hiddenNames: t.columns.slice(ERD_MAX_COLUMNS),
+          height: tinggi,
+        });
+        y += tinggi + ERD_GAP_Y;
+      }
+      kolom += 1;
     }
   });
 
@@ -184,6 +197,11 @@ export function layoutErd(
   const edges: ErdEdge[] = [];
   const external: ErdEdge[] = [];
   for (const fk of fks) {
+    // Relasi yang tidak menyentuh tabel yang digambar tidak boleh muncul sama
+    // sekali: dulu fk dari tabel yang tidak digambar ikut dihitung sebagai
+    // relasi "di luar", sehingga tampilan sebagian skema melaporkan puluhan
+    // relasi yang tidak ada hubungannya dengan yang terlihat.
+    if (!known.has(fk.table)) continue;
     // Label menyebut arah dengan jelas: kolom di tabel SUMBER, lalu kolom yang
     // dirujuk di tabel tujuan. Label lama ("kurir.kurir_id") membuat pembaca
     // mencari kurir_id di tabel kurir, padahal kolom itu ada di pesanan.
@@ -523,26 +541,45 @@ export function erdSvgText(svg: SVGSVGElement): string {
 /// tetangganya yang terhubung lewat foreign key, satu langkah ke segala arah.
 ///
 /// Skema besar dengan 100 tabel lebih tidak terbaca kalau semuanya digambar
-/// sekaligus, jadi diagram dimulai dari pilihan pengguna, bukan dari seluruh
-/// skema. Tetangga ikut supaya garis relasi yang digambar tidak menggantung ke
-/// tabel yang tidak ada di kanvas.
+/// sekaligus. Tetapi tetangga juga tidak boleh tak terbatas: satu tabel pusat
+/// yang dirujuk 120 tabel akan menarik ke-120-nya dan menghasilkan benang kusut.
+/// Karena itu jumlah tetangga per tabel dibatasi, dan yang dipotong DILAPORKAN
+/// (`dipotong`), bukan dibuang diam-diam - pengguna harus tahu ada tabel lain
+/// yang tidak digambar.
 export function pilihTetangga(
   tables: { name: string }[],
   fks: { table: string; ref_table: string }[],
   dipilih: string[],
-): string[] {
+  maksTetangga = 12,
+): { tampil: string[]; dipotong: number } {
   const ada = new Set(tables.map((t) => t.name));
+  const derajat = new Map<string, number>();
+  for (const t of tables) derajat.set(t.name, 0);
+  for (const fk of fks) {
+    if (!ada.has(fk.table) || !ada.has(fk.ref_table)) continue;
+    derajat.set(fk.table, (derajat.get(fk.table) ?? 0) + 1);
+    derajat.set(fk.ref_table, (derajat.get(fk.ref_table) ?? 0) + 1);
+  }
   const hasil = new Set<string>();
+  let dipotong = 0;
   for (const nama of dipilih) {
     if (!ada.has(nama)) continue;
     hasil.add(nama);
+    const tetangga = new Set<string>();
     for (const fk of fks) {
       if (!ada.has(fk.table) || !ada.has(fk.ref_table)) continue;
-      if (fk.table === nama) hasil.add(fk.ref_table);
-      if (fk.ref_table === nama) hasil.add(fk.table);
+      if (fk.table === nama) tetangga.add(fk.ref_table);
+      if (fk.ref_table === nama) tetangga.add(fk.table);
     }
+    // Yang paling terhubung lebih dulu: tetangga yang membuka struktur, bukan
+    // yang kebetulan berawalan huruf awal.
+    const urut = [...tetangga].sort(
+      (a, b) => (derajat.get(b)! - derajat.get(a)!) || a.localeCompare(b),
+    );
+    for (const t of urut.slice(0, maksTetangga)) hasil.add(t);
+    dipotong += Math.max(0, urut.length - maksTetangga);
   }
-  return [...hasil].sort((a, b) => a.localeCompare(b));
+  return { tampil: [...hasil].sort((a, b) => a.localeCompare(b)), dipotong };
 }
 
 /// Skala berikutnya untuk satu langkah perbesaran. Dijepit di antara batas bawah
@@ -552,4 +589,28 @@ export function zoomBerikut(skala: number, arah: 1 | -1, min = 0.2, max = 4): nu
   const langkah = 1.2;
   const baru = arah > 0 ? skala * langkah : skala / langkah;
   return Math.min(max, Math.max(min, Math.round(baru * 100) / 100));
+}
+
+/// Tabel yang dipilih sendiri saat diagram dibuka untuk skema besar.
+///
+/// Bukan tabel pertama menurut abjad: satu kotak dengan lima garis putus
+/// terbaca seperti alat yang rusak. Yang dipilih adalah tabel dengan paling
+/// banyak relasi (masuk atau keluar), karena dari situ struktur langsung
+/// terlihat. Seri dipecahkan menurut abjad supaya hasilnya bisa diulang.
+export function tabelAwal(
+  tables: { name: string }[],
+  fks: { table: string; ref_table: string }[],
+): string | null {
+  if (!tables.length) return null;
+  const ada = new Set(tables.map((t) => t.name));
+  const derajat = new Map<string, number>();
+  for (const t of tables) derajat.set(t.name, 0);
+  for (const fk of fks) {
+    if (!ada.has(fk.table) || !ada.has(fk.ref_table)) continue;
+    derajat.set(fk.table, (derajat.get(fk.table) ?? 0) + 1);
+    derajat.set(fk.ref_table, (derajat.get(fk.ref_table) ?? 0) + 1);
+  }
+  return [...tables]
+    .map((t) => t.name)
+    .sort((a, b) => (derajat.get(b)! - derajat.get(a)!) || a.localeCompare(b))[0];
 }
