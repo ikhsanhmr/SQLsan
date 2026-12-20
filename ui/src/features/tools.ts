@@ -1,6 +1,6 @@
 // Alat tahap 2 & 3: EXPLAIN/profiler, query builder, ER diagram, sinkronisasi, backup terjadwal.
 import { applyPickedFolder } from "../backup-folder";
-import { api, type BackupJob, type DatabaseInfo, type QuerySpec, type SchemaDiff } from "../api";
+import { api, type BackupJob, type DataDiff, type DatabaseInfo, type QuerySpec, type SchemaDiff } from "../api";
 import { confirmDialog, describeError, el, errorModal, modal, toast } from "../dialogs";
 import { destructiveSql, needsConfirmation } from "../lib";
 import { erdSvgText, externalRelationNote, layoutErd, pilihTetangga, renderErdSvg, tabelAwal, zoomBerikut } from "../erd";
@@ -518,6 +518,34 @@ export async function syncDialog(
   });
 }
 
+/**
+ * Kalimat yang menyebut batas baca tercapai dan apa artinya bagi hasil.
+ *
+ * Tanpa ini hasil banding yang terpotong terbaca seperti hasil lengkap: baris
+ * "hanya ada di sumber" bisa berarti "belum pernah dibaca di target", dan
+ * pengguna akan menjalankan sinkron dari kesimpulan yang salah.
+ */
+export function dataSyncTruncationWarning(dd: DataDiff): string | null {
+  if (!dd.truncated) return null;
+  return (
+    `The comparison stopped at the ${dd.limit}-row limit per side, so it is incomplete. ` +
+    `Rows beyond the limit were never read: a row listed as "only in source" may exist in the target too, ` +
+    `and a row listed as "only in target" may still exist in the source. ` +
+    `The script therefore leaves out the DELETEs and INSERTs that depend on those unread rows. ` +
+    `Raise the limit or sync in smaller key ranges if you need a complete result.`
+  );
+}
+
+/** Ringkasan hasil banding untuk dialog. Tidak ada kata yang tidak Inggris. */
+export function dataSyncSummary(dd: DataDiff): string {
+  return (
+    `Rows compared: ${dd.rows_compared} (limit ${dd.limit} per side)\n` +
+    `Only in source: ${dd.only_in_source.length}\n` +
+    `Only in target: ${dd.only_in_target.length}\n` +
+    `Different: ${dd.different.length}\n`
+  );
+}
+
 export async function dataSyncDialog(table: string, db: string, connections: { id: string; name: string }[]) {
   const connSel = el("select") as HTMLSelectElement;
   connSel.append(el("option", { value: "", text: "this connection" }) as HTMLOptionElement);
@@ -525,7 +553,11 @@ export async function dataSyncDialog(table: string, db: string, connections: { i
   const targetDb = el("input", { type: "text", value: db }) as HTMLInputElement;
   const out = el("pre", { class: "code" });
   out.textContent = "Compare first.";
+  const warnBox = el("p", { class: "warn" });
+  warnBox.style.display = "none";
   let script = "";
+  let truncated = false;
+  let warning: string | null = null;
   let targetConn: string | null = null;
   modal({
     title: `Sync table data ${table}`,
@@ -533,6 +565,7 @@ export async function dataSyncDialog(table: string, db: string, connections: { i
     body: el("div", { class: "form" }, [
       el("label", { class: "field" }, [el("span", { text: "Target connection" }), connSel]),
       el("label", { class: "field" }, [el("span", { text: "Target database" }), targetDb]),
+      warnBox,
       out,
       el("p", { class: "hint", text: "The table needs a primary/unique key. The script is shown first." }),
     ]),
@@ -545,13 +578,18 @@ export async function dataSyncDialog(table: string, db: string, connections: { i
             targetConn = connSel.value || null;
             const dd = await api.compareData(table, db, targetDb.value.trim(), targetConn, 20000);
             script = dd.script;
-            out.textContent =
-              `Rows compared: ${dd.rows_compared}\n` +
-              `Only in source: ${dd.only_in_source.length}\n` +
-              `Only in target: ${dd.only_in_target.length}\n` +
-              `Berbeda: ${dd.different.length}\n` +
-              (dd.truncated ? "(result truncated)\n" : "") +
-              `\n${dd.script}`;
+            truncated = dd.truncated;
+            warning = dataSyncTruncationWarning(dd);
+            if (warning) {
+              // Peringatan tampil di dialog, bukan hanya di teks hasil: ia
+              // mengubah arti seluruh daftar di bawahnya.
+              warnBox.textContent = warning;
+              warnBox.style.display = "block";
+            } else {
+              warnBox.textContent = "";
+              warnBox.style.display = "none";
+            }
+            out.textContent = dataSyncSummary(dd) + (warning ? "\n(see warning above)\n" : "") + `\n${dd.script}`;
           } catch (e) {
             out.textContent = String(e);
           }
@@ -566,7 +604,11 @@ export async function dataSyncDialog(table: string, db: string, connections: { i
             toast("Compare first.", "err");
             return false;
           }
-          if (!(await confirmDialog("Run data sync", script, destructiveSql(script), "Run sync"))) return false;
+          // Hasil terpotong tidak boleh dijalankan tanpa pengguna melihat
+          // kalimatnya sekali lagi di dialog konfirmasi.
+          const body = warning ? `${warning}\n\n${script}` : script;
+          const title = truncated ? "Run partial data sync" : "Run data sync";
+          if (!(await confirmDialog(title, body, destructiveSql(script), truncated ? "Run partial sync" : "Run sync"))) return false;
           try {
             const affected = await api.applySyncScript(script, targetConn);
             // Backend mengembalikan jumlah baris terpengaruh; nol baris bukan

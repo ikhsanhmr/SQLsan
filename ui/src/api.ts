@@ -231,6 +231,8 @@ export type DataDiff = {
   different: string[];
   rows_compared: number;
   truncated: boolean;
+  /** Batas baris per sisi yang dipakai backend. */
+  limit: number;
   script: string;
 };
 

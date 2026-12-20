@@ -3584,3 +3584,150 @@ async fn user_caching_sha2_bisa_masuk_tanpa_tls_dan_dengan_tls() {
             .await;
     teardown(&c).await;
 }
+
+/// Banding schema lintas mesin: MariaDB 10.6 dan MySQL 8 menuliskan tipe,
+/// default, dan aturan FK dengan cara berbeda untuk skema yang SAMA. Perbedaan
+/// penulisan itu dulu muncul sebagai perubahan dan menghasilkan ALTER untuk
+/// kolom yang sebenarnya tidak berbeda.
+///
+/// Skema di bawah sengaja memuat semua bentuk yang berbeda penulisannya:
+/// lebar tampilan integer, default NULL eksplisit, CURRENT_TIMESTAMP() vs
+/// CURRENT_TIMESTAMP, default ENUM berkutip vs tanpa kutip, DEFAULT_GENERATED,
+/// dan ON UPDATE. Hasil yang benar: nol perubahan.
+#[tokio::test]
+async fn banding_schema_lintas_mesin_tidak_menemukan_selisih_palsu() {
+    let Some(md) = setup("SQLSAN_TEST_MARIADB", "xmd").await else {
+        return;
+    };
+    let Some(my) = setup("SQLSAN_TEST_MYSQL", "xmy").await else {
+        return;
+    };
+    let skema = [
+        "CREATE TABLE `{db}`.`pelanggan` (\
+           `id` INT NOT NULL AUTO_INCREMENT, \
+           `nama` VARCHAR(80) NOT NULL, \
+           `email` VARCHAR(120) DEFAULT NULL, \
+           `skor` INT DEFAULT 0, \
+           `catatan` TEXT, \
+           `dibuat` DATETIME DEFAULT CURRENT_TIMESTAMP, \
+           `diubah` DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP, \
+           `status` ENUM('baru','lunas') NOT NULL DEFAULT 'baru', \
+           PRIMARY KEY (`id`), \
+           UNIQUE KEY `uq_email` (`email`), \
+           KEY `idx_nama` (`nama`)) \
+         ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci COMMENT='pelanggan'",
+        "CREATE TABLE `{db}`.`pesanan` (\
+           `id` BIGINT NOT NULL AUTO_INCREMENT, \
+           `pelanggan_id` INT NOT NULL, \
+           `total` DECIMAL(12,2) NOT NULL DEFAULT 0.00, \
+           PRIMARY KEY (`id`), \
+           KEY `idx_pel` (`pelanggan_id`), \
+           CONSTRAINT `fk_pesanan_pelanggan` FOREIGN KEY (`pelanggan_id`) \
+             REFERENCES `pelanggan`(`id`) ON DELETE CASCADE) \
+         ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci",
+    ];
+    for s in skema {
+        md.s.exec_admin(&s.replace("{db}", &md.db)).await.unwrap();
+        my.s.exec_admin(&s.replace("{db}", &my.db)).await.unwrap();
+    }
+    // Tabel bawaan `setup` sengaja tidak ikut dinilai: ia dibuat tanpa COLLATE
+    // eksplisit, jadi collation bawaannya memang berbeda antar mesin - itu
+    // perbedaan nyata, bukan selisih palsu.
+    let palsu = |d: &sqlsan_db::sync::SchemaDiff| -> usize {
+        d.changed_tables()
+            .iter()
+            .filter(|t| ["pelanggan", "pesanan", "artikel"].contains(&t.table.as_str()))
+            .count()
+    };
+    let d = sqlsan_db::sync::compare_schema(&md.s, &md.db, &my.s, &my.db)
+        .await
+        .unwrap();
+    assert_eq!(
+        palsu(&d),
+        0,
+        "skema yang sama tidak boleh menghasilkan perubahan: {:#?}",
+        d.changed_tables()
+    );
+
+    // Tabel yang hanya ada di MariaDB: skripnya harus tersusun (dulu gagal total
+    // karena kolom ENUM ditolak validasi) dan harus bisa dijalankan di MySQL 8.
+    md.s.exec_admin(&format!(
+        "CREATE TABLE `{}`.`artikel` (\
+           `id` INT NOT NULL AUTO_INCREMENT, \
+           `status` ENUM('draf','terbit') NOT NULL DEFAULT 'draf', \
+           `dibuat` DATETIME DEFAULT CURRENT_TIMESTAMP, \
+           PRIMARY KEY (`id`)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci",
+        md.db
+    ))
+    .await
+    .unwrap();
+    let d = sqlsan_db::sync::compare_schema(&md.s, &md.db, &my.s, &my.db)
+        .await
+        .unwrap();
+    let skrip = sqlsan_db::sync::schema_sync_script(&md.s, &my.s, &d)
+        .await
+        .unwrap();
+    assert!(skrip.contains("CREATE TABLE"), "{skrip}");
+    sqlsan_db::sync::apply_script(&my.s, &skrip).await.unwrap();
+    let d = sqlsan_db::sync::compare_schema(&md.s, &md.db, &my.s, &my.db)
+        .await
+        .unwrap();
+    assert_eq!(
+        palsu(&d),
+        0,
+        "sesudah skrip dijalankan, tidak boleh ada perubahan tersisa: {:#?}",
+        d.changed_tables()
+    );
+}
+
+/// Hasil banding data yang terpotong tidak boleh dipakai untuk menyimpulkan
+/// "baris ini tidak ada di sisi lain". Batas baca kecil dipakai supaya
+/// pemotongan benar-benar terjadi pada server sungguhan.
+#[tokio::test]
+async fn banding_data_terpotong_tidak_menghasilkan_delete() {
+    let Some(md) = setup("SQLSAN_TEST_MARIADB", "ttd").await else {
+        return;
+    };
+    let Some(my) = setup("SQLSAN_TEST_MYSQL", "ttt").await else {
+        return;
+    };
+    for (s, db) in [(&md.s, &md.db), (&my.s, &my.db)] {
+        s.exec_admin(&format!(
+            "CREATE TABLE `{}`.`baris` (`id` INT NOT NULL PRIMARY KEY, `isi` VARCHAR(20) NOT NULL) ENGINE=InnoDB",
+            db
+        ))
+        .await
+        .unwrap();
+        s.exec_admin(&format!(
+            "INSERT INTO `{}`.`baris` (`id`,`isi`) VALUES (1,'a'),(2,'b'),(3,'c'),(4,'d'),(5,'e'),(6,'f'),(7,'g'),(8,'h')",
+            db
+        ))
+        .await
+        .unwrap();
+    }
+    // Target kehilangan dua baris; dengan batas baca 3, baris itu belum tentu
+    // terbaca di sumber.
+    my.s.exec_admin(&format!(
+        "DELETE FROM `{}`.`baris` WHERE `id` IN (1,2)",
+        my.db
+    ))
+    .await
+    .unwrap();
+    let d = sqlsan_db::sync::compare_data(&md.s, &md.db, &my.s, &my.db, "baris", 3)
+        .await
+        .unwrap();
+    assert!(d.truncated, "batas 3 baris dari 8 harus terpotong");
+    assert_eq!(d.limit, 3);
+    assert!(
+        !d.script
+            .lines()
+            .any(|l| l.trim_start().to_uppercase().starts_with("DELETE")),
+        "hasil terpotong tidak boleh menghasilkan pernyataan DELETE: {}",
+        d.script
+    );
+    assert!(
+        d.script.contains("DELETE skipped"),
+        "pemotongan harus disebut di script, bukan dibuang diam-diam: {}",
+        d.script
+    );
+}
