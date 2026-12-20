@@ -24,6 +24,7 @@ pub mod store;
 pub mod sync;
 pub mod tunnel;
 pub mod value;
+pub mod version;
 
 pub use config::{ConnectionConfig, SslMode};
 pub use error::{DbError, DbResult};
