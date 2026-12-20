@@ -558,6 +558,11 @@ export async function dataSyncDialog(table: string, db: string, connections: { i
   out.textContent = "Compare first.";
   const warnBox = el("p", { class: "notice-warn data-sync-warning" });
   warnBox.style.display = "none";
+  // Kalimat "tabel ini tidak punya kunci" hanya boleh muncul kalau backend
+  // memang menolak karena itu. Kalimat yang tampil tanpa syarat memberi tahu
+  // pengguna hal yang salah tentang tabelnya sendiri.
+  const noKeyBox = el("p", { class: "notice-warn data-sync-nokey" });
+  noKeyBox.style.display = "none";
   let script = "";
   let truncated = false;
   let warning: string | null = null;
@@ -570,8 +575,9 @@ export async function dataSyncDialog(table: string, db: string, connections: { i
       el("label", { class: "field" }, [el("span", { text: "Target connection" }), connSel]),
       el("label", { class: "field" }, [el("span", { text: "Target database" }), targetDb]),
       warnBox,
+      noKeyBox,
       out,
-      el("p", { class: "hint", text: "The table needs a primary/unique key. The script is shown first." }),
+      el("p", { class: "hint", text: "The script is shown first. Nothing runs until you confirm." }),
     ]),
     buttons: [
       { label: "Close" },
@@ -582,6 +588,8 @@ export async function dataSyncDialog(table: string, db: string, connections: { i
             targetConn = connSel.value || null;
             const dd = await api.compareData(table, db, targetDb.value.trim(), targetConn, 20000);
             script = dd.script;
+            noKeyBox.textContent = "";
+            noKeyBox.style.display = "none";
             truncated = dd.truncated;
             warning = dataSyncTruncationWarning(dd);
             if (warning) {
@@ -598,7 +606,25 @@ export async function dataSyncDialog(table: string, db: string, connections: { i
             // Tombol aksi utama harus menyebut apa yang sebenarnya dijalankan.
             if (runBtn) runBtn.textContent = truncated ? "Run partial sync" : "Run";
           } catch (e) {
-            out.textContent = String(e);
+            const pesan = String(e);
+            out.textContent = pesan;
+            // Penolakan karena tidak ada kunci dijawab dengan kalimat sendiri;
+            // kegagalan lain (koneksi, izin) tidak boleh meminjam kalimat itu.
+            if (pesan.toLowerCase().includes("primary/unique key")) {
+              noKeyBox.textContent =
+                "This table has no primary or unique key, so its rows cannot be matched and nothing was compared. " +
+                "Add a primary or unique key, then compare again.";
+              noKeyBox.style.display = "block";
+            } else {
+              noKeyBox.textContent = "";
+              noKeyBox.style.display = "none";
+            }
+            script = "";
+            truncated = false;
+            warning = null;
+            warnBox.textContent = "";
+            warnBox.style.display = "none";
+            if (runBtn) runBtn.textContent = "Run";
           }
           return false;
         },

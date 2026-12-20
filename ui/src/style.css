@@ -1171,6 +1171,7 @@ input:disabled, select:disabled, textarea:disabled, button:disabled {
    berat dan ikon supaya terbaca sebagai peringatan pada pandangan pertama,
    bukan sebagai paragraf biasa. */
 .data-sync-warning,
+.data-sync-nokey,
 .confirm-warning {
   font-weight: 600;
   font-size: var(--fs-120);

@@ -123,6 +123,49 @@ describe("data sync: hasil terpotong", () => {
     expect(peringatan!.classList.contains("notice-warn")).toBe(true);
   });
 
+  it("kalimat 'tidak punya kunci' hanya muncul saat backend menolak karena itu", async () => {
+    compareData.mockRejectedValue(
+      new Error("table `tanpa_kunci` has no primary/unique key, data sync skipped"),
+    );
+    dataSyncDialog("tanpa_kunci", "app", []);
+    await flush();
+    [...document.querySelectorAll<HTMLButtonElement>(".modal button")]
+      .find((b) => b.textContent?.trim() === "Compare")!
+      .click();
+    await flush();
+    const kotak = document.querySelector<HTMLElement>(".data-sync-nokey");
+    expect(kotak?.style.display).toBe("block");
+    expect(kotak?.textContent).toContain("no primary or unique key");
+    // Kalimat statis tidak boleh mengklaim hal yang sama tanpa syarat.
+    const hint = document.querySelector<HTMLElement>(".modal .hint");
+    expect(hint?.textContent).not.toContain("needs a primary/unique key");
+  });
+
+  it("tabel berkunci tidak diberi kalimat 'tidak punya kunci'", async () => {
+    compareData.mockResolvedValue(utuh);
+    dataSyncDialog("pesanan", "app", []);
+    await flush();
+    [...document.querySelectorAll<HTMLButtonElement>(".modal button")]
+      .find((b) => b.textContent?.trim() === "Compare")!
+      .click();
+    await flush();
+    expect(document.querySelector<HTMLElement>(".data-sync-nokey")?.style.display).toBe("none");
+    expect(document.querySelector<HTMLElement>(".modal .hint")?.textContent).not.toContain(
+      "needs a primary/unique key",
+    );
+  });
+
+  it("kegagalan lain tidak meminjam kalimat 'tidak punya kunci'", async () => {
+    compareData.mockRejectedValue(new Error("connection reset by peer"));
+    dataSyncDialog("pesanan", "app", []);
+    await flush();
+    [...document.querySelectorAll<HTMLButtonElement>(".modal button")]
+      .find((b) => b.textContent?.trim() === "Compare")!
+      .click();
+    await flush();
+    expect(document.querySelector<HTMLElement>(".data-sync-nokey")?.style.display).toBe("none");
+  });
+
   it("tanpa pemotongan, tombol tetap 'Run' dan tidak ada peringatan", async () => {
     compareData.mockResolvedValue(utuh);
     dataSyncDialog("pesanan", "app", []);
