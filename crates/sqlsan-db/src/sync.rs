@@ -113,6 +113,73 @@ pub async fn compare_schema(
     })
 }
 
+/// Tipe tanpa lebar tampilan integer: `int(11)` dan `int` adalah tipe yang sama.
+fn norm_type(t: &str) -> String {
+    let lower = t.trim().to_lowercase();
+    let dasar = lower.split(['(', ' ']).next().unwrap_or("");
+    let integer = matches!(
+        dasar,
+        "tinyint" | "smallint" | "mediumint" | "int" | "integer" | "bigint" | "year"
+    );
+    if !integer {
+        return lower;
+    }
+    match (lower.find('('), lower.find(')')) {
+        (Some(a), Some(b)) if b > a => {
+            let isi = &lower[a + 1..b];
+            if !isi.is_empty() && isi.chars().all(|c| c.is_ascii_digit()) {
+                let mut out = String::from(&lower[..a]);
+                out.push_str(lower[b + 1..].trim_end());
+                return out.trim().to_string();
+            }
+            lower
+        }
+        _ => lower,
+    }
+}
+
+/// Bentuk baku default untuk perbandingan: `NULL` = tanpa default, kutip luar
+/// dibuang, `current_timestamp()` = `current_timestamp`.
+fn norm_default(d: Option<&str>) -> String {
+    let Some(d) = d else {
+        return "<no default>".into();
+    };
+    let t = d.trim();
+    if t.is_empty() || t.eq_ignore_ascii_case("NULL") {
+        return "<no default>".into();
+    }
+    let tanpa = if t.len() >= 2 && t.starts_with('\'') && t.ends_with('\'') {
+        &t[1..t.len() - 1]
+    } else {
+        t
+    };
+    let lower = tanpa.trim().to_lowercase();
+    if lower == "current_timestamp()" {
+        return "current_timestamp".into();
+    }
+    if lower == "current_date()" {
+        return "current_date".into();
+    }
+    lower
+}
+
+/// `extra` dibandingkan tanpa penanda yang hanya berarti "default ini dihasilkan
+/// server" dan tanpa urutan yang tidak bermakna.
+fn norm_extra(e: &str) -> String {
+    // `current_timestamp()` (MariaDB) dan `current_timestamp` (MySQL 8) pada
+    // ON UPDATE adalah hal yang sama.
+    let lower = e
+        .to_lowercase()
+        .replace("current_timestamp()", "current_timestamp");
+    let mut kata: Vec<String> = lower
+        .split_whitespace()
+        .filter(|k| *k != "default_generated")
+        .map(|k| k.to_string())
+        .collect();
+    kata.sort();
+    kata.join(" ")
+}
+
 fn col_signature(c: &ColumnInfo) -> String {
     // Charset dan collation ikut dibandingkan: dua kolom VARCHAR dengan tipe sama
     // tetapi collation berbeda membandingkan dan mengurutkan teks secara berbeda,
@@ -120,10 +187,10 @@ fn col_signature(c: &ColumnInfo) -> String {
     format!(
         "{}|{}|{}|{}|{}|{}|{}|{}",
         c.name,
-        c.column_type.to_lowercase(),
+        norm_type(&c.column_type),
         c.nullable,
-        c.default.clone().unwrap_or_else(|| "<no default>".into()),
-        c.extra,
+        norm_default(c.default.as_deref()),
+        norm_extra(&c.extra),
         c.comment,
         c.charset.clone().unwrap_or_else(|| "<no charset>".into()),
         c.collation
@@ -142,6 +209,18 @@ fn idx_signature(i: &IndexInfo) -> String {
     )
 }
 
+/// `NO ACTION` dan `RESTRICT` adalah aturan yang sama di InnoDB: MariaDB
+/// menulis yang satu, MySQL 8 yang lain untuk FK yang identik. Menyamakannya
+/// bukan menyembunyikan perbedaan, karena perilakunya memang sama.
+fn norm_action(a: &str) -> String {
+    let t = a.trim().to_uppercase();
+    if t == "NO ACTION" {
+        "RESTRICT".into()
+    } else {
+        t
+    }
+}
+
 fn fk_signature(f: &ForeignKeyInfo) -> String {
     format!(
         "{}|{}|{}|{}|{}|{}",
@@ -149,8 +228,8 @@ fn fk_signature(f: &ForeignKeyInfo) -> String {
         f.columns.join(","),
         f.ref_table,
         f.ref_columns.join(","),
-        f.on_update,
-        f.on_delete
+        norm_action(&f.on_update),
+        norm_action(&f.on_delete)
     )
 }
 
@@ -454,7 +533,7 @@ pub async fn schema_sync_script(
                 for st in &stmts {
                     if let Some(kolom) = kolom_modify(st) {
                         lines.push(format!(
-                            "-- type change on column {kolom}: check the data converts without loss before running this statement"
+                            "-- changes the definition of column {kolom}: existing values are converted and may be cut, so check the rows before running this statement"
                         ));
                     }
                     lines.push(st.clone());
@@ -470,8 +549,12 @@ pub async fn schema_sync_script(
 
 /// Nama kolom dari pernyataan "MODIFY COLUMN `x` ...", atau None.
 fn kolom_modify(stmt: &str) -> Option<String> {
+    // Penanda bisa berada di tengah pernyataan (`ALTER TABLE x MODIFY COLUMN
+    // ...`), bukan hanya di awal. Dulu hanya awal yang dicari, sehingga
+    // peringatan menyebut kolom yang salah.
     let s = stmt.trim_start();
-    let sisa = s.strip_prefix("MODIFY COLUMN ")?;
+    let pos = s.find("MODIFY COLUMN ")?;
+    let sisa = &s[pos + "MODIFY COLUMN ".len()..];
     let nama = if let Some(rest) = sisa.strip_prefix('`') {
         rest.split('`').next().unwrap_or("")
     } else {
@@ -525,6 +608,9 @@ pub struct DataDiff {
     pub different: Vec<String>,
     pub rows_compared: u64,
     pub truncated: bool,
+    /// Batas baris per sisi yang dipakai saat membandingkan. UI menyebut angka
+    /// ini apa adanya: pengguna harus tahu berapa baris yang dibaca.
+    pub limit: u32,
     pub script: String,
 }
 
@@ -813,6 +899,7 @@ pub async fn compare_data(
         different,
         rows_compared: src_map.len() as u64 + dst_map.len() as u64,
         truncated,
+        limit,
         script,
     })
 }
@@ -832,6 +919,62 @@ mod tests {
         rows.into_iter()
             .map(|(id, nama)| (id.to_string(), baris(id, nama)))
             .collect()
+    }
+
+    #[test]
+    fn lebar_tampilan_integer_bukan_perbedaan() {
+        // Pasangan nyata dari banding MariaDB 10.6.23 <-> MySQL 8.0.46.
+        assert_eq!(norm_type("int(11)"), norm_type("int"));
+        assert_eq!(norm_type("bigint(20)"), norm_type("bigint"));
+        assert_eq!(
+            norm_type("tinyint(4) unsigned"),
+            norm_type("tinyint unsigned")
+        );
+        assert_eq!(norm_type("year(4)"), norm_type("year"));
+        // Tipe lain tidak boleh kehilangan panjangnya.
+        assert_ne!(norm_type("varchar(120)"), norm_type("varchar(80)"));
+        assert_ne!(norm_type("decimal(12,2)"), norm_type("decimal(12,3)"));
+        assert_eq!(norm_type("enum('baru','lunas')"), "enum('baru','lunas')");
+    }
+
+    #[test]
+    fn penulisan_default_yang_berbeda_bukan_perbedaan() {
+        // MariaDB menulis "NULL", MySQL 8 tidak menulis default sama sekali.
+        assert_eq!(norm_default(Some("NULL")), norm_default(None));
+        assert_eq!(norm_default(Some("null")), "<no default>");
+        // MySQL 8 menulis default ENUM tanpa kutip, MariaDB dengan kutip.
+        assert_eq!(norm_default(Some("'baru'")), norm_default(Some("baru")));
+        // current_timestamp() vs CURRENT_TIMESTAMP.
+        assert_eq!(
+            norm_default(Some("current_timestamp()")),
+            norm_default(Some("CURRENT_TIMESTAMP"))
+        );
+        assert_ne!(norm_default(Some("0")), norm_default(Some("1")));
+    }
+
+    #[test]
+    fn extra_default_generated_dan_kurung_bukan_perbedaan() {
+        assert_eq!(norm_extra("DEFAULT_GENERATED"), "");
+        assert_eq!(
+            norm_extra("DEFAULT_GENERATED on update CURRENT_TIMESTAMP"),
+            norm_extra("on update current_timestamp()")
+        );
+        assert_eq!(norm_extra("auto_increment"), "auto_increment");
+        assert_ne!(norm_extra("auto_increment"), "");
+    }
+
+    #[test]
+    fn no_action_dan_restrict_adalah_aturan_yang_sama() {
+        assert_eq!(norm_action("NO ACTION"), norm_action("RESTRICT"));
+        assert_ne!(norm_action("CASCADE"), norm_action("RESTRICT"));
+    }
+
+    #[test]
+    fn peringatan_modify_menyebut_kolom_yang_benar_di_tengah_pernyataan() {
+        let st = "ALTER TABLE `db`.`t` MODIFY COLUMN `status` enum('a','b') NOT NULL";
+        assert_eq!(kolom_modify(st).as_deref(), Some("status"));
+        assert_eq!(kolom_modify("MODIFY COLUMN `x` INT"), Some("x".to_string()));
+        assert_eq!(kolom_modify("ALTER TABLE `t` ADD KEY `i` (`c`)"), None);
     }
 
     #[test]

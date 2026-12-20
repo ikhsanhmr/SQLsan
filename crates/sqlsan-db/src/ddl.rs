@@ -131,6 +131,26 @@ fn validate_ident(name: &str, what: &str) -> DbResult<()> {
     Ok(())
 }
 
+/// Bentuk baku untuk default berupa waktu: `current_timestamp()` (MariaDB) dan
+/// `CURRENT_TIMESTAMP` (MySQL) harus keluar sebagai satu bentuk yang diterima
+/// kedua server.
+fn baku_waktu(d: &str) -> String {
+    let upper = d.trim().to_uppercase();
+    if upper == "CURRENT_TIMESTAMP()" {
+        return "CURRENT_TIMESTAMP".to_string();
+    }
+    if upper == "CURRENT_DATE()" {
+        return "CURRENT_DATE".to_string();
+    }
+    if upper.starts_with("CURRENT_TIMESTAMP(")
+        || upper == "CURRENT_TIMESTAMP"
+        || upper == "CURRENT_DATE"
+    {
+        return upper;
+    }
+    d.to_string()
+}
+
 pub fn column_sql(c: &ColumnDef) -> String {
     let mut s = format!("{} {}", quote_ident(&c.name), c.data_type.trim());
     if let Some(cs) = &c.charset {
@@ -153,7 +173,7 @@ pub fn column_sql(c: &ColumnDef) -> String {
                 || upper == "CURRENT_DATE";
             s.push_str(&format!(
                 " DEFAULT {}",
-                if raw { d.clone() } else { quote_string(d) }
+                if raw { baku_waktu(d) } else { quote_string(d) }
             ));
         }
     }
@@ -244,6 +264,12 @@ fn valid_data_type(v: &str) -> bool {
         return false;
     }
     if let Some(a) = args {
+        // ENUM/SET membawa daftar nilai berkutip di dalam tanda kurung. Tanpa
+        // cabang ini, kolom ENUM apa pun membuat penyusunan DDL gagal - termasuk
+        // sinkronisasi schema yang seharusnya bisa dijalankan.
+        if name.eq_ignore_ascii_case("enum") || name.eq_ignore_ascii_case("set") {
+            return valid_value_list(&a);
+        }
         if a.is_empty()
             || !a
                 .chars()
@@ -253,6 +279,40 @@ fn valid_data_type(v: &str) -> bool {
         }
     }
     true
+}
+
+/// Daftar nilai ENUM/SET: `'a','b'` dengan isi tanpa kutip, garis miring
+/// terbalik, atau karakter kontrol. Nilai ini ditempel ke DDL, jadi isinya
+/// dibatasi ketat.
+fn valid_value_list(a: &str) -> bool {
+    let mut sisa = a.trim();
+    if sisa.is_empty() {
+        return false;
+    }
+    let mut jumlah = 0usize;
+    while let Some(rest) = sisa.strip_prefix('\'') {
+        let Some(end) = rest.find('\'') else {
+            return false;
+        };
+        let isi = &rest[..end];
+        if isi.len() > 255
+            || isi
+                .chars()
+                .any(|c| c == '\\' || c == '\'' || c.is_control())
+        {
+            return false;
+        }
+        jumlah += 1;
+        sisa = rest[end + 1..].trim_start();
+        if sisa.is_empty() {
+            return jumlah > 0;
+        }
+        let Some(rest2) = sisa.strip_prefix(',') else {
+            return false;
+        };
+        sisa = rest2.trim_start();
+    }
+    false
 }
 
 fn valid_default(v: &str) -> bool {
@@ -270,9 +330,9 @@ fn valid_default(v: &str) -> bool {
     }
     if let Some(rest) = upper.strip_prefix("CURRENT_TIMESTAMP(") {
         let digits = rest.trim_end_matches(')');
-        return rest.ends_with(')')
-            && !digits.is_empty()
-            && digits.chars().all(|c| c.is_ascii_digit());
+        // MariaDB menulis CURRENT_TIMESTAMP() tanpa digit; MySQL menulis
+        // CURRENT_TIMESTAMP. Keduanya sah dan sama artinya.
+        return rest.ends_with(')') && digits.chars().all(|c| c.is_ascii_digit());
     }
     false
 }
@@ -483,6 +543,57 @@ pub fn alter_statements(current: &TableDesign, desired: &TableDesign) -> DbResul
     Ok(statements)
 }
 
+/// Buang lebar tampilan integer: `int(11)` -> `int`, `bigint(20)` -> `bigint`.
+/// Hanya angka di dalam kurung yang dibuang; `decimal(12,2)` tidak disentuh.
+fn tanpa_lebar_integer(t: &str) -> String {
+    let lower = t.trim().to_lowercase();
+    let dasar = lower.split(['(', ' ']).next().unwrap_or("");
+    let integer = matches!(
+        dasar,
+        "tinyint" | "smallint" | "mediumint" | "int" | "integer" | "bigint" | "year"
+    );
+    if !integer {
+        return t.trim().to_string();
+    }
+    match (lower.find('('), lower.find(')')) {
+        (Some(a), Some(b)) if b > a => {
+            let isi = &lower[a + 1..b];
+            if !isi.is_empty() && isi.chars().all(|c| c.is_ascii_digit()) {
+                let mut out = String::new();
+                out.push_str(&lower[..a]);
+                out.push_str(lower[b + 1..].trim_end());
+                return out.trim().to_string();
+            }
+            t.trim().to_string()
+        }
+        _ => t.trim().to_string(),
+    }
+}
+
+/// Bentuk baku sebuah default supaya dua server yang menuliskannya berbeda
+/// tidak terlihat sebagai perubahan: `NULL` = tanpa default, kutip luar dibuang
+/// (MySQL 8 menulis default ENUM tanpa kutip, MariaDB dengan kutip), dan
+/// `current_timestamp()` disamakan dengan `CURRENT_TIMESTAMP`.
+fn baku_default(d: Option<&str>) -> Option<String> {
+    let d = d?.trim();
+    if d.is_empty() || d.eq_ignore_ascii_case("NULL") {
+        return None;
+    }
+    let tanpa_kutip = if d.len() >= 2 && d.starts_with('\'') && d.ends_with('\'') {
+        &d[1..d.len() - 1]
+    } else {
+        d
+    };
+    let upper = tanpa_kutip.trim().to_uppercase();
+    if upper == "CURRENT_TIMESTAMP()" {
+        return Some("CURRENT_TIMESTAMP".to_string());
+    }
+    if upper == "CURRENT_DATE()" {
+        return Some("CURRENT_DATE".to_string());
+    }
+    Some(tanpa_kutip.trim().to_string())
+}
+
 pub async fn load_design(session: &Session, db: &str, table: &str) -> DbResult<TableDesign> {
     let cols = introspect::columns(session, db, table).await?;
     let idx = introspect::indexes(session, db, table).await?;
@@ -492,9 +603,13 @@ pub async fn load_design(session: &Session, db: &str, table: &str) -> DbResult<T
         .map(|c| ColumnDef {
             auto_increment: c.extra.to_uppercase().contains("AUTO_INCREMENT"),
             name: c.name,
-            data_type: c.column_type,
+            // MySQL 8 tidak lagi menulis lebar tampilan integer (`int`),
+            // MariaDB masih (`int(11)`). Keduanya tipe yang sama; menyimpannya
+            // apa adanya membuat sinkronisasi MariaDB -> MySQL 8 mengubah kolom
+            // yang sebenarnya tidak berbeda.
+            data_type: tanpa_lebar_integer(&c.column_type),
             nullable: c.nullable,
-            default: c.default,
+            default: baku_default(c.default.as_deref()),
             comment: c.comment,
             charset: c.charset,
             collation: c.collation,
@@ -858,5 +973,62 @@ mod ddl_validation_tests {
         assert!(validate_design(&d).is_ok());
         d.columns.last_mut().unwrap().default = Some("CURRENT_TIMESTAMP(6); DROP TABLE x".into());
         assert!(validate_design(&d).is_err());
+    }
+
+    #[test]
+    fn kolom_enum_dan_set_lolos_validasi_dengan_daftar_nilai_berkutip() {
+        // Tanpa cabang ini, tabel ber-ENUM tidak bisa disinkronkan sama sekali:
+        // load_design membaca column_type apa adanya lalu validasi menolaknya.
+        assert!(valid_data_type("enum('baru','lunas')"));
+        assert!(valid_data_type("set('a','b','c')"));
+        assert!(valid_data_type("ENUM('x')"));
+        // Isi nilai tetap dibatasi: tidak boleh membawa kutip penutup atau
+        // karakter kontrol yang bisa keluar dari DDL.
+        assert!(!valid_data_type("enum('a','b"));
+        assert!(!valid_data_type("enum('a\\'; DROP TABLE x; --')"));
+        assert!(!valid_data_type("enum()"));
+        assert!(!valid_data_type("enum(a,b)"));
+    }
+
+    #[test]
+    fn default_current_timestamp_tanpa_digit_diterima() {
+        // MariaDB menulis CURRENT_TIMESTAMP() tanpa digit.
+        assert!(valid_default("current_timestamp()"));
+        assert!(valid_default("CURRENT_TIMESTAMP"));
+        assert!(valid_default("CURRENT_TIMESTAMP(6)"));
+        assert!(!valid_default("CURRENT_TIMESTAMP(abc)"));
+        assert!(!valid_default("CURRENT_TIMESTAMP() DROP TABLE x"));
+    }
+
+    #[test]
+    fn bentuk_default_waktu_disamakan_saat_ddl_disusun() {
+        assert_eq!(baku_waktu("current_timestamp()"), "CURRENT_TIMESTAMP");
+        assert_eq!(baku_waktu("CURRENT_TIMESTAMP"), "CURRENT_TIMESTAMP");
+        assert_eq!(baku_waktu("current_timestamp(6)"), "CURRENT_TIMESTAMP(6)");
+        assert_eq!(baku_waktu("current_date()"), "CURRENT_DATE");
+    }
+
+    #[test]
+    fn lebar_tampilan_integer_dibuang_dari_desain() {
+        assert_eq!(tanpa_lebar_integer("int(11)"), "int");
+        assert_eq!(
+            tanpa_lebar_integer("bigint(20) unsigned"),
+            "bigint unsigned"
+        );
+        assert_eq!(tanpa_lebar_integer("decimal(12,2)"), "decimal(12,2)");
+        assert_eq!(tanpa_lebar_integer("varchar(120)"), "varchar(120)");
+        assert_eq!(tanpa_lebar_integer("enum('a','b')"), "enum('a','b')");
+    }
+
+    #[test]
+    fn default_dibakukan_saat_desain_dibaca() {
+        assert_eq!(baku_default(Some("NULL")), None);
+        assert_eq!(baku_default(None), None);
+        assert_eq!(baku_default(Some("'baru'")), Some("baru".to_string()));
+        assert_eq!(
+            baku_default(Some("current_timestamp()")),
+            Some("CURRENT_TIMESTAMP".to_string())
+        );
+        assert_eq!(baku_default(Some("0")), Some("0".to_string()));
     }
 }
