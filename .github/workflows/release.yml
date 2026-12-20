@@ -309,7 +309,16 @@ jobs:
             if ($manifest.platforms.$kunci.signature -ne (Get-Content $sigPath -Raw).Trim()) {
               throw "Signature platforms.$kunci tidak sama dengan isi $nama.sig"
             }
-            Write-Host "Verifikasi kunci $kunci -> $nama (tanda tangan cocok)"
+            # Checksum diperiksa DI DALAM loop, untuk berkas kunci ini. Sebelumnya
+            # pemeriksaan ini berada sesudah loop dan memakai $path/$nama sisa
+            # putaran terakhir, jadi hanya installer NSIS yang pernah dibandingkan
+            # dan sidecar MSI tidak pernah diperiksa sama sekali.
+            $shaPath = "$path.sha256"
+            if (-not (Test-Path $shaPath)) { throw "Checksum $nama.sha256 tidak ada di dist-release" }
+            $expected = ((Get-Content $shaPath -Raw).Trim() -split '\s+')[0]
+            $actual = (Get-FileHash $path -Algorithm SHA256).Hash.ToLower()
+            if ($expected -ne $actual) { throw "SHA256 $nama tidak cocok: di sidecar $expected, hasil hitung $actual" }
+            Write-Host "Verifikasi kunci $kunci -> $nama (sha256 $actual, tanda tangan cocok)"
           }
           if ($manifest.platforms.'windows-x86_64-nsis'.url -eq $manifest.platforms.'windows-x86_64-msi'.url) {
             throw "Kunci NSIS dan kunci MSI menunjuk berkas yang sama."
@@ -318,13 +327,7 @@ jobs:
             throw "Kunci polos windows-x86_64 harus menunjuk installer NSIS (.exe)."
           }
 
-          $shaPath = "$path.sha256"
-          if (-not (Test-Path $shaPath)) { throw "Checksum $nama.sha256 tidak ada di dist-release" }
-          $expected = ((Get-Content $shaPath -Raw).Trim() -split '\s+')[0]
-          $actual = (Get-FileHash $path -Algorithm SHA256).Hash.ToLower()
-          if ($expected -ne $actual) { throw "SHA256 $nama tidak cocok: di manifest $expected, hasil hitung $actual" }
-
-          Write-Host "Verifikasi lolos: latest.json -> $nama (sha256 $actual, tanda tangan cocok)"
+          Write-Host "Verifikasi lolos: ketiga kunci latest.json cocok dengan aset, tanda tangan, dan checksum-nya."
 
       - name: Simpan artifact rilis
         uses: actions/upload-artifact@v4
