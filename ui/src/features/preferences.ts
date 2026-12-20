@@ -100,11 +100,13 @@ export function preferencesDialog(): void {
       { label: "Close" },
       {
         label: "Reset to Light",
+        // Dialog tetap terbuka: tombol ini mengisi hasil di dalam dialog.
+        keepOpen: true,
         onClick: () => {
           selected = "light";
           applyTheme("light");
           render();
-          return false;
+          return;
         },
       },
     ],

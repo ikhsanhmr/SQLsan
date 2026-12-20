@@ -78,6 +78,8 @@ export function restoreDialog(onDone: () => void) {
       text: "The .sql file runs as a script on the active connection. A SQLsan dump already contains its own USE database.",
     }),
   ]);
+  // Flag untuk tombol yang hanya tetap terbuka kalau aksinya gagal.
+  let selesai = false;
   modal({
     title: "Run SQL script",
     body,
@@ -86,6 +88,8 @@ export function restoreDialog(onDone: () => void) {
       {
         label: "Choose file & run",
         primary: true,
+        // Dialog tetap terbuka: tombol ini mengisi hasil di dalam dialog.
+        keepOpen: () => !selesai,
         onClick: async () => {
           const path = await api.pickOpenPath("Choose the SQL script to run");
           if (!path) return;
@@ -97,7 +101,7 @@ export function restoreDialog(onDone: () => void) {
             true,
             "Run SQL file…",
           );
-          if (!ok) return false;
+          if (!ok) return;
           try {
             const st = await api.restore(path, true);
             toast(`Script finished: ${st.statements} statements, ${st.elapsed_ms} ms.`);
@@ -105,8 +109,9 @@ export function restoreDialog(onDone: () => void) {
           } catch (e) {
             errorModal("Script failed", e);
           }
-        },
-      },
+              selesai = true;
+            },
+            },
     ],
   });
 }

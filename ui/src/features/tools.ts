@@ -54,9 +54,12 @@ export async function explainDialog(sql: string) {
     body: el("div", {}, [timing, pre]),
     buttons: [
       { label: "Close" },
-      { label: "EXPLAIN", onClick: () => void load("explain") },
-      { label: "ANALYZE", onClick: () => void load("analyze") },
-      { label: "Measure time", primary: true, onClick: () => void load("profile") },
+      // Ketiganya mengisi hasil di dalam dialog. Sebelum kontrak ini dinyatakan
+      // eksplisit, menekannya justru menutup dialog dan hasilnya tidak pernah
+      // terlihat.
+      { label: "EXPLAIN", keepOpen: true, onClick: () => void load("explain") },
+      { label: "ANALYZE", keepOpen: true, onClick: () => void load("analyze") },
+      { label: "Measure time", primary: true, keepOpen: true, onClick: () => void load("profile") },
     ],
   });
 }
@@ -180,6 +183,8 @@ export function builderDialog(databases: DatabaseInfo[], db: string, onSql: (sql
   addFilter();
   addOrder();
 
+  // Flag untuk tombol yang hanya tetap terbuka kalau aksinya gagal.
+  let selesai = false;
   modal({
     title: "Query builder",
     wide: true,
@@ -204,6 +209,8 @@ export function builderDialog(databases: DatabaseInfo[], db: string, onSql: (sql
       {
         label: "Build SQL",
         primary: true,
+        // Dialog tetap terbuka: tombol ini mengisi hasil di dalam dialog.
+        keepOpen: () => !selesai,
         onClick: async () => {
           const built = buildSpec({
             database: dbSel.value,
@@ -220,18 +227,19 @@ export function builderDialog(databases: DatabaseInfo[], db: string, onSql: (sql
             // Isian yang belum lengkap disebut di dalam dialog; dialognya tetap
             // terbuka supaya yang kurang bisa langsung diperbaiki.
             errorLine.textContent = built.error;
-            return false;
+            return;
           }
           errorLine.textContent = "";
           try {
             onSql(await api.buildQuery(built.spec));
           } catch (e) {
             errorLine.textContent = describeError(e);
-            return false;
+            return;
           }
-          return true;
-        },
-      },
+          selesai = true;
+          return;
+            },
+    },
     ],
   });
 }
@@ -393,17 +401,19 @@ export async function erdDialog(db: string) {
         {
           label: "Save SVG",
           primary: true,
+          // Dialog tetap terbuka: tombol ini mengisi hasil di dalam dialog.
+          keepOpen: true,
           onClick: async () => {
-            if (!svgSekarang) return false;
+            if (!svgSekarang) return;
             try {
               const path = await api.pickSavePath("Save diagram as SVG", `${db}-erd.svg`);
-              if (!path) return false;
+              if (!path) return;
               const bytes = await api.writeTextFile(path, erdSvgText(svgSekarang));
               toast(`Diagram saved (${bytes} bytes).`);
             } catch (e) {
               errorModal("Failed to save the diagram", e);
             }
-            return false;
+            return;
           },
         },
       ],
@@ -428,6 +438,10 @@ export async function syncDialog(
   const out = el("pre", { class: "code" });
   out.textContent = "No comparison yet.";
   const summary = el("p", { class: "hint" });
+  // Tombol "Run this script" tidak ada gunanya sebelum ada skrip; alasannya
+  // tertulis tepat di atas baris tombol.
+  const runNote = el("p", { class: "hint run-blocked" });
+  runNote.textContent = "Run is off until you compare: there is no script to run yet.";
   let lastScript = "";
   let lastTargetConn: string | null = null;
 
@@ -448,8 +462,19 @@ export async function syncDialog(
       lastScript = await api.schemaSyncScript(src.value, targetDb.value.trim(), conn);
       lastTargetConn = conn;
       out.textContent = lastScript;
+      if (lastScript.trim()) {
+        runNote.textContent = "";
+        runNote.style.display = "none";
+      } else {
+        runNote.textContent = "Run is off because the comparison produced no statements: the schemas already match.";
+        runNote.style.display = "block";
+      }
     } catch (e) {
+      lastScript = "";
       out.textContent = String(e);
+      runNote.textContent =
+        "Run is off because the comparison did not produce a script. Fix the problem above, then compare again.";
+      runNote.style.display = "block";
     }
   };
 
@@ -472,6 +497,7 @@ export async function syncDialog(
         class: "hint",
         text: "Compared: tables, columns (type, length, nullability, default, extra, comment, charset, collation), indexes, and foreign keys. Not compared: row data (use table data sync), triggers, views, procedures, functions and events, table options such as engine and AUTO_INCREMENT, CHECK constraints, and partitioning.",
       }),
+      runNote,
     ]),
     buttons: [
       { label: "Close" },
@@ -480,10 +506,12 @@ export async function syncDialog(
         // di klien lain atau menyimpannya sebagai catatan perubahan. Yang disalin
         // adalah teks lengkap yang tampil, bukan ringkasan.
         label: "Copy script",
+        // Dialog tetap terbuka: tombol ini mengisi hasil di dalam dialog.
+        keepOpen: true,
         onClick: async () => {
           if (!lastScript.trim()) {
             toast("Compare first.", "err");
-            return false;
+            return;
           }
           try {
             await navigator.clipboard.writeText(lastScript);
@@ -491,19 +519,22 @@ export async function syncDialog(
           } catch (e) {
             errorModal("Could not copy the script", e);
           }
-          return false;
+          return;
         },
       },
-      { label: "Compare", onClick: () => void doCompare() },
+      // Compare mengisi hasil di dalam dialog ini; tanpa keepOpen dialognya
+      // menutup sendiri dan seluruh jalur banding schema tidak bisa dipakai.
+      { label: "Compare", keepOpen: true, onClick: () => void doCompare() },
       {
         label: "Run this script",
         primary: true,
+        // Dialog tetap terbuka: tombol ini mengisi hasil di dalam dialog.
+        keepOpen: true,
+        // Tidak ada skrip, tidak ada yang bisa dijalankan: tombolnya mati,
+        // bukan hidup lalu hanya memberi pesan "Compare first.".
+        disabled: () => !lastScript.trim(),
         onClick: async () => {
-          if (!lastScript.trim()) {
-            toast("Compare first.", "err");
-            return false;
-          }
-          if (!(await confirmDialog("Run data sync", lastScript, destructiveSql(lastScript), "Run sync"))) return false;
+          if (!(await confirmDialog("Run data sync", lastScript, destructiveSql(lastScript), "Run sync"))) return;
           try {
             // Backend mengembalikan jumlah baris terpengaruh, bukan jumlah pernyataan.
             const n = await api.applySyncScript(lastScript, lastTargetConn);
@@ -511,7 +542,7 @@ export async function syncDialog(
           } catch (e) {
             errorModal("Sync failed", e);
           }
-          return true;
+          return;
         },
       },
     ],
@@ -590,6 +621,8 @@ export async function dataSyncDialog(table: string, db: string, connections: { i
       { label: "Close" },
       {
         label: "Compare",
+        // Dialog tetap terbuka: tombol ini mengisi hasil di dalam dialog.
+        keepOpen: true,
         onClick: async () => {
           try {
             targetConn = connSel.value || null;
@@ -611,11 +644,8 @@ export async function dataSyncDialog(table: string, db: string, connections: { i
               runNote.textContent =
                 "Run is off because this comparison produced no statements to run.";
               runNote.style.display = "block";
-              if (runBtn) {
-                runBtn.textContent = "Run";
-                runBtn.disabled = true;
-              }
-              return false;
+              if (runBtn) runBtn.textContent = "Run";
+              return;
             }
             const dd = await api.compareData(table, db, targetDb.value.trim(), targetConn, 20000);
             script = dd.script;
@@ -635,10 +665,7 @@ export async function dataSyncDialog(table: string, db: string, connections: { i
             out.textContent =
               dataSyncSummary(dd) + (warning ? "\n(see warning above)\n" : "") + `\n${dd.script}`;
             // Tombol aksi utama harus menyebut apa yang sebenarnya dijalankan.
-            if (runBtn) {
-              runBtn.textContent = truncated ? "Run partial sync" : "Run";
-              runBtn.disabled = !script.trim();
-            }
+            if (runBtn) runBtn.textContent = truncated ? "Run partial sync" : "Run";
             if (script.trim()) {
               runNote.textContent = "";
               runNote.style.display = "none";
@@ -666,15 +693,12 @@ export async function dataSyncDialog(table: string, db: string, connections: { i
             warning = null;
             warnBox.textContent = "";
             warnBox.style.display = "none";
-            if (runBtn) {
-              runBtn.textContent = "Run";
-              runBtn.disabled = true;
-            }
+            if (runBtn) runBtn.textContent = "Run";
             runNote.textContent =
               "Run is off because the comparison did not produce a script. Fix the problem above, then compare again.";
             runNote.style.display = "block";
           }
-          return false;
+          return;
         },
       },
       {
@@ -686,10 +710,12 @@ export async function dataSyncDialog(table: string, db: string, connections: { i
         ref: (btn) => {
           runBtn = btn;
         },
+        // Dialog tetap terbuka: tombol ini mengisi hasil di dalam dialog.
+        keepOpen: true,
         onClick: async () => {
           if (!script.trim()) {
             toast("Compare first.", "err");
-            return false;
+            return;
           }
           // Hasil terpotong tidak boleh dijalankan tanpa pengguna melihat
           // kalimatnya sekali lagi, dan peringatan itu tampil terpisah di atas
@@ -704,7 +730,7 @@ export async function dataSyncDialog(table: string, db: string, connections: { i
               warning ?? undefined,
             ))
           )
-            return false;
+            return;
           try {
             const affected = await api.applySyncScript(script, targetConn);
             // Backend mengembalikan jumlah baris terpengaruh; nol baris bukan
@@ -718,7 +744,7 @@ export async function dataSyncDialog(table: string, db: string, connections: { i
           } catch (e) {
             errorModal("Data sync failed", e);
           }
-          return true;
+          return;
         },
       },
     ],
@@ -791,6 +817,8 @@ export async function scheduleDialog(connections: { id: string; name: string }[]
     // (pengguna kehilangan semua salinan lama) dan ditolak backend.
     const keep = el("input", { type: "number", value: "7", min: "1", max: "365" }) as HTMLInputElement;
     const dir = el("input", { type: "text", placeholder: "target folder" }) as HTMLInputElement;
+  // Flag untuk tombol yang hanya tetap terbuka kalau aksinya gagal.
+  let selesai = false;
     modal({
       title: "New backup schedule",
       body: el("div", { class: "form" }, [
@@ -805,18 +833,22 @@ export async function scheduleDialog(connections: { id: string; name: string }[]
         { label: "Cancel" },
         {
           label: "Choose folder",
+          // Dialog tetap terbuka: tombol ini mengisi hasil di dalam dialog.
+          keepOpen: true,
           onClick: async () => {
             // Folder hasil dialog dipakai apa adanya: backend memeriksa folder ini
             // terhadap daftar path yang disetujui. Pembatalan dialog tidak
             // mengosongkan folder yang sudah ada (lihat applyPickedFolder).
             const p = await api.pickFolder("Choose the backup folder");
             dir.value = applyPickedFolder(dir.value, p);
-            return false;
+            return;
           },
         },
         {
           label: "Save",
           primary: true,
+          // Dialog tetap terbuka: tombol ini mengisi hasil di dalam dialog.
+          keepOpen: () => !selesai,
           onClick: async () => {
             const job: BackupJob = {
               id: "",
@@ -839,10 +871,11 @@ export async function scheduleDialog(connections: { id: string; name: string }[]
               void load();
             } catch (e) {
               errorModal("Failed to save schedule", e);
-              return false;
+              return;
             }
-          },
-        },
+              selesai = true;
+            },
+            },
       ],
     });
   };
@@ -851,6 +884,9 @@ export async function scheduleDialog(connections: { id: string; name: string }[]
     title: "Scheduled backups",
     wide: true,
     body: host,
-    buttons: [{ label: "Close" }, { label: "＋ Schedule", onClick: addJob }],
+    buttons: [{ label: "Close" }, // Formulir jadwal tampil di atas daftar ini; daftarnya harus tetap ada
+      // setelah formulir ditutup (dulu daftar ikut menutup dan tidak kembali).
+      { label: "＋ Schedule", keepOpen: true,
+        onClick: addJob }],
   });
 }
