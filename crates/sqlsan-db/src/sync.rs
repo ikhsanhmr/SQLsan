@@ -114,14 +114,21 @@ pub async fn compare_schema(
 }
 
 fn col_signature(c: &ColumnInfo) -> String {
+    // Charset dan collation ikut dibandingkan: dua kolom VARCHAR dengan tipe sama
+    // tetapi collation berbeda membandingkan dan mengurutkan teks secara berbeda,
+    // dan dulu perbedaan itu tidak terlihat sama sekali di hasil banding.
     format!(
-        "{}|{}|{}|{}|{}|{}",
+        "{}|{}|{}|{}|{}|{}|{}|{}",
         c.name,
         c.column_type.to_lowercase(),
         c.nullable,
         c.default.clone().unwrap_or_else(|| "<no default>".into()),
         c.extra,
-        c.comment
+        c.comment,
+        c.charset.clone().unwrap_or_else(|| "<no charset>".into()),
+        c.collation
+            .clone()
+            .unwrap_or_else(|| "<no collation>".into())
     )
 }
 
@@ -206,6 +213,134 @@ fn diff_table(a: &TableSchema, b: &TableSchema) -> TableDiff {
     }
 }
 
+/// Risiko satu pernyataan DDL terhadap data yang sudah ada.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChangeRisk {
+    /// Tidak menghilangkan data dan tidak menggagalkan diri sendiri di tabel
+    /// yang sudah berisi baris.
+    Safe,
+    /// Bisa menghilangkan data, memotong nilai, atau gagal di tengah jalan.
+    /// Setiap perubahan yang meragukan masuk ke sini: lebih baik pengguna
+    /// memeriksa satu pernyataan aman yang ditandai, daripada kehilangan data
+    /// karena satu pernyataan berbahaya dianggap aman.
+    Destructive,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ClassifiedStatement {
+    pub sql: String,
+    pub risk: ChangeRisk,
+    pub reason: String,
+}
+
+/// Pisahkan pernyataan script menjadi aman dan merusak, dengan alasan yang bisa
+/// dibaca pengguna. Pernyataan komentar (`-- ...`) dan pengaturan sesi dilewati.
+pub fn classify_statements(script: &str) -> Vec<ClassifiedStatement> {
+    let mut out = Vec::new();
+    for stmt in crate::sqltext::split_statements(script) {
+        let t = stmt.trim();
+        if t.is_empty() || t.starts_with("--") {
+            continue;
+        }
+        // Pengaturan sesi (SET FOREIGN_KEY_CHECKS) bukan perubahan schema; ia
+        // ditulis tetap di kepala dan ekor script oleh group_by_risk.
+        if t.to_uppercase().starts_with("SET ") {
+            continue;
+        }
+        let atas = t.to_uppercase();
+        let (risk, reason) = if atas.contains("DROP TABLE") {
+            (
+                ChangeRisk::Destructive,
+                "removes a table and every row in it",
+            )
+        } else if atas.contains("DROP COLUMN") {
+            (
+                ChangeRisk::Destructive,
+                "removes a column and every value in it",
+            )
+        } else if atas.contains("TRUNCATE") {
+            (ChangeRisk::Destructive, "removes every row in the table")
+        } else if atas.contains("MODIFY") || atas.contains(" CHANGE ") {
+            // Melebarkan tipe aman, mempersempit tipe memotong nilai, dan tanpa
+            // membaca data target tidak ada cara memastikan yang mana. Ragu
+            // berarti merusak.
+            (
+                ChangeRisk::Destructive,
+                "changes a column definition; narrowing it can cut values, so check the rows first",
+            )
+        } else if atas.contains("DROP INDEX")
+            || atas.contains("DROP KEY")
+            || atas.contains("DROP FOREIGN KEY")
+        {
+            (
+                ChangeRisk::Safe,
+                "removes an index or constraint; no row data is lost",
+            )
+        } else if atas.contains("ADD COLUMN")
+            && atas.contains("NOT NULL")
+            && !atas.contains("DEFAULT")
+        {
+            (
+                ChangeRisk::Destructive,
+                "adds a NOT NULL column without a default; this fails on a table that already has rows",
+            )
+        } else {
+            (
+                ChangeRisk::Safe,
+                "adds a column, index or constraint without removing data",
+            )
+        };
+        out.push(ClassifiedStatement {
+            sql: t.to_string(),
+            risk,
+            reason: reason.to_string(),
+        });
+    }
+    out
+}
+
+/// Susun ulang script: pernyataan aman lebih dulu, pernyataan merusak di bagian
+/// akhir dengan peringatan yang menyebut akibatnya. Urutan isi tidak berubah di
+/// dalam masing-masing kelompok, karena urutan DDL bisa berarti (indeks sebelum
+/// foreign key, dan seterusnya).
+pub fn group_by_risk(script: &str) -> String {
+    let semua = classify_statements(script);
+    let aman: Vec<&ClassifiedStatement> = semua
+        .iter()
+        .filter(|s| s.risk == ChangeRisk::Safe)
+        .collect();
+    let rusak: Vec<&ClassifiedStatement> = semua
+        .iter()
+        .filter(|s| s.risk == ChangeRisk::Destructive)
+        .collect();
+    let mut out = String::from(
+        "-- SQLsan schema sync script\n-- Shown first; nothing runs automatically.\nSET FOREIGN_KEY_CHECKS=0;\n",
+    );
+    if !aman.is_empty() {
+        out.push_str("\n-- Safe changes (no row data is removed)\n");
+        for s in &aman {
+            out.push_str(&s.sql);
+            out.push(';');
+            out.push('\n');
+        }
+    }
+    if !rusak.is_empty() {
+        out.push_str(&format!(
+            "\n-- {} CHANGE(S) THAT CAN LOSE DATA OR FAIL - read each line before running\n",
+            rusak.len()
+        ));
+        for s in &rusak {
+            out.push_str(&format!("--   {}\n", s.reason));
+            out.push_str(&s.sql);
+            out.push(';');
+            out.push('\n');
+        }
+    }
+    out.push_str("\nSET FOREIGN_KEY_CHECKS=1;\n");
+    out
+}
+
 /// Script sinkronisasi schema: target disesuaikan ke sumber.
 pub async fn schema_sync_script(
     src: &Session,
@@ -215,7 +350,6 @@ pub async fn schema_sync_script(
     let mut lines: Vec<String> = Vec::new();
     lines.push("-- SQLsan schema sync script".into());
     lines.push("-- Shown first; nothing runs automatically.".into());
-    lines.push("SET FOREIGN_KEY_CHECKS=0;".into());
     for t in diff.changed_tables() {
         if t.only_in_source {
             let ddl_sql = introspect::create_statement(src, &diff.source_db, &t.table).await?;
@@ -273,8 +407,10 @@ pub async fn schema_sync_script(
             }
         }
     }
-    lines.push("\nSET FOREIGN_KEY_CHECKS=1;".into());
-    Ok(lines.join("\n"))
+    // Script selalu disusun ulang: perubahan aman di depan, yang bisa kehilangan
+    // data di belakang dengan peringatan. Ini hanya penyusunan teks - tidak ada
+    // yang dijalankan di sini.
+    Ok(group_by_risk(&lines.join("\n")))
 }
 
 /// Nama kolom dari pernyataan "MODIFY COLUMN `x` ...", atau None.
@@ -840,5 +976,100 @@ mod null_sync_tests {
         let row = vec![Cell::Int(1), Cell::Text("budi".into()), Cell::Null];
         let sets = update_sets(&cols(), &["id".to_string()], &row);
         assert!(sets.contains("`nama` = 'budi'"), "sets: {sets}");
+    }
+
+    #[test]
+    fn kolom_dengan_collation_berbeda_dianggap_berbeda() {
+        let dasar = ColumnInfo {
+            name: "nama".into(),
+            data_type: "varchar".into(),
+            column_type: "varchar(50)".into(),
+            nullable: false,
+            default: None,
+            extra: String::new(),
+            key: String::new(),
+            charset: Some("utf8mb4".into()),
+            collation: Some("utf8mb4_general_ci".into()),
+            comment: String::new(),
+            position: 1,
+        };
+        let lain = ColumnInfo {
+            collation: Some("utf8mb4_bin".into()),
+            ..dasar.clone()
+        };
+        assert_ne!(
+            col_signature(&dasar),
+            col_signature(&lain),
+            "collation berbeda harus terlihat di hasil banding"
+        );
+        let charset_lain = ColumnInfo {
+            charset: Some("latin1".into()),
+            ..dasar.clone()
+        };
+        assert_ne!(col_signature(&dasar), col_signature(&charset_lain));
+        assert_eq!(col_signature(&dasar), col_signature(&dasar.clone()));
+    }
+
+    #[test]
+    fn pernyataan_merusak_ditandai_dan_yang_aman_tidak() {
+        let script = "ALTER TABLE `t` ADD COLUMN `a` INT NULL;\
+                      ALTER TABLE `t` DROP COLUMN `b`;\
+                      DROP TABLE `usang`;\
+                      ALTER TABLE `t` MODIFY `c` VARCHAR(10);\
+                      ALTER TABLE `t` DROP INDEX `idx`;\
+                      ALTER TABLE `t` ADD COLUMN `d` INT NOT NULL;";
+        let hasil = classify_statements(script);
+        let cari = |frag: &str| {
+            hasil
+                .iter()
+                .find(|s| s.sql.contains(frag))
+                .unwrap_or_else(|| panic!("pernyataan {frag} tidak ditemukan di {hasil:?}"))
+        };
+        assert_eq!(cari("ADD COLUMN `a`").risk, ChangeRisk::Safe);
+        assert_eq!(cari("DROP COLUMN `b`").risk, ChangeRisk::Destructive);
+        assert_eq!(cari("DROP TABLE").risk, ChangeRisk::Destructive);
+        assert_eq!(cari("MODIFY").risk, ChangeRisk::Destructive);
+        assert_eq!(cari("DROP INDEX").risk, ChangeRisk::Safe);
+        // NOT NULL tanpa DEFAULT gagal di tabel yang sudah berisi baris.
+        assert_eq!(cari("NOT NULL").risk, ChangeRisk::Destructive);
+        // Setiap pernyataan merusak membawa alasan yang bisa dibaca.
+        for s in hasil.iter().filter(|s| s.risk == ChangeRisk::Destructive) {
+            assert!(!s.reason.trim().is_empty(), "{}", s.sql);
+        }
+    }
+
+    #[test]
+    fn script_disusun_aman_dulu_lalu_merusak_dengan_peringatan() {
+        let script = "SET FOREIGN_KEY_CHECKS=0;\n\
+                      ALTER TABLE `t` DROP COLUMN `b`;\n\
+                      ALTER TABLE `t` ADD COLUMN `a` INT NULL;\n\
+                      SET FOREIGN_KEY_CHECKS=1;";
+        let keluar = group_by_risk(script);
+        let posisi_aman = keluar
+            .find("ADD COLUMN `a`")
+            .expect("pernyataan aman hilang");
+        let posisi_merusak = keluar
+            .find("DROP COLUMN `b`")
+            .expect("pernyataan merusak hilang");
+        assert!(posisi_aman < posisi_merusak, "{keluar}");
+        assert!(
+            keluar.contains("CHANGE(S) THAT CAN LOSE DATA"),
+            "peringatan hilang: {keluar}"
+        );
+        // Pengaturan sesi muncul tepat sekali di kepala dan sekali di ekor.
+        assert_eq!(
+            keluar.matches("SET FOREIGN_KEY_CHECKS=0;").count(),
+            1,
+            "{keluar}"
+        );
+        assert_eq!(
+            keluar.matches("SET FOREIGN_KEY_CHECKS=1;").count(),
+            1,
+            "{keluar}"
+        );
+        assert!(
+            keluar.trim_end().ends_with("SET FOREIGN_KEY_CHECKS=1;"),
+            "{keluar}"
+        );
     }
 }
