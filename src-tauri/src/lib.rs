@@ -1650,25 +1650,11 @@ fn updates_dir(state: &AppState) -> PathBuf {
     state.data_dir.join("updates")
 }
 
-/// Bandingkan dua versi gaya `x.y.z` (akhiran pra-rilis diabaikan). Hasilnya
-/// `Ordering::Less` kalau `a` lebih lama dari `b`.
+/// Bandingkan dua versi gaya `x.y.z`. Logikanya ada di crate `sqlsan-db`
+/// (`version.rs`) supaya ujinya ikut dijalankan CI; di sini hanya nama pendek
+/// supaya pemanggil lama tidak perlu berubah.
 fn compare_versions(a: &str, b: &str) -> std::cmp::Ordering {
-    fn parts(v: &str) -> Vec<u64> {
-        v.split('-')
-            .next()
-            .unwrap_or(v)
-            .split('.')
-            .map(|p| p.parse::<u64>().unwrap_or(0))
-            .collect()
-    }
-    let (pa, pb) = (parts(a), parts(b));
-    for i in 0..pa.len().max(pb.len()) {
-        let (x, y) = (*pa.get(i).unwrap_or(&0), *pb.get(i).unwrap_or(&0));
-        if x != y {
-            return x.cmp(&y);
-        }
-    }
-    std::cmp::Ordering::Equal
+    sqlsan_db::version::compare(a, b)
 }
 
 /// Buang paket pembaruan yang sudah tidak dituju lagi.
@@ -1734,6 +1720,18 @@ async fn app_update_check(app: tauri::AppHandle) -> CmdResult<Option<String>> {
     let Some(update) = updater.check().await.map_err(err)? else {
         return Ok(None);
     };
+    // Tawaran yang tidak lebih baru dari versi berjalan tidak diteruskan ke UI:
+    // menampilkannya membuat pengguna melihat "versi 0.1.16 tersedia" padahal
+    // 0.1.17 sudah berjalan, dan unduhannya akan ditolak beberapa detik
+    // kemudian. Penolakan yang sama tetap ada di jalur unduh.
+    let current = env!("CARGO_PKG_VERSION");
+    if !sqlsan_db::version::is_newer(&update.version, current) {
+        eprintln!(
+            "sqlsan: update server offers {} which is not newer than {}; ignored",
+            update.version, current
+        );
+        return Ok(None);
+    }
     Ok(Some(update.version.clone()))
 }
 
@@ -1860,6 +1858,20 @@ async fn app_update_install_cached(
     let Some(update) = updater.restore_update(raw).map_err(err)? else {
         return Err("the saved update is no longer offered".into());
     };
+    // Penjagaan berlapis terakhir, tepat sebelum sebuah installer dijalankan.
+    // Paket tersimpan bisa berasal dari sesi sebelumnya (aplikasi diperbarui
+    // lewat jalur lain, atau folder data disalin), jadi versinya diperiksa lagi
+    // di sini dan tidak hanya di jalur unduh. Satu perbandingan di baris ini
+    // menutup seluruh kelas kesalahan tanpa bergantung pada jalur lain.
+    let current = env!("CARGO_PKG_VERSION");
+    if !sqlsan_db::version::is_newer(&version, current) {
+        let dir = updates_dir(&state);
+        let _ = std::fs::remove_file(dir.join(format!("{version}.pkg")));
+        let _ = std::fs::remove_file(dir.join("pending.json"));
+        return Err(format!(
+            "the saved update {version} is not newer than the installed {current}, so it was not installed"
+        ));
+    }
     let update = update.restart_after_install(restart.unwrap_or(true));
     update.install(&bytes).map_err(err)?;
     let dir = updates_dir(&state);

@@ -176,7 +176,9 @@ describe("log pembaruan", () => {
     expect(explainUpdateFailure("error sending request for url (https://x)")).toContain(
       "Could not reach the update server",
     );
-    expect(explainUpdateFailure("No space left on device")).toContain("Not enough disk space");
+    expect(explainUpdateFailure("No space left on device")).toContain(
+      "Not enough disk space to install the update",
+    );
     expect(explainUpdateFailure("something odd")).toContain("update log");
     // Teks mentah tidak pernah diteruskan ke jendela.
     for (const raw of ["404 Not Found", "error sending request for url", "No space left on device"]) {
