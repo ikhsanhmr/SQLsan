@@ -563,6 +563,11 @@ export async function dataSyncDialog(table: string, db: string, connections: { i
   // pengguna hal yang salah tentang tabelnya sendiri.
   const noKeyBox = el("p", { class: "notice-warn data-sync-nokey" });
   noKeyBox.style.display = "none";
+  // Sejak awal tombol Run mati (belum ada skrip), jadi alasannya pun tampil
+  // sejak awal, bukan baru setelah Compare ditekan.
+  const runNote = el("p", { class: "hint run-blocked" });
+  runNote.textContent = "Run is off until you compare: there is no script to run yet.";
+  runNote.style.display = "block";
   let script = "";
   let truncated = false;
   let warning: string | null = null;
@@ -578,6 +583,8 @@ export async function dataSyncDialog(table: string, db: string, connections: { i
       noKeyBox,
       out,
       el("p", { class: "hint", text: "The script is shown first. Nothing runs until you confirm." }),
+      // Alasan tombol Run mati, tepat di atas baris tombol.
+      runNote,
     ]),
     buttons: [
       { label: "Close" },
@@ -586,6 +593,30 @@ export async function dataSyncDialog(table: string, db: string, connections: { i
         onClick: async () => {
           try {
             targetConn = connSel.value || null;
+            // Tabel tanpa primary/unique key tidak dibandingkan sama sekali:
+            // barisnya tidak bisa dipasangkan, jadi memanggil server hanya untuk
+            // menerima penolakan adalah pekerjaan yang sia-sia.
+            const kunci = await api.keyColumns(db, table);
+            if (kunci.length === 0) {
+              script = "";
+              truncated = false;
+              warning = null;
+              warnBox.textContent = "";
+              warnBox.style.display = "none";
+              noKeyBox.textContent =
+                "⚠ This table has no primary or unique key, so its rows cannot be matched. Nothing was compared and nothing can be run. " +
+                "Add a primary or unique key, then compare again.";
+              noKeyBox.style.display = "block";
+              out.textContent = "Not compared: the table has no primary/unique key.";
+              runNote.textContent =
+                "Run is off because this comparison produced no statements to run.";
+              runNote.style.display = "block";
+              if (runBtn) {
+                runBtn.textContent = "Run";
+                runBtn.disabled = true;
+              }
+              return false;
+            }
             const dd = await api.compareData(table, db, targetDb.value.trim(), targetConn, 20000);
             script = dd.script;
             noKeyBox.textContent = "";
@@ -604,7 +635,18 @@ export async function dataSyncDialog(table: string, db: string, connections: { i
             out.textContent =
               dataSyncSummary(dd) + (warning ? "\n(see warning above)\n" : "") + `\n${dd.script}`;
             // Tombol aksi utama harus menyebut apa yang sebenarnya dijalankan.
-            if (runBtn) runBtn.textContent = truncated ? "Run partial sync" : "Run";
+            if (runBtn) {
+              runBtn.textContent = truncated ? "Run partial sync" : "Run";
+              runBtn.disabled = !script.trim();
+            }
+            if (script.trim()) {
+              runNote.textContent = "";
+              runNote.style.display = "none";
+            } else {
+              runNote.textContent =
+                "Run is off because this comparison produced no statements to run: the rows already match.";
+              runNote.style.display = "block";
+            }
           } catch (e) {
             const pesan = String(e);
             out.textContent = pesan;
@@ -612,7 +654,7 @@ export async function dataSyncDialog(table: string, db: string, connections: { i
             // kegagalan lain (koneksi, izin) tidak boleh meminjam kalimat itu.
             if (pesan.toLowerCase().includes("primary/unique key")) {
               noKeyBox.textContent =
-                "This table has no primary or unique key, so its rows cannot be matched and nothing was compared. " +
+                "⚠ This table has no primary or unique key, so its rows cannot be matched and nothing was compared. " +
                 "Add a primary or unique key, then compare again.";
               noKeyBox.style.display = "block";
             } else {
@@ -624,7 +666,13 @@ export async function dataSyncDialog(table: string, db: string, connections: { i
             warning = null;
             warnBox.textContent = "";
             warnBox.style.display = "none";
-            if (runBtn) runBtn.textContent = "Run";
+            if (runBtn) {
+              runBtn.textContent = "Run";
+              runBtn.disabled = true;
+            }
+            runNote.textContent =
+              "Run is off because the comparison did not produce a script. Fix the problem above, then compare again.";
+            runNote.style.display = "block";
           }
           return false;
         },
@@ -632,6 +680,9 @@ export async function dataSyncDialog(table: string, db: string, connections: { i
       {
         label: "Run",
         primary: true,
+        // Tidak ada pernyataan, tidak ada yang bisa dijalankan: tombol mati,
+        // dan alasannya tertulis di atasnya.
+        disabled: () => !script.trim(),
         ref: (btn) => {
           runBtn = btn;
         },
