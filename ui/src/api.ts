@@ -312,7 +312,7 @@ export const api = {
   keyColumns: (db: string, table: string) => call<string[]>("db_key_columns", { db, table }),
   erd: (db: string) =>
     call<{
-      tables: { name: string; columns: string[] }[];
+      tables: { name: string; columns: string[]; primary_key?: string[] }[];
       fks: { table: string; ref_table: string; columns: string[]; ref_columns?: string[] }[];
     }>(
       "db_erd",

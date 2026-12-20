@@ -3,7 +3,7 @@
 // panah serta nama kolom penghubung.
 import { describe, expect, it } from "vitest";
 
-import { blocked, erdNodeHeight, erdSize, erdSvgText, externalRelationNote, labelWidth, layoutErd, renderErdSvg, ERD_MAX_COLUMNS, ERD_NODE_WIDTH } from "../erd";
+import { blocked, erdNodeHeight, erdSize, erdSvgText, externalRelationNote, labelWidth, layoutErd, pilihTetangga, renderErdSvg, zoomBerikut, ERD_MAX_COLUMNS, ERD_NODE_WIDTH } from "../erd";
 
 const manyColumns = (n: number) => Array.from({ length: n }, (_, i) => `c${i}`);
 
@@ -372,5 +372,67 @@ describe("label kolom yang disembunyikan (P7)", () => {
   it("meringkas daftar yang panjang", async () => {
     const { ringkas } = await import("../erd");
     expect(ringkas(["a", "b", "c", "d"])).toBe("a, b, c…");
+  });
+});
+
+describe("pemilihan tabel untuk skema besar", () => {
+  const tabel = [{ name: "a" }, { name: "b" }, { name: "c" }, { name: "d" }, { name: "jauh" }];
+  const fks = [
+    { table: "b", ref_table: "a" },
+    { table: "c", ref_table: "b" },
+    { table: "d", ref_table: "c" },
+  ];
+
+  it("pilihan tunggal membawa tetangga satu langkah, bukan seluruh skema", () => {
+    expect(pilihTetangga(tabel, fks, ["b"])).toEqual(["a", "b", "c"]);
+    expect(pilihTetangga(tabel, fks, ["b"])).not.toContain("d");
+    expect(pilihTetangga(tabel, fks, ["b"])).not.toContain("jauh");
+  });
+
+  it("pilihan di ujung rantai tetap mendapat tetangganya", () => {
+    expect(pilihTetangga(tabel, fks, ["a"])).toEqual(["a", "b"]);
+    expect(pilihTetangga(tabel, fks, ["d"])).toEqual(["c", "d"]);
+  });
+
+  it("nama yang tidak ada di skema diabaikan, dan hasil selalu urut", () => {
+    expect(pilihTetangga(tabel, fks, ["c", "tidak-ada"])).toEqual(["b", "c", "d"]);
+    expect(pilihTetangga(tabel, fks, [])).toEqual([]);
+  });
+
+  it("relasi ke tabel di luar skema tidak menarik tabel hantu", () => {
+    const fkLuar = [{ table: "a", ref_table: "db_lain.t" }];
+    expect(pilihTetangga(tabel, fkLuar, ["a"])).toEqual(["a"]);
+  });
+});
+
+describe("perbesaran diagram", () => {
+  it("naik dan turun dengan langkah tetap, dijepit di batas", () => {
+    expect(zoomBerikut(1, 1)).toBe(1.2);
+    expect(zoomBerikut(1, -1)).toBe(0.83);
+    let s = 1;
+    for (let i = 0; i < 20; i += 1) s = zoomBerikut(s, 1);
+    expect(s).toBe(4);
+    let t = 1;
+    for (let i = 0; i < 20; i += 1) t = zoomBerikut(t, -1);
+    expect(t).toBe(0.2);
+  });
+});
+
+describe("tanda kunci di dalam kotak tabel", () => {
+  it("kolom kunci primer dan kunci asing ditandai PK dan FK", () => {
+    const { nodes, edges } = layoutErd(
+      [
+        { name: "kategori", columns: ["id", "nama"], primary_key: ["id"] },
+        { name: "barang", columns: ["id", "kategori_id", "nama"], primary_key: ["id"] },
+      ],
+      [{ table: "barang", ref_table: "kategori", columns: ["kategori_id"], ref_columns: ["id"] }],
+    );
+    const svg = renderErdSvg(nodes, edges);
+    const teks = [...svg.querySelectorAll("text.erd-col")].map((t) => t.textContent);
+    expect(teks).toContain("PK id");
+    expect(teks).toContain("FK kategori_id");
+    expect(teks).toContain("nama");
+    // Kolom yang bukan kunci tidak diberi tanda.
+    expect(teks.filter((t) => t === "nama")).toHaveLength(2);
   });
 });

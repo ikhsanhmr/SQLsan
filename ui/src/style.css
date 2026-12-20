@@ -1153,3 +1153,15 @@ input:disabled, select:disabled, textarea:disabled, button:disabled {
 .server-notes h3 { font: 600 var(--fs-130) "Segoe UI", sans-serif; color: var(--text); margin: 0 0 4px; }
 .server-notes p { font: var(--fs-125)/1.55 "Segoe UI", sans-serif; color: var(--text); margin: 0 0 14px; max-width: 62ch; }
 .server-notes p:last-child { margin-bottom: 0; }
+
+/* ER diagram: pemilih tabel, alat zoom, dan tanda kunci di dalam kotak. */
+.erd-tools { display: flex; gap: 6px; flex-wrap: wrap; margin: 6px 0; }
+.erd-tools button { min-width: 34px; }
+.erd-picker-box { margin: 4px 0 8px; }
+.erd-picker { display: flex; flex-wrap: wrap; gap: 6px 14px; max-height: 140px; overflow: auto; padding: 6px 0; }
+.erd-pick { display: flex; align-items: center; gap: 4px; font-size: 0.85em; }
+.erd-key { font-weight: 700; }
+.erd-key-pk { fill: var(--danger); }
+.erd-key-fk { fill: var(--accent); }
+.erd-wrap svg { cursor: grab; }
+.erd-wrap svg:active { cursor: grabbing; }

@@ -7,7 +7,7 @@
 // 136 px (judul + enam kolom), jadi kotak tabel bertumpuk begitu satu tabel punya
 // banyak kolom. Di sini tinggi baris dihitung dari kotak tertinggi di baris itu.
 
-export type ErdTableIn = { name: string; columns: string[] };
+export type ErdTableIn = { name: string; columns: string[]; primary_key?: string[] };
 export type ErdFkIn = {
   table: string;
   ref_table: string;
@@ -30,6 +30,10 @@ export const ERD_LANE_GAP = 14;
 export const ERD_EXIT_GAP = 7;
 
 export type ErdNode = {
+  /// Kolom kunci primer tabel ini, untuk ditandai di dalam kotak.
+  primaryKey: string[];
+  /// Kolom yang menjadi kunci asing di tabel ini.
+  fkColumns: string[];
   name: string;
   x: number;
   y: number;
@@ -161,6 +165,10 @@ export function layoutErd(
       const tinggi = erdNodeHeight(t.columns.length);
       nodes.push({
         name: t.name,
+        primaryKey: t.primary_key ?? [],
+        fkColumns: fks
+          .filter((f) => f.table === t.name)
+          .flatMap((f) => f.columns),
         x: ERD_MARGIN + l * (ERD_NODE_WIDTH + ERD_GAP_X),
         y,
         columns: t.columns.slice(0, ERD_MAX_COLUMNS),
@@ -469,7 +477,20 @@ export function renderErdSvg(nodes: ErdNode[], edges: ErdEdge[]): SVGSVGElement 
       t.setAttribute("x", String(n.x + 10));
       t.setAttribute("y", String(n.y + ERD_HEADER + 8 + i * ERD_ROW));
       t.setAttribute("class", "erd-col");
-      t.textContent = c;
+      // Tanda kunci di dalam kotak: PK untuk kunci primer, FK untuk kunci asing.
+      // Tanpa tanda ini diagram hanya gambar - pembaca tidak tahu kolom mana yang
+      // menghubungkan tabel dan kolom mana yang mengidentifikasi baris.
+      const pk = n.primaryKey.includes(c);
+      const fk = n.fkColumns.includes(c);
+      if (pk || fk) {
+        const tanda = document.createElementNS(SVG_NS, "tspan");
+        tanda.setAttribute("class", pk ? "erd-key erd-key-pk" : "erd-key erd-key-fk");
+        tanda.textContent = pk ? "PK " : "FK ";
+        t.append(tanda);
+      }
+      const nama = document.createElementNS(SVG_NS, "tspan");
+      nama.textContent = c;
+      t.append(nama);
       g.append(t);
     });
     if (n.hidden > 0) {
@@ -496,4 +517,39 @@ export function renderErdSvg(nodes: ErdNode[], edges: ErdEdge[]): SVGSVGElement 
 export function erdSvgText(svg: SVGSVGElement): string {
   const body = new XMLSerializer().serializeToString(svg);
   return `<?xml version="1.0" encoding="UTF-8"?>\n${body}\n`;
+}
+
+/// Tabel yang ditampilkan untuk pilihan pengguna: tabel yang dipilih ditambah
+/// tetangganya yang terhubung lewat foreign key, satu langkah ke segala arah.
+///
+/// Skema besar dengan 100 tabel lebih tidak terbaca kalau semuanya digambar
+/// sekaligus, jadi diagram dimulai dari pilihan pengguna, bukan dari seluruh
+/// skema. Tetangga ikut supaya garis relasi yang digambar tidak menggantung ke
+/// tabel yang tidak ada di kanvas.
+export function pilihTetangga(
+  tables: { name: string }[],
+  fks: { table: string; ref_table: string }[],
+  dipilih: string[],
+): string[] {
+  const ada = new Set(tables.map((t) => t.name));
+  const hasil = new Set<string>();
+  for (const nama of dipilih) {
+    if (!ada.has(nama)) continue;
+    hasil.add(nama);
+    for (const fk of fks) {
+      if (!ada.has(fk.table) || !ada.has(fk.ref_table)) continue;
+      if (fk.table === nama) hasil.add(fk.ref_table);
+      if (fk.ref_table === nama) hasil.add(fk.table);
+    }
+  }
+  return [...hasil].sort((a, b) => a.localeCompare(b));
+}
+
+/// Skala berikutnya untuk satu langkah perbesaran. Dijepit di antara batas bawah
+/// dan atas supaya diagram tidak bisa diperkecil sampai hilang atau diperbesar
+/// sampai satu kolom memenuhi layar.
+export function zoomBerikut(skala: number, arah: 1 | -1, min = 0.2, max = 4): number {
+  const langkah = 1.2;
+  const baru = arah > 0 ? skala * langkah : skala / langkah;
+  return Math.min(max, Math.max(min, Math.round(baru * 100) / 100));
 }
