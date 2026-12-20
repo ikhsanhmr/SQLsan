@@ -3,7 +3,7 @@
 // panah serta nama kolom penghubung.
 import { describe, expect, it } from "vitest";
 
-import { blocked, erdNodeHeight, erdSize, erdSvgText, externalRelationNote, labelWidth, layoutErd, renderErdSvg, ERD_MAX_COLUMNS, ERD_NODE_WIDTH } from "../erd";
+import { blocked, erdNodeHeight, erdSize, erdSvgText, externalRelationNote, labelWidth, layoutErd, pilihTetangga, renderErdSvg, tabelAwal, zoomBerikut, ERD_MAX_COLUMNS, ERD_NODE_WIDTH } from "../erd";
 
 const manyColumns = (n: number) => Array.from({ length: n }, (_, i) => `c${i}`);
 
@@ -372,5 +372,149 @@ describe("label kolom yang disembunyikan (P7)", () => {
   it("meringkas daftar yang panjang", async () => {
     const { ringkas } = await import("../erd");
     expect(ringkas(["a", "b", "c", "d"])).toBe("a, b, c…");
+  });
+});
+
+describe("pemilihan tabel untuk skema besar", () => {
+  const tabel = [{ name: "a" }, { name: "b" }, { name: "c" }, { name: "d" }, { name: "jauh" }];
+  const fks = [
+    { table: "b", ref_table: "a" },
+    { table: "c", ref_table: "b" },
+    { table: "d", ref_table: "c" },
+  ];
+
+  it("pilihan tunggal membawa tetangga satu langkah, bukan seluruh skema", () => {
+    expect(pilihTetangga(tabel, fks, ["b"]).tampil).toEqual(["a", "b", "c"]);
+    expect(pilihTetangga(tabel, fks, ["b"]).tampil).not.toContain("d");
+    expect(pilihTetangga(tabel, fks, ["b"]).tampil).not.toContain("jauh");
+  });
+
+  it("pilihan di ujung rantai tetap mendapat tetangganya", () => {
+    expect(pilihTetangga(tabel, fks, ["a"]).tampil).toEqual(["a", "b"]);
+    expect(pilihTetangga(tabel, fks, ["d"]).tampil).toEqual(["c", "d"]);
+  });
+
+  it("nama yang tidak ada di skema diabaikan, dan hasil selalu urut", () => {
+    expect(pilihTetangga(tabel, fks, ["c", "tidak-ada"]).tampil).toEqual(["b", "c", "d"]);
+    expect(pilihTetangga(tabel, fks, []).tampil).toEqual([]);
+  });
+
+  it("relasi ke tabel di luar skema tidak menarik tabel hantu", () => {
+    const fkLuar = [{ table: "a", ref_table: "db_lain.t" }];
+    expect(pilihTetangga(tabel, fkLuar, ["a"]).tampil).toEqual(["a"]);
+  });
+});
+
+describe("perbesaran diagram", () => {
+  it("naik dan turun dengan langkah tetap, dijepit di batas", () => {
+    expect(zoomBerikut(1, 1)).toBe(1.2);
+    expect(zoomBerikut(1, -1)).toBe(0.83);
+    let s = 1;
+    for (let i = 0; i < 20; i += 1) s = zoomBerikut(s, 1);
+    expect(s).toBe(4);
+    let t = 1;
+    for (let i = 0; i < 20; i += 1) t = zoomBerikut(t, -1);
+    expect(t).toBe(0.2);
+  });
+});
+
+describe("tanda kunci di dalam kotak tabel", () => {
+  it("kolom kunci primer dan kunci asing ditandai PK dan FK", () => {
+    const { nodes, edges } = layoutErd(
+      [
+        { name: "kategori", columns: ["id", "nama"], primary_key: ["id"] },
+        { name: "barang", columns: ["id", "kategori_id", "nama"], primary_key: ["id"] },
+      ],
+      [{ table: "barang", ref_table: "kategori", columns: ["kategori_id"], ref_columns: ["id"] }],
+    );
+    const svg = renderErdSvg(nodes, edges);
+    const teks = [...svg.querySelectorAll("text.erd-col")].map((t) => t.textContent);
+    expect(teks).toContain("PK id");
+    expect(teks).toContain("FK kategori_id");
+    expect(teks).toContain("nama");
+    // Kolom yang bukan kunci tidak diberi tanda.
+    expect(teks.filter((t) => t === "nama")).toHaveLength(2);
+  });
+});
+
+describe("tabel awal pada skema besar", () => {
+  const tabel = [{ name: "aaa" }, { name: "hub" }, { name: "x" }, { name: "y" }, { name: "z" }];
+  const fks = [
+    { table: "x", ref_table: "hub" },
+    { table: "y", ref_table: "hub" },
+    { table: "z", ref_table: "hub" },
+  ];
+
+  it("memilih tabel dengan relasi terbanyak, bukan yang pertama menurut abjad", () => {
+    expect(tabelAwal(tabel, fks)).toBe("hub");
+  });
+
+  it("seri dipecahkan menurut abjad supaya hasilnya bisa diulang", () => {
+    const tanpaFk = [{ name: "b" }, { name: "a" }, { name: "c" }];
+    expect(tabelAwal(tanpaFk, [])).toBe("a");
+  });
+
+  it("skema kosong tidak memilih apa pun", () => {
+    expect(tabelAwal([], [])).toBeNull();
+  });
+
+  it("relasi ke tabel di luar skema tidak dihitung", () => {
+    const fkLuar = [{ table: "a", ref_table: "lain.t" }];
+    expect(tabelAwal([{ name: "a" }, { name: "b" }], fkLuar)).toBe("a");
+  });
+});
+
+describe("batas jumlah tetangga", () => {
+  const pusat = { name: "pusat" };
+  const anak = Array.from({ length: 30 }, (_, i) => ({ name: `t${String(i).padStart(3, "0")}` }));
+  const fks = anak.map((t) => ({ table: t.name, ref_table: "pusat" }));
+
+  it("membatasi tetangga dan melaporkan yang dipotong, bukan membuangnya diam-diam", () => {
+    const { tampil, dipotong } = pilihTetangga([pusat, ...anak], fks, ["pusat"], 12);
+    expect(tampil).toHaveLength(13); // pusat + 12 tetangga
+    expect(dipotong).toBe(18);
+    expect(tampil).not.toContain("t029");
+  });
+
+  it("tanpa potongan, angkanya nol", () => {
+    const { tampil, dipotong } = pilihTetangga([pusat, ...anak.slice(0, 3)], fks.slice(0, 3), ["pusat"], 12);
+    expect(tampil).toHaveLength(4);
+    expect(dipotong).toBe(0);
+  });
+});
+
+describe("label berulang dan titik keluar yang menumpuk", () => {
+  const tabel = [
+    { name: "inti", columns: ["id", "nama"], primary_key: ["id"] },
+    { name: "t1", columns: ["id", "inti_id"], primary_key: ["id"] },
+    { name: "t2", columns: ["id", "inti_id"], primary_key: ["id"] },
+    { name: "t3", columns: ["id", "inti_id"], primary_key: ["id"] },
+  ];
+  const fks = ["t1", "t2", "t3"].map((t) => ({
+    table: t,
+    ref_table: "inti",
+    columns: ["inti_id"],
+    ref_columns: ["id"],
+  }));
+
+  it("label yang sama ditulis sekali dengan jumlahnya, garisnya tetap tiga", () => {
+    const { nodes, edges } = layoutErd(tabel, fks);
+    const svg = renderErdSvg(nodes, edges);
+    const label = [...svg.querySelectorAll("text.erd-edge-label")].map((t) => t.textContent);
+    expect(label).toHaveLength(1);
+    expect(label[0]).toContain("3 tables");
+    expect(label[0]).toContain("inti.id");
+    expect(svg.querySelectorAll("path.erd-edge")).toHaveLength(3);
+  });
+
+  it("tiga relasi dari kolom yang sama tidak keluar di satu titik", () => {
+    const { nodes, edges } = layoutErd(tabel, fks);
+    const svg = renderErdSvg(nodes, edges);
+    const mulai = [...svg.querySelectorAll("path.erd-edge")].map((p) => {
+      const d = p.getAttribute("d") ?? "";
+      const angka = d.match(/-?\d+/g)!.map(Number);
+      return angka[1];
+    });
+    expect(new Set(mulai).size).toBe(3);
   });
 });

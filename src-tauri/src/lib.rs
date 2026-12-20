@@ -353,6 +353,9 @@ pub struct ErdDto {
 pub struct ErdTable {
     name: String,
     columns: Vec<String>,
+    /// Kolom kunci primer. Diagram tanpa tanda kunci hanya gambar, jadi kolom
+    /// ini ikut dikirim dan ditandai di dalam kotak tabel.
+    primary_key: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -872,9 +875,13 @@ async fn db_erd(state: State<'_, Arc<AppState>>, db: String) -> CmdResult<ErdDto
             let mut fks = Vec::new();
             for t in objs.tables.iter() {
                 let cols = introspect::columns(s, &db, &t.name).await.map_err(err)?;
+                let primary_key = introspect::key_columns(s, &db, &t.name)
+                    .await
+                    .unwrap_or_default();
                 tables.push(ErdTable {
                     name: t.name.clone(),
                     columns: cols.into_iter().map(|c| c.name).collect(),
+                    primary_key,
                 });
                 for fk in introspect::foreign_keys(s, &db, &t.name).await.map_err(err)? {
                     fks.push(ErdFk {

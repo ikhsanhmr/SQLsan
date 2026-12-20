@@ -3,7 +3,7 @@ import { applyPickedFolder } from "../backup-folder";
 import { api, type BackupJob, type DatabaseInfo, type QuerySpec, type SchemaDiff } from "../api";
 import { confirmDialog, describeError, el, errorModal, modal, toast } from "../dialogs";
 import { destructiveSql, needsConfirmation } from "../lib";
-import { erdSvgText, externalRelationNote, layoutErd, renderErdSvg } from "../erd";
+import { erdSvgText, externalRelationNote, layoutErd, pilihTetangga, renderErdSvg, tabelAwal, zoomBerikut } from "../erd";
 import { buildSpec, type BuilderFilterRow, type BuilderJoinRow, type BuilderOrderRow } from "./builder-spec";
 
 export async function explainDialog(sql: string) {
@@ -239,39 +239,154 @@ export function builderDialog(databases: DatabaseInfo[], db: string, onSql: (sql
 export async function erdDialog(db: string) {
   try {
     const { tables, fks } = await api.erd(db);
-    const { nodes, edges, external } = layoutErd(tables, fks);
-    const svg = renderErdSvg(nodes, edges);
-    const wrap = el("div", { class: "erd-wrap" });
-    wrap.append(svg);
-    const body = el("div", {}, [wrap]);
-    if (external.length) {
-      // Relasi ke tabel di database lain tidak bisa digambar karena tabelnya
-      // tidak ada di kanvas; menyembunyikannya membuat diagram tampak lengkap
-      // padahal tidak. Kalimatnya jujur: menyebut nama tabelnya, dan tidak
-      // mengaku ada daftar di layar.
-      body.prepend(el("p", { class: "erd-note", text: externalRelationNote(external) }));
+    const semua = tables.map((t) => t.name).sort((a, b) => a.localeCompare(b));
+    // Skema besar tidak terbaca kalau semuanya digambar sekaligus. Pilihan awal:
+    // semua tabel kalau jumlahnya masih wajar, selain itu tabel pertama saja -
+    // tetangganya ikut otomatis, jadi pengguna tetap melihat konteksnya.
+    // Skema besar: mulai dari tabel yang paling banyak terhubung, bukan yang
+    // pertama menurut abjad - diagram pertama harus memperlihatkan struktur.
+    const awal = tabelAwal(tables, fks);
+    const dipilihAwal = semua.length <= 20 ? semua : awal ? [awal] : [];
+    const dipilih = new Set<string>(dipilihAwal);
+
+    const tombol = (teks: string, judul: string, aksi: () => void) => {
+      const b = el("button", { text: teks }) as HTMLButtonElement;
+      b.title = judul;
+      b.onclick = aksi;
+      return b;
+    };
+    const daftar = el("div", { class: "erd-picker" });
+    const kotak = new Map<string, HTMLInputElement>();
+    for (const nama of semua) {
+      const cb = el("input", { type: "checkbox", value: nama }) as HTMLInputElement;
+      cb.checked = dipilih.has(nama);
+      cb.onchange = () => {
+        if (cb.checked) dipilih.add(nama);
+        else dipilih.delete(nama);
+        gambar();
+      };
+      kotak.set(nama, cb);
+      daftar.append(el("label", { class: "erd-pick" }, [cb, el("span", { text: nama })]));
     }
-    // Legenda: kanvas tanpa keterangan membuat panah dan garis harus ditebak.
+
+    const wrap = el("div", { class: "erd-wrap" });
+    const info = el("p", { class: "hint" });
+    const catatan = el("div", {});
+    let skala = 1;
+    let geserX = 0;
+    let geserY = 0;
+    let svgSekarang: SVGSVGElement | null = null;
+
+    const terapkan = () => {
+      if (!svgSekarang) return;
+      svgSekarang.style.transform = `translate(${geserX}px, ${geserY}px) scale(${skala})`;
+      svgSekarang.style.transformOrigin = "0 0";
+    };
+    const zoom = (arah: 1 | -1) => {
+      skala = zoomBerikut(skala, arah);
+      terapkan();
+    };
+
+    // Geser dengan menyeret kanvas, perbesar dengan roda atau tombol. Diagram
+    // yang hanya bisa dilihat tidak bisa dipakai untuk skema besar.
+    let menyeret = false;
+    let awalX = 0;
+    let awalY = 0;
+    wrap.addEventListener("pointerdown", (e) => {
+      menyeret = true;
+      awalX = e.clientX - geserX;
+      awalY = e.clientY - geserY;
+      wrap.setPointerCapture(e.pointerId);
+    });
+    wrap.addEventListener("pointermove", (e) => {
+      if (!menyeret) return;
+      geserX = e.clientX - awalX;
+      geserY = e.clientY - awalY;
+      terapkan();
+    });
+    wrap.addEventListener("pointerup", (e) => {
+      menyeret = false;
+      wrap.releasePointerCapture(e.pointerId);
+    });
+    wrap.addEventListener(
+      "wheel",
+      (e) => {
+        e.preventDefault();
+        zoom(e.deltaY < 0 ? 1 : -1);
+      },
+      { passive: false },
+    );
+
+    const gambar = () => {
+      const { tampil, dipotong } = pilihTetangga(tables, fks, [...dipilih]);
+      const subset = tables.filter((t) => tampil.includes(t.name));
+      const { nodes, edges, external } = layoutErd(subset, fks);
+      const svg = renderErdSvg(nodes, edges);
+      svgSekarang = svg;
+      wrap.replaceChildren(svg);
+      terapkan();
+      catatan.replaceChildren();
+      if (external.length) {
+        catatan.append(el("p", { class: "erd-note", text: externalRelationNote(external) }));
+      }
+      info.textContent =
+        `${dipilih.size} of ${semua.length} tables picked; ${nodes.length} drawn ` +
+        `(picked tables plus their foreign-key neighbours), ${edges.length} relations` +
+        (external.length ? `, ${external.length} outside` : "") +
+        (dipotong > 0
+          ? `. ${dipotong} more neighbour(s) are not shown; pick a table to see them.`
+          : ".");
+    };
+
+    const body = el("div", {}, [
+      catatan,
+      el("div", { class: "erd-tools" }, [
+        tombol("＋", "Zoom in", () => zoom(1)),
+        tombol("−", "Zoom out", () => zoom(-1)),
+        tombol("Reset view", "Reset zoom and pan", () => {
+          skala = 1;
+          geserX = 0;
+          geserY = 0;
+          terapkan();
+        }),
+        tombol("Pick all", "Show every table in this database", () => {
+          for (const nama of semua) {
+            dipilih.add(nama);
+            kotak.get(nama)!.checked = true;
+          }
+          gambar();
+        }),
+        tombol("Clear pick", "Show nothing until you pick a table", () => {
+          dipilih.clear();
+          for (const cb of kotak.values()) cb.checked = false;
+          gambar();
+        }),
+      ]),
+      el("details", { class: "erd-picker-box" }, [
+        el("summary", { text: `Tables to show (${semua.length})` }),
+        daftar,
+      ]),
+      info,
+      wrap,
+    ]);
     const legend = el("div", { class: "erd-legend" }, [
       el("span", { class: "erd-legend-item" }, [
         el("span", { class: "erd-legend-line" }),
-        // Tidak menyebut posisi tabel: pada rute belok tabel sumber bisa berada
-        // di kanan atau di bawah tabel tujuan.
         el("span", { text: "relation (column in the source table → column it references)" }),
       ]),
       el("span", { class: "erd-legend-item" }, [
         el("span", { class: "erd-legend-arrow", text: "→" }),
         el("span", { text: "the arrow points at the referenced table" }),
       ]),
+      el("span", { class: "erd-legend-item" }, [el("span", { text: "PK = primary key, FK = foreign key" })]),
     ]);
     body.append(legend);
+    gambar();
+
     modal({
-      title:
-        `ER diagram · ${db} (${nodes.length} tables, ${edges.length} relations` +
-        (external.length ? `, ${external.length} outside)` : ")"),
+      title: `ER diagram · ${db}`,
       body,
       wide: true,
-      // Diagram bukan formulir: fokus tidak ditarik ke tombol Save SVG.
       noAutofocus: true,
       buttons: [
         { label: "Close" },
@@ -279,10 +394,11 @@ export async function erdDialog(db: string) {
           label: "Save SVG",
           primary: true,
           onClick: async () => {
+            if (!svgSekarang) return false;
             try {
               const path = await api.pickSavePath("Save diagram as SVG", `${db}-erd.svg`);
               if (!path) return false;
-              const bytes = await api.writeTextFile(path, erdSvgText(svg));
+              const bytes = await api.writeTextFile(path, erdSvgText(svgSekarang));
               toast(`Diagram saved (${bytes} bytes).`);
             } catch (e) {
               errorModal("Failed to save the diagram", e);
