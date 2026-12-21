@@ -68,6 +68,10 @@ const blankColumn = (n: number): TableDesign["columns"][number] => ({
 export async function designTableDialog(db: string, table: string | null, onDone: () => void) {
   let design: TableDesign;
   let existing: TableDesign | null = null;
+  // Hasil jalur ini adalah toast dan tabelnya sendiri, bukan isi dialog: setelah
+  // berhasil dialog ditutup supaya DDL yang sama tidak bisa dijalankan dua kali.
+  // Kalau gagal atau dibatalkan, dialog tetap terbuka dengan pesannya.
+  let ddlDijalankan = false;
   try {
     if (table) {
       design = await api.loadDesign(db, table);
@@ -296,8 +300,7 @@ export async function designTableDialog(db: string, table: string | null, onDone
       {
         label: existing ? "Apply ALTER" : "Create table",
         primary: true,
-        // Dialog tetap terbuka: tombol ini mengisi hasil di dalam dialog.
-        keepOpen: true,
+        keepOpen: () => !ddlDijalankan,
         onClick: async () => {
           const problems = validateDesign(design);
           if (problems.length) {
@@ -350,6 +353,7 @@ export async function designTableDialog(db: string, table: string | null, onDone
                   const sqls = await api.alterTable(existing!, design);
                   toast(sqls.length ? `${sqls.length} ALTER statements executed.` : "No changes.");
                   onDone();
+                  ddlDijalankan = true;
                 } catch (e) {
                   errorModal("Failed to apply changes", e);
                   return;
@@ -377,6 +381,8 @@ export async function designTableDialog(db: string, table: string | null, onDone
               toast("Table created.");
             }
             onDone();
+            // Berhasil: dialog ditutup.
+            ddlDijalankan = true;
           } catch (e) {
             errorModal("Failed to apply changes", e);
             return;

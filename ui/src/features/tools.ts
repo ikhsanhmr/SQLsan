@@ -57,9 +57,9 @@ export async function explainDialog(sql: string) {
       // Ketiganya mengisi hasil di dalam dialog. Sebelum kontrak ini dinyatakan
       // eksplisit, menekannya justru menutup dialog dan hasilnya tidak pernah
       // terlihat.
-      { label: "EXPLAIN", keepOpen: true, onClick: () => void load("explain") },
-      { label: "ANALYZE", keepOpen: true, onClick: () => void load("analyze") },
-      { label: "Measure time", primary: true, keepOpen: true, onClick: () => void load("profile") },
+      { label: "EXPLAIN", keepOpen: true, onClick: () => load("explain") },
+      { label: "ANALYZE", keepOpen: true, onClick: () => load("analyze") },
+      { label: "Measure time", primary: true, keepOpen: true, onClick: () => load("profile") },
     ],
   });
 }
@@ -444,6 +444,10 @@ export async function syncDialog(
   runNote.textContent = "Run is off until you compare: there is no script to run yet.";
   let lastScript = "";
   let lastTargetConn: string | null = null;
+  // Jalur ini berakhir dengan toast, bukan isi dialog: setelah berhasil dialog
+  // ditutup supaya skrip yang sama tidak bisa dijalankan dua kali. Kalau gagal
+  // atau dibatalkan, dialog tetap terbuka dengan pesannya.
+  let skripDijalankan = false;
 
   const doCompare = async () => {
     out.textContent = "Comparing…";
@@ -458,7 +462,7 @@ export async function syncDialog(
           t.index_changes.length ||
           t.fk_changes.length,
       );
-      summary.textContent = `${changed.length} tables differ out of ${diff.tables.length} tables.`;
+      summary.textContent = `${changed.length} ${changed.length === 1 ? "table differs" : "tables differ"} out of ${diff.tables.length} ${diff.tables.length === 1 ? "table" : "tables"}.`;
       lastScript = await api.schemaSyncScript(src.value, targetDb.value.trim(), conn);
       lastTargetConn = conn;
       out.textContent = lastScript;
@@ -524,12 +528,13 @@ export async function syncDialog(
       },
       // Compare mengisi hasil di dalam dialog ini; tanpa keepOpen dialognya
       // menutup sendiri dan seluruh jalur banding schema tidak bisa dipakai.
-      { label: "Compare", keepOpen: true, onClick: () => void doCompare() },
+      // Handler mengembalikan promise-nya: modal harus menunggu sampai skrip terisi
+      // sebelum menghitung ulang keadaan tombol "Run this script".
+      { label: "Compare", keepOpen: true, onClick: () => doCompare() },
       {
         label: "Run this script",
         primary: true,
-        // Dialog tetap terbuka: tombol ini mengisi hasil di dalam dialog.
-        keepOpen: true,
+        keepOpen: () => !skripDijalankan,
         // Tidak ada skrip, tidak ada yang bisa dijalankan: tombolnya mati,
         // bukan hidup lalu hanya memberi pesan "Compare first.".
         disabled: () => !lastScript.trim(),
@@ -539,6 +544,9 @@ export async function syncDialog(
             // Backend mengembalikan jumlah baris terpengaruh, bukan jumlah pernyataan.
             const n = await api.applySyncScript(lastScript, lastTargetConn);
             toast(n === 0 ? "Sync ran but changed no rows." : `Sync changed ${n} rows.`, n === 0 ? "err" : undefined);
+            // Berhasil: dialog ditutup, sehingga skrip yang sama tidak bisa
+            // dikirim ulang dengan menekan tombol ini lagi.
+            skripDijalankan = true;
           } catch (e) {
             errorModal("Sync failed", e);
           }
@@ -604,6 +612,10 @@ export async function dataSyncDialog(table: string, db: string, connections: { i
   let warning: string | null = null;
   let runBtn: HTMLButtonElement | null = null;
   let targetConn: string | null = null;
+  // Sama seperti jalur schema: hasilnya toast, bukan isi dialog, jadi dialog
+  // ditutup setelah berhasil. Untuk data ini bukan cacat tampilan - INSERT yang
+  // dikirim dua kali berarti baris ganda di database pengguna.
+  let dataDijalankan = false;
   modal({
     title: `Sync table data ${table}`,
     wide: true,
@@ -704,14 +716,13 @@ export async function dataSyncDialog(table: string, db: string, connections: { i
       {
         label: "Run",
         primary: true,
+        keepOpen: () => !dataDijalankan,
         // Tidak ada pernyataan, tidak ada yang bisa dijalankan: tombol mati,
         // dan alasannya tertulis di atasnya.
         disabled: () => !script.trim(),
         ref: (btn) => {
           runBtn = btn;
         },
-        // Dialog tetap terbuka: tombol ini mengisi hasil di dalam dialog.
-        keepOpen: true,
         onClick: async () => {
           if (!script.trim()) {
             toast("Compare first.", "err");
@@ -741,6 +752,9 @@ export async function dataSyncDialog(table: string, db: string, connections: { i
                 : `Data sync changed ${affected} rows.`,
               affected === 0 ? "err" : undefined,
             );
+            // Berhasil: dialog ditutup supaya pernyataan yang sama tidak bisa
+            // dikirim ulang.
+            dataDijalankan = true;
           } catch (e) {
             errorModal("Data sync failed", e);
           }
