@@ -20,6 +20,30 @@ const { api } = vi.hoisted(() => ({
     schemaSyncScript: vi.fn(async () => "-- script\nALTER TABLE `app2`.`t` ADD COLUMN `c` INT;"),
     applySyncScript: vi.fn(async () => 1),
     createTable: vi.fn(async () => undefined),
+    loadDesign: vi.fn(async () => ({
+      database: "app",
+      name: "pesanan",
+      columns: [
+        {
+          name: "id",
+          data_type: "BIGINT",
+          nullable: false,
+          default: null,
+          auto_increment: true,
+          comment: "",
+          charset: null,
+          collation: null,
+        },
+      ],
+      indexes: [{ name: "PRIMARY", columns: ["id"], kind: "primary" }],
+      foreign_keys: [],
+      engine: "InnoDB",
+      charset: "utf8mb4",
+      collation: "utf8mb4_unicode_ci",
+      comment: "",
+    })),
+    previewAlterTable: vi.fn(async () => ["ALTER TABLE `pesanan` ADD COLUMN `catatan` TEXT"]),
+    alterTable: vi.fn(async () => ["ALTER TABLE `pesanan` ADD COLUMN `catatan` TEXT"]),
     previewCreateTable: vi.fn(async () => "CREATE TABLE `app`.`baru` (`id` INT)"),
     keyColumns: vi.fn(async () => ["id"]),
     compareData: vi.fn(async () => ({
@@ -153,5 +177,38 @@ describe("T4: DDL dijalankan sekali", () => {
     await flush();
     expect(api.createTable).toHaveBeenCalledTimes(1);
     expect(document.querySelectorAll(".overlay").length).toBe(0);
+  });
+});
+
+describe("T5: Apply ALTER pada tabel yang sudah ada", () => {
+  beforeEach(() => {
+    document.body.innerHTML = "";
+    vi.clearAllMocks();
+  });
+
+  it("ALTER terkirim sekali dan dialog designer tertutup setelah berhasil", async () => {
+    const { designTableDialog } = await import("../features/designer");
+    void designTableDialog("app", "pesanan", () => undefined);
+    await flush();
+    btn("Apply ALTER").click();
+    await flush();
+    btn("Apply changes").click();
+    await flush();
+    expect(api.alterTable).toHaveBeenCalledTimes(1);
+    expect(document.querySelectorAll(".overlay").length).toBe(0);
+  });
+
+  it("kalau ALTER gagal, dialog tetap terbuka dengan pesannya", async () => {
+    const { designTableDialog } = await import("../features/designer");
+    api.alterTable.mockRejectedValueOnce(new Error("duplicate column name"));
+    void designTableDialog("app", "pesanan", () => undefined);
+    await flush();
+    btn("Apply ALTER").click();
+    await flush();
+    btn("Apply changes").click();
+    await flush();
+    expect(api.alterTable).toHaveBeenCalledTimes(1);
+    const judul = [...document.querySelectorAll(".modal strong")].map((s) => s.textContent ?? "");
+    expect(judul.join(" ")).toContain("pesanan");
   });
 });
