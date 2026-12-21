@@ -351,9 +351,15 @@ export async function designTableDialog(db: string, table: string | null, onDone
                 if (!(await confirmDialog("Apply DDL", renamedText, destructiveSql(renamedText), "Apply changes"))) return;
                 try {
                   const sqls = await api.alterTable(existing!, design);
-                  toast(sqls.length ? `${sqls.length} ALTER statements executed.` : "No changes.");
-                  onDone();
+                  // Sama seperti jalur utama: berhasil ditetapkan begitu backend
+                  // mengonfirmasi, sebelum pekerjaan susulan yang bisa gagal.
                   ddlDijalankan = true;
+                  toast(sqls.length ? `${sqls.length} ALTER statements executed.` : "No changes.");
+                  try {
+                    onDone();
+                  } catch {
+                    // penyegaran gagal bukan kegagalan DDL
+                  }
                 } catch (e) {
                   errorModal("Failed to apply changes", e);
                   return;
@@ -375,14 +381,25 @@ export async function designTableDialog(db: string, table: string | null, onDone
           try {
             if (existing) {
               const sqls = await api.alterTable(existing, design);
+              // Berhasil ditetapkan DI SINI: backend sudah mengonfirmasi. Toast
+              // dan onDone adalah pekerjaan susulan yang bisa melempar; kalau
+              // penandanya dipasang sesudahnya, tabel yang sudah jadi akan
+              // dilaporkan gagal dan tombolnya hidup lagi.
+              ddlDijalankan = true;
               toast(sqls.length ? `${sqls.length} ALTER statements executed.` : "No changes.");
             } else {
               await api.createTable(design);
+              ddlDijalankan = true;
               toast("Table created.");
             }
-            onDone();
-            // Berhasil: dialog ditutup.
-            ddlDijalankan = true;
+            // Penyegaran sesudah DDL bukan bagian dari DDL: kalau callback ini
+            // melempar, tabelnya tetap sudah jadi dan pengguna tidak boleh
+            // diberi tahu "Failed to apply changes".
+            try {
+              onDone();
+            } catch {
+              // diabaikan dengan sengaja: DDL sudah berhasil
+            }
           } catch (e) {
             errorModal("Failed to apply changes", e);
             return;

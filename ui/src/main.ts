@@ -695,7 +695,13 @@ const resultToolbar = el("div", { class: "result-toolbar" }, [
     tbBtn("explain", "EXPLAIN & profiler", () => void toolsMod().then((m) => m.explainDialog(editor.activeSql()))),
     tbBtn("sync", "Sync the data of this table", () =>
       state.currentTable
-        ? void toolsMod().then((m) => m.dataSyncDialog(state.currentTable as string, state.currentDb, state.connections))
+        ? void toolsMod().then((m) =>
+            m.dataSyncDialog(state.currentTable as string, state.currentDb, state.connections, () => {
+              // Baris di grid sudah berubah di server: pohon dan grid disegarkan.
+              void refreshDatabases();
+              void runCurrent(true);
+            }),
+          )
         : toast("Select a table in the left panel first.", "err"),
     ),
   ]),
@@ -983,7 +989,12 @@ function openMenu(name: string) {
     item("Import CSV…", () => openImportCsv(state.databases, state.currentDb, state.currentTable));
     item("Sync data of this table…", () =>
       state.currentTable
-        ? void toolsMod().then((m) => m.dataSyncDialog(state.currentTable, state.currentDb, state.connections))
+        ? void toolsMod().then((m) =>
+            m.dataSyncDialog(state.currentTable, state.currentDb, state.connections, () => {
+              void refreshDatabases();
+              void runCurrent(true);
+            }),
+          )
         : toast("Select a table in the left panel first.", "err"),
     );
   } else if (name === "Others") {
@@ -994,7 +1005,16 @@ function openMenu(name: string) {
     item("EXPLAIN & profiler…", () => void toolsMod().then((m) => m.explainDialog(editor.activeSql())));
     item("Query builder…", () => void toolsMod().then((m) => m.builderDialog(state.databases, state.currentDb, (s) => editor.setSql(s))));
     item("Diagram ER…", () => void toolsMod().then((m) => m.erdDialog(state.currentDb)));
-    item("Compare schema…", () => void toolsMod().then((m) => m.syncDialog(state.databases, state.connections, state.currentDb)));
+    item(
+      "Compare schema…",
+      () =>
+        void toolsMod().then((m) =>
+          m.syncDialog(state.databases, state.connections, state.currentDb, () => {
+            // Schema di server sudah berubah: pohon objek disegarkan.
+            void refreshDatabases();
+          }),
+        ),
+    );
     item("Scheduled backups…", () => void toolsMod().then((m) => m.scheduleDialog(state.connections, state.currentDb)));
     item("Preferences…", () => void prefsMod().then((m) => m.preferencesDialog()));
   } else if (name === "Window") {
