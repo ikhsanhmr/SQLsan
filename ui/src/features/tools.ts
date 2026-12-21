@@ -427,6 +427,9 @@ export async function syncDialog(
   databases: DatabaseInfo[],
   connections: { id: string; name: string }[],
   sourceDb: string,
+  // Disegarkan setelah sinkron berhasil: tanpa ini pohon objek tetap
+  // menampilkan schema sebelum sinkron, dan pengguna mengira sinkronnya gagal.
+  onDone?: () => void,
 ) {
   const src = el("select") as HTMLSelectElement;
   for (const d of databases) src.append(el("option", { value: d.name, text: d.name }) as HTMLOptionElement);
@@ -547,6 +550,7 @@ export async function syncDialog(
             // Berhasil: dialog ditutup, sehingga skrip yang sama tidak bisa
             // dikirim ulang dengan menekan tombol ini lagi.
             skripDijalankan = true;
+            onDone?.();
           } catch (e) {
             errorModal("Sync failed", e);
           }
@@ -588,7 +592,14 @@ export function dataSyncSummary(dd: DataDiff): string {
   );
 }
 
-export async function dataSyncDialog(table: string, db: string, connections: { id: string; name: string }[]) {
+export async function dataSyncDialog(
+  table: string,
+  db: string,
+  connections: { id: string; name: string }[],
+  // Disegarkan setelah sinkron berhasil: grid masih menampilkan baris lama kalau
+  // tidak, jadi pengguna melihat data yang sudah berubah sebagai data baru.
+  onDone?: () => void,
+) {
   const connSel = el("select") as HTMLSelectElement;
   connSel.append(el("option", { value: "", text: "this connection" }) as HTMLOptionElement);
   for (const c of connections) connSel.append(el("option", { value: c.id, text: c.name }) as HTMLOptionElement);
@@ -755,6 +766,7 @@ export async function dataSyncDialog(table: string, db: string, connections: { i
             // Berhasil: dialog ditutup supaya pernyataan yang sama tidak bisa
             // dikirim ulang.
             dataDijalankan = true;
+            onDone?.();
           } catch (e) {
             errorModal("Data sync failed", e);
           }

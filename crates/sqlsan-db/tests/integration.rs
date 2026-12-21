@@ -3731,3 +3731,151 @@ async fn banding_data_terpotong_tidak_menghasilkan_delete() {
         d.script
     );
 }
+
+/// Sinkronisasi data ujung ke ujung ke server sungguhan: banding, terapkan,
+/// banding ulang. Sebelum ini jalur apply-nya hanya diuji di tingkat unit, padahal
+/// dialah yang menulis ke database pengguna.
+#[tokio::test]
+async fn sinkron_data_ujung_ke_ujung_menghasilkan_nol_selisih() {
+    let Some(md) = setup("SQLSAN_TEST_MARIADB", "dse").await else {
+        return;
+    };
+    let Some(my) = setup("SQLSAN_TEST_MYSQL", "dsy").await else {
+        return;
+    };
+    for (s, db) in [(&md.s, &md.db), (&my.s, &my.db)] {
+        s.exec_admin(&format!(
+            "CREATE TABLE `{}`.`baris` (`id` INT NOT NULL PRIMARY KEY, `isi` VARCHAR(30) NOT NULL) ENGINE=InnoDB",
+            db
+        ))
+        .await
+        .unwrap();
+        s.exec_admin(&format!(
+            "INSERT INTO `{}`.`baris` (`id`,`isi`) VALUES (1,'a'),(2,'b'),(3,'c'),(4,'d'),(5,'e')",
+            db
+        ))
+        .await
+        .unwrap();
+    }
+    // Target sengaja dibuat berbeda tiga cara: satu baris hilang, satu baris
+    // berubah isinya, satu baris berlebih.
+    my.s.exec_admin(&format!("DELETE FROM `{}`.`baris` WHERE `id` = 2", my.db))
+        .await
+        .unwrap();
+    my.s.exec_admin(&format!(
+        "UPDATE `{}`.`baris` SET `isi` = 'salah' WHERE `id` = 3",
+        my.db
+    ))
+    .await
+    .unwrap();
+    my.s.exec_admin(&format!(
+        "INSERT INTO `{}`.`baris` (`id`,`isi`) VALUES (9,'lebih')",
+        my.db
+    ))
+    .await
+    .unwrap();
+
+    let d = sqlsan_db::sync::compare_data(&md.s, &md.db, &my.s, &my.db, "baris", 100)
+        .await
+        .unwrap();
+    assert_eq!(d.only_in_source, vec!["2".to_string()], "{:#?}", d);
+    assert_eq!(d.only_in_target, vec!["9".to_string()], "{:#?}", d);
+    assert_eq!(d.different, vec!["3".to_string()], "{:#?}", d);
+    assert!(!d.truncated);
+
+    let n = sqlsan_db::sync::apply_script(&my.s, &d.script)
+        .await
+        .unwrap();
+    assert!(n > 0, "skrip harus mengubah baris di target: {}", d.script);
+
+    let ulang = sqlsan_db::sync::compare_data(&md.s, &md.db, &my.s, &my.db, "baris", 100)
+        .await
+        .unwrap();
+    assert!(ulang.only_in_source.is_empty(), "{:#?}", ulang);
+    assert!(ulang.only_in_target.is_empty(), "{:#?}", ulang);
+    assert!(ulang.different.is_empty(), "{:#?}", ulang);
+    // Isi kedua tabel harus benar-benar sama, bukan hanya "tidak ada selisih".
+    let a =
+        md.s.fetch_admin(
+            &format!("SELECT `id`,`isi` FROM `{}`.`baris` ORDER BY `id`", md.db),
+            100,
+        )
+        .await
+        .unwrap();
+    let b =
+        my.s.fetch_admin(
+            &format!("SELECT `id`,`isi` FROM `{}`.`baris` ORDER BY `id`", my.db),
+            100,
+        )
+        .await
+        .unwrap();
+    assert_eq!(a.rows.len(), 5, "sumber harus tetap 5 baris");
+    assert_eq!(b.rows.len(), 5, "target harus 5 baris sesudah sinkron");
+    assert_eq!(
+        format!("{:?}", a.rows),
+        format!("{:?}", b.rows),
+        "isi kedua tabel harus identik"
+    );
+}
+
+/// Skrip yang terpotong batas tidak boleh mengirim DELETE, dan menjalankannya
+/// tidak boleh mengurangi baris di target.
+#[tokio::test]
+async fn sinkron_data_terpotong_tidak_menghapus_baris_di_server() {
+    let Some(md) = setup("SQLSAN_TEST_MARIADB", "dpt").await else {
+        return;
+    };
+    let Some(my) = setup("SQLSAN_TEST_MYSQL", "dpy").await else {
+        return;
+    };
+    for (s, db) in [(&md.s, &md.db), (&my.s, &my.db)] {
+        s.exec_admin(&format!(
+            "CREATE TABLE `{}`.`baris` (`id` INT NOT NULL PRIMARY KEY, `isi` VARCHAR(30) NOT NULL) ENGINE=InnoDB",
+            db
+        ))
+        .await
+        .unwrap();
+        s.exec_admin(&format!(
+            "INSERT INTO `{}`.`baris` (`id`,`isi`) VALUES (1,'a'),(2,'b'),(3,'c'),(4,'d'),(5,'e'),(6,'f'),(7,'g'),(8,'h')",
+            db
+        ))
+        .await
+        .unwrap();
+    }
+    my.s.exec_admin(&format!(
+        "DELETE FROM `{}`.`baris` WHERE `id` IN (1,2)",
+        my.db
+    ))
+    .await
+    .unwrap();
+    let d = sqlsan_db::sync::compare_data(&md.s, &md.db, &my.s, &my.db, "baris", 3)
+        .await
+        .unwrap();
+    assert!(d.truncated);
+    assert!(
+        !d.script
+            .lines()
+            .any(|l| l.trim_start().to_uppercase().starts_with("DELETE")),
+        "tidak boleh ada pernyataan DELETE: {}",
+        d.script
+    );
+    let sebelum =
+        my.s.fetch_admin(&format!("SELECT `id` FROM `{}`.`baris`", my.db), 100)
+            .await
+            .unwrap()
+            .rows
+            .len();
+    sqlsan_db::sync::apply_script(&my.s, &d.script)
+        .await
+        .unwrap();
+    let sesudah =
+        my.s.fetch_admin(&format!("SELECT `id` FROM `{}`.`baris`", my.db), 100)
+            .await
+            .unwrap()
+            .rows
+            .len();
+    assert_eq!(
+        sesudah, sebelum,
+        "menjalankan skrip terpotong tidak boleh mengurangi baris target"
+    );
+}

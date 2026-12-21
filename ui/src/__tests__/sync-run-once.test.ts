@@ -212,3 +212,51 @@ describe("T5: Apply ALTER pada tabel yang sudah ada", () => {
     expect(judul.join(" ")).toContain("pesanan");
   });
 });
+
+describe("penyegaran sesudah sinkron berhasil", () => {
+  beforeEach(() => {
+    document.body.innerHTML = "";
+    vi.clearAllMocks();
+  });
+
+  it("sync schema memanggil penyegar sekali setelah skrip dijalankan", async () => {
+    const segarkan = vi.fn();
+    syncDialog([{ name: "app" } as never, { name: "app2" } as never], [], "app", segarkan);
+    await flush();
+    btn("Compare").click();
+    await flush();
+    expect(segarkan).not.toHaveBeenCalled();
+    btn("Run this script").click();
+    await flush();
+    btn("Run sync").click();
+    await flush();
+    expect(segarkan).toHaveBeenCalledTimes(1);
+  });
+
+  it("sync data memanggil penyegar sekali setelah baris dikirim", async () => {
+    const segarkan = vi.fn();
+    dataSyncDialog("pesanan", "app", [], segarkan);
+    await flush();
+    btn("Compare").click();
+    await flush();
+    btn("Run").click();
+    await flush();
+    btn("Run sync").click();
+    await flush();
+    expect(segarkan).toHaveBeenCalledTimes(1);
+  });
+
+  it("kalau sinkron gagal, penyegar tidak dipanggil", async () => {
+    const segarkan = vi.fn();
+    api.applySyncScript.mockRejectedValueOnce(new Error("deadlock found"));
+    dataSyncDialog("pesanan", "app", [], segarkan);
+    await flush();
+    btn("Compare").click();
+    await flush();
+    btn("Run").click();
+    await flush();
+    btn("Run sync").click();
+    await flush();
+    expect(segarkan).not.toHaveBeenCalled();
+  });
+});
