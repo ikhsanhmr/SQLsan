@@ -213,7 +213,7 @@ export async function processListDialog() {
       { label: "Close" },
       // Reload mengisi ulang daftar di dalam dialog; dulu tombol ini menutup
       // dialognya sendiri sehingga daftar tidak pernah terlihat diperbarui.
-      { label: "Reload", keepOpen: true, onClick: () => void load() },
+      { label: "Reload", keepOpen: true, onClick: () => load() },
     ],
   });
 }
