@@ -2297,3 +2297,128 @@ pub fn run(startup: Option<cli::StartupArgs>) {
         std::process::exit(1);
     }
 }
+
+/// Penjaga lapisan perintah: setiap perintah yang dideklarasikan harus
+/// terdaftar, dan jalur data yang dipakai perintah harus benar-benar
+/// mengembalikan isi berkas - bukan daftar kosong yang terbaca "berhasil".
+///
+/// Yang dijaga di sini persis jenis kegagalan yang tidak terlihat dari tes
+/// core: perintah ada di backend tetapi lupa didaftarkan di
+/// `generate_handler![]`, sehingga UI memanggilnya dan Tauri menolaknya.
+#[cfg(test)]
+mod uji_perintah {
+    use super::*;
+    use sqlsan_db::config::SslMode;
+
+    /// Nama fungsi yang diberi atribut `#[tauri::command]`, dibaca dari sumber.
+    fn dideklarasikan(sumber: &str) -> Vec<String> {
+        let baris: Vec<&str> = sumber.lines().collect();
+        let mut hasil = Vec::new();
+        for (i, baris_ini) in baris.iter().enumerate() {
+            if baris_ini.trim() != "#[tauri::command]" {
+                continue;
+            }
+            for lanjut in &baris[i + 1..] {
+                let bersih = lanjut.trim();
+                if bersih.starts_with("///") || bersih.is_empty() {
+                    continue;
+                }
+                let sisa = bersih
+                    .strip_prefix("pub async fn ")
+                    .or_else(|| bersih.strip_prefix("pub fn "))
+                    .or_else(|| bersih.strip_prefix("async fn "))
+                    .or_else(|| bersih.strip_prefix("fn "));
+                let Some(sisa) = sisa else { continue };
+                let nama = sisa
+                    .split(|huruf: char| huruf == '(' || huruf == '<' || huruf.is_whitespace())
+                    .next()
+                    .unwrap_or_default();
+                if !nama.is_empty() {
+                    hasil.push(nama.to_string());
+                }
+                break;
+            }
+        }
+        hasil
+    }
+
+    fn terdaftar(sumber: &str) -> Vec<String> {
+        let sesudah = sumber
+            .split("generate_handler![")
+            .nth(1)
+            .expect("generate_handler! tidak ditemukan di lib.rs");
+        sesudah
+            .split(']')
+            .next()
+            .unwrap_or_default()
+            .split(',')
+            .map(|bagian| bagian.trim().to_string())
+            .filter(|bagian| !bagian.is_empty())
+            .collect()
+    }
+
+    #[test]
+    fn setiap_perintah_terdaftar_di_generate_handler() {
+        let sumber = include_str!("lib.rs");
+        let dideklarasikan = dideklarasikan(sumber);
+        assert!(
+            dideklarasikan.len() > 10,
+            "hanya {} perintah yang terbaca dari lib.rs; pembacaan sumbernya yang salah",
+            dideklarasikan.len()
+        );
+        let terdaftar = terdaftar(sumber);
+        for nama in &dideklarasikan {
+            assert!(
+                terdaftar.iter().any(|t| t == nama),
+                "perintah {nama} dideklarasikan dengan #[tauri::command] tetapi tidak terdaftar di generate_handler![]; UI akan memanggilnya dan Tauri akan menolaknya"
+            );
+        }
+    }
+
+    /// `app_list_connections` membaca berkas lewat `AppState::load_connections`.
+    /// Tes ini menulis satu koneksi ke folder data sementara, lalu memastikan
+    /// jalur yang sama mengembalikan koneksi itu - bukan daftar kosong.
+    #[test]
+    fn daftar_koneksi_mengembalikan_data_yang_tersimpan() {
+        let folder = std::env::temp_dir().join(format!("sqlsan-uji-perintah-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).expect("folder data uji dibuat");
+
+        let state = AppState {
+            session: Mutex::new(None),
+            data_dir: folder.clone(),
+            close_answered: std::sync::atomic::AtomicBool::new(true),
+            startup: None,
+            paths: paths::ApprovedPaths::new(),
+            load_notes: std::sync::Mutex::new(Vec::new()),
+            running_jobs: schedule::Running::default(),
+        };
+
+        let koneksi = ConnectionConfig {
+            id: "conn-uji".to_string(),
+            name: "Server uji".to_string(),
+            host: "127.0.0.1".to_string(),
+            port: 3306,
+            user: "root".to_string(),
+            default_database: "mysql".to_string(),
+            ssl_mode: SslMode::Preferred,
+            ssl_ca_path: None,
+            read_only: false,
+            ssh: None,
+            connect_timeout_secs: 10,
+        };
+        let isi = serde_json::to_vec(&vec![koneksi]).expect("koneksi bisa diserialkan");
+        std::fs::write(state.connections_path(), isi).expect("berkas koneksi tertulis");
+
+        let daftar = state
+            .load_connections()
+            .expect("daftar koneksi harus terbaca");
+        assert_eq!(daftar.len(), 1, "koneksi yang tersimpan tidak terbaca");
+        assert_eq!(daftar[0].id, "conn-uji");
+        assert_eq!(daftar[0].host, "127.0.0.1");
+        assert_eq!(daftar[0].port, 3306);
+        assert_eq!(daftar[0].user, "root");
+
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+}
