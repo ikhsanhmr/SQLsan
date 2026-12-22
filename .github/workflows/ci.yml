@@ -219,6 +219,13 @@ jobs:
         working-directory: ui
       - run: npm run build
         working-directory: ui
+      # Tes crate desktop: menjaga perintah #[tauri::command] benar-benar
+      # terdaftar di generate_handler![] dan jalur data perintah mengembalikan
+      # isi berkas, bukan daftar kosong. Dijalankan di Windows karena crate ini
+      # memakai Credential Manager Windows.
+      - name: Tes crate desktop (perintah terdaftar + data koneksi terbaca)
+        run: cargo test --all-targets
+        working-directory: src-tauri
       # Build CI tidak menandatangani apa pun: kunci signing hanya ada di release.yml.
       # tauri.ci.conf.json mematikan bundle.createUpdaterArtifacts untuk build ini.
       - name: Build installer (tanpa artefak updater)
