@@ -6,6 +6,9 @@ on:
     # yang tidak pernah lewat CI sampai digabung ke main.
     branches: [main, "fix/**", "review/**"]
   pull_request:
+  # Bisa dijalankan manual dari tab Actions: setelah riwayat main ditulis
+  # ulang, push tidak memicu CI, jadi run harus bisa diminta sendiri.
+  workflow_dispatch:
 
 jobs:
   # Gerbang versi jalan di setiap PR, bukan hanya saat tag. Rilis 0.1.15
