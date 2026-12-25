@@ -3588,7 +3588,7 @@ dependencies = [
 
 [[package]]
 name = "sqlsan"
-version = "0.1.20"
+version = "0.1.21"
 dependencies = [
  "chrono",
  "keyring",
@@ -3607,7 +3607,7 @@ dependencies = [
 
 [[package]]
 name = "sqlsan-db"
-version = "0.1.20"
+version = "0.1.21"
 dependencies = [
  "chrono",
  "futures-util",
