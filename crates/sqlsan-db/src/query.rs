@@ -612,13 +612,36 @@ pub async fn run_all(
 
 /// Streaming hasil query baris demi baris (untuk ekspor dan backup).
 /// Callback mengembalikan `false` untuk berhenti lebih awal.
-pub async fn run_stream<F>(session: &Session, sql: &str, mut on_row: F) -> DbResult<u64>
+pub async fn run_stream<F>(session: &Session, sql: &str, on_row: F) -> DbResult<u64>
+where
+    F: FnMut(&[ColumnMeta], &[Cell]) -> DbResult<bool>,
+{
+    let mut conn = session.work_conn().await?;
+    let id = connection_id(&mut conn).await.ok();
+    // R5: penjaga ini juga menutup jalur galat callback ekspor, yang dulu keluar
+    // lewat `?` dan meninggalkan id koneksi di slot sehingga Cancel salah sasaran.
+    let _slot = session.hold_query_slot("", id);
+    stream_on(&session.cfg, &mut conn, sql, on_row).await
+}
+
+/// Satu pernyataan baca di koneksi milik pemanggil.
+///
+/// Dipakai dump, yang membaca seluruh tabel dari satu koneksi di dalam satu
+/// transaksi supaya snapshotnya konsisten. Guard yang sama dengan `run_stream`
+/// tetap dijalankan di sini, jadi jalur ini tidak menjadi jalan pintas melewati
+/// penjagaan read-only.
+pub(crate) async fn stream_on<F>(
+    cfg: &crate::config::ConnectionConfig,
+    conn: &mut sqlx::MySqlConnection,
+    sql: &str,
+    mut on_row: F,
+) -> DbResult<u64>
 where
     F: FnMut(&[ColumnMeta], &[Cell]) -> DbResult<bool>,
 {
     // Guard berlaku juga di jalur streaming (ekspor, dump): tanpa ini, koneksi
     // read-only bisa dipakai untuk DELETE lewat fitur ekspor.
-    guard::enforce_read_only(&session.cfg, sql)?;
+    guard::enforce_read_only(cfg, sql)?;
     guard::enforce_confirmation(sql, false)?;
     if !guard::is_read_statement(sql) {
         return Err(crate::error::DbError::Denied(
@@ -626,11 +649,6 @@ where
                 .to_string(),
         ));
     }
-    let mut conn = session.work_conn().await?;
-    let id = connection_id(&mut conn).await.ok();
-    // R5: penjaga ini juga menutup jalur galat callback ekspor, yang dulu keluar
-    // lewat `?` dan meninggalkan id koneksi di slot sehingga Cancel salah sasaran.
-    let _slot = session.hold_query_slot("", id);
     let mut count: u64 = 0;
     let mut cols: Vec<ColumnMeta> = Vec::new();
     {
