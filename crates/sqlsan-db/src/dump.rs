@@ -161,6 +161,18 @@ pub async fn dump<W: Write>(
         quote_ident(&opts.database)
     )?;
 
+    // Snapshot konsisten untuk seluruh isi dump. Semua tabel dibaca dari SATU
+    // koneksi di dalam satu transaksi REPEATABLE READ: tanpa ini, tiap tabel
+    // dibaca lewat koneksi pool sendiri, sehingga tabel yang dibaca belakangan
+    // bisa sudah berubah dan hasilnya tidak konsisten antar tabel walau dump
+    // dilaporkan berhasil. Objek Transaction sqlx mengirim ROLLBACK saat
+    // di-drop, jadi koneksi tidak kembali ke pool dengan transaksi terbuka.
+    let mut conn = session.work_conn().await?;
+    sqlx::raw_sql("SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        .execute(&mut *conn)
+        .await?;
+    let mut tx = conn.begin().await?;
+
     for (i, (name, is_view)) in targets.iter().enumerate() {
         progress(&format!("Preparing {}", name), i as u64, total);
         let ddl = introspect::create_statement(session, &opts.database, name).await?;
@@ -212,7 +224,7 @@ pub async fn dump<W: Write>(
             let mut batch: Vec<String> = Vec::new();
             let batch_size = opts.row_batch.max(1);
             let mut io_err: Option<std::io::Error> = None;
-            let rows = crate::query::run_stream(session, &sql, |_c, row| {
+            let rows = crate::query::stream_on(&session.cfg, &mut tx, &sql, |_c, row| {
                 if row
                     .iter()
                     .any(|cell| crate::value::is_zero_date(&cell.to_display()))
@@ -263,6 +275,11 @@ pub async fn dump<W: Write>(
             }
         }
     }
+
+    // Snapshot dilepas setelah semua tabel selesai dibaca. Trigger, routine, dan
+    // event dibaca sesudahnya: itu definisi objek, bukan baris data, jadi tidak
+    // ikut berubah di tengah dump.
+    tx.commit().await?;
 
     if opts.include_triggers {
         for trg in &objects.triggers {
