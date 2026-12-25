@@ -51,6 +51,15 @@ pub struct AppState {
     /// jalur yang sama, jadi tanpa penanda ini job yang lambat bisa dijalankan
     /// dua kali sekaligus dan dua backup bisa menulis berkas yang sama.
     running_jobs: schedule::Running,
+    /// Kunci untuk seluruh siklus baca-ubah-tulis `backup-jobs.json`.
+    ///
+    /// `run_job` memuat berkas itu di awal lalu menulis ulang SELURUHNYA di
+    /// akhir. Tanpa kunci ini: suntingan atau penghapusan job yang terjadi saat
+    /// backup berjalan ditimpa oleh penyimpanan di akhir (job yang dihapus bisa
+    /// hidup lagi), dan dua job yang jatuh tempo bersamaan saling menghapus
+    /// catatan `last_run`, sehingga job yang kalah terlihat belum pernah jalan
+    /// dan dijalankan lagi pada putaran berikutnya.
+    jobs_file: Mutex<()>,
 }
 
 impl AppState {
@@ -65,6 +74,7 @@ impl AppState {
             paths: paths::ApprovedPaths::new(),
             load_notes: std::sync::Mutex::new(Vec::new()),
             running_jobs: schedule::Running::default(),
+            jobs_file: Mutex::new(()),
         };
         // SEED DAFTAR FOLDER BACKUP DARI JOB TERSIMPAN. Alasan lengkapnya:
         //
@@ -1480,6 +1490,9 @@ async fn app_list_backup_jobs(state: State<'_, Arc<AppState>>) -> CmdResult<Vec<
 #[tauri::command]
 async fn app_save_backup_job(state: State<'_, Arc<AppState>>, job: JobInput) -> CmdResult<()> {
     let path = state.jobs_path();
+    // Dikunci bersama run_job: tanpa ini, penyimpanan di akhir backup menimpa
+    // suntingan yang dibuat pengguna saat backup berjalan.
+    let _kunci = state.jobs_file.lock().await;
     let mut store = schedule::JobStore::load(&path).map_err(err)?;
     // Angka "simpan berapa berkas" diperiksa sebelum apa pun disimpan: 0 berarti
     // pengguna akan kehilangan semua backup lamanya, jadi ditolak dengan pesan.
@@ -1522,6 +1535,9 @@ async fn app_save_backup_job(state: State<'_, Arc<AppState>>, job: JobInput) -> 
 #[tauri::command]
 async fn app_delete_backup_job(state: State<'_, Arc<AppState>>, id: String) -> CmdResult<()> {
     let path = state.jobs_path();
+    // Dikunci bersama run_job: job yang dihapus saat backupnya berjalan tidak
+    // boleh ditulis kembali oleh catatan hasil backup.
+    let _kunci = state.jobs_file.lock().await;
     let mut store = schedule::JobStore::load(&path).map_err(err)?;
     store.remove(&id);
     store.save(&path).map_err(err)
@@ -1549,13 +1565,18 @@ async fn run_job(state: &AppState, id: &str) -> CmdResult<String> {
         id: id.to_string(),
     };
     let path = state.jobs_path();
-    let mut store = schedule::JobStore::load(&path).map_err(err)?;
-    let job = store
-        .jobs
-        .iter()
-        .find(|j| j.id == id)
-        .cloned()
-        .ok_or_else(|| format!("Schedule {} not found", id))?;
+    // Job dibaca sekali untuk dijalankan, lalu berkasnya dilepas: backup bisa
+    // berjalan menit-menitan, dan selama itu pengguna tetap boleh menyunting
+    // atau menghapus job lain.
+    let job = {
+        let store = schedule::JobStore::load(&path).map_err(err)?;
+        store
+            .jobs
+            .iter()
+            .find(|j| j.id == id)
+            .cloned()
+            .ok_or_else(|| format!("Schedule {} not found", id))?
+    };
 
     // S16: SETIAP kegagalan (termasuk sebelum dump dimulai: koneksi hilang,
     // kredensial gagal, folder tujuan tidak bisa dibuat) harus tercatat, supaya
@@ -1566,9 +1587,6 @@ async fn run_job(state: &AppState, id: &str) -> CmdResult<String> {
         Ok(_) => "ok".to_string(),
         Err(e) => format!("failed: {}", e),
     };
-    if let Some(j) = store.jobs.iter_mut().find(|j| j.id == id) {
-        schedule::record_run(j, chrono::Utc::now(), &status);
-    }
     // Pemangkasan HANYA sesudah backup berhasil: kalau backup baru gagal, berkas
     // lama adalah satu-satunya salinan yang dimiliki pengguna.
     if outcome.is_ok() {
@@ -1589,7 +1607,19 @@ async fn run_job(state: &AppState, id: &str) -> CmdResult<String> {
             ),
         }
     }
-    store.save(&path).map_err(err)?;
+    // Hasil dicatat lewat baca-ubah-tulis yang dikunci dan memuat ulang berkas:
+    // suntingan yang dibuat pengguna selama backup berjalan tidak ikut tertimpa.
+    {
+        let _kunci = state.jobs_file.lock().await;
+        let mut store = schedule::JobStore::load(&path).map_err(err)?;
+        // Job bisa saja dihapus pengguna selama backup berjalan. Kalau begitu,
+        // jangan tulis apa pun: menghidupkannya kembali lebih buruk daripada
+        // kehilangan catatan satu kali jalan.
+        if let Some(j) = store.jobs.iter_mut().find(|j| j.id == id) {
+            schedule::record_run(j, chrono::Utc::now(), &status);
+            store.save(&path).map_err(err)?;
+        }
+    }
     outcome
 }
 
